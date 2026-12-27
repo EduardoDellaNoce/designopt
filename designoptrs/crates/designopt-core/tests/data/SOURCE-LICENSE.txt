@@ -41,6 +41,9 @@ DesignOptPy implementation of the same behavior (package designoptpy-core):
 - G327-range-or-index-without-model.json: the model requirements of the trusted
   ranges and measure indices of SurrogateMapping of designoptpy.core. The tests
   in typed_mapping_semantics.rs read it.
+- low-discrepancy-sampling.json: unscrambled blocks from halton_sample and
+  sobol_sample of designoptpy.core.sampling. The test in
+  low_discrepancy_sampling.rs reads them.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

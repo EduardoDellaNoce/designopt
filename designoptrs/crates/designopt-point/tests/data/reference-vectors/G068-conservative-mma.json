@@ -1,0 +1,118 @@
+{
+  "description": "MmaOptions and method_of_moving_asymptotes minimize -x with (x-0.5)^2 <= 0.5. Exact derivatives and a custom trial [(1+x)/2, 0] isolate curvature retries, the inner limit and a denied evaluation. Absolute tolerance 1e-14 for float64 rounding. Counts and decisions are exact.",
+  "cases": [
+    {
+      "initial_design": 0.5,
+      "lower": 0.0,
+      "upper": 1.0,
+      "globalization": "conservative",
+      "max_iterations": 2,
+      "max_inner_iterations": 30,
+      "evaluation_budget": {
+        "total": {
+          "state": "unavailable"
+        }
+      },
+      "point": [
+        0.875
+      ],
+      "objective_value": -0.875,
+      "status": "max_iterations",
+      "n_iterations": 2,
+      "success": false,
+      "counts": {
+        "objective": 6,
+        "subproblems": 5,
+        "gradient": 2
+      },
+      "history": [
+        {
+          "inner_iterations": 2,
+          "rho": [
+            [
+              0.01,
+              0.01
+            ],
+            [
+              0.01,
+              0.1
+            ],
+            [
+              0.01,
+              0.5156250000000003
+            ]
+          ],
+          "monotonicity_verified": true,
+          "feasible": true,
+          "objective_change": -0.25
+        },
+        {
+          "inner_iterations": 1,
+          "rho": [
+            [
+              0.01,
+              0.05156250000000004
+            ],
+            [
+              0.01,
+              0.23148124999999914
+            ]
+          ],
+          "monotonicity_verified": true,
+          "feasible": true,
+          "objective_change": -0.125
+        }
+      ]
+    },
+    {
+      "initial_design": 0.5,
+      "lower": 0.0,
+      "upper": 1.0,
+      "globalization": "conservative",
+      "max_iterations": 2,
+      "max_inner_iterations": 0,
+      "evaluation_budget": {
+        "total": {
+          "state": "unavailable"
+        }
+      },
+      "point": [
+        0.5
+      ],
+      "objective_value": -0.5,
+      "status": "max_iterations",
+      "n_iterations": 0,
+      "success": false,
+      "counts": {
+        "objective": 2,
+        "subproblems": 1,
+        "gradient": 1
+      },
+      "history": []
+    },
+    {
+      "initial_design": 0.5,
+      "lower": 0.0,
+      "upper": 1.0,
+      "globalization": "conservative",
+      "max_iterations": 2,
+      "max_inner_iterations": 30,
+      "evaluation_budget": {
+        "total": 5
+      },
+      "point": [
+        0.5
+      ],
+      "objective_value": -0.5,
+      "status": "max_evaluations",
+      "n_iterations": 0,
+      "success": false,
+      "counts": {
+        "objective": 3,
+        "subproblems": 2,
+        "gradient": 1
+      },
+      "history": []
+    }
+  ]
+}

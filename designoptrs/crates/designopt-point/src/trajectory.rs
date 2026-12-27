@@ -31,10 +31,11 @@
 //! | --- | --- | --- |
 //! | [`GradientOptimizationResult`] (steepest descent, conjugate gradients, quasi-Newton, modified Newton) | `record.gradient` at `record.starting_point`, when retained | `None` |
 //! | [`OptimizationResult`] (projected limited-memory BFGS) | `record.gradient` at `record.starting_point` | `None` |
-//! | [`TrustRegionResult`] | `record.gradient` at `record.starting_point`, when retained | `None` |
+//! | [`TrustRegionResult`], [`TruncatedNewtonResult`], [`SpectralProjectedGradientResult`], reflective and dogbox fits | `record.gradient` at `record.starting_point`, when retained | `None` |
 //! | [`LeastSquaresResult`] (Gauss-Newton, Levenberg-Marquardt) | `record.gradient` at `record.starting_point` | `None` |
-//! | [`NelderMeadResult`] | `None` | `None` |
+//! | [`NelderMeadResult`], [`PowellConjugateDirectionsResult`], [`SubplexResult`], [`ImplicitFilteringResult`] | `None` | `None` |
 //! | [`PatternSearchResult`] | `None` | `None` |
+//! | [`InterpolationResult`](crate::interpolation::InterpolationResult) | `None` | `None` |
 //! | [`ConstrainedPatternSearchResult`] | `None` | `Some(record.feasible)` |
 //!
 //! The initial row has no retained gradient and no recorded verdict (`None`). A caller of another
@@ -55,10 +56,17 @@
 use crate::differentiation::{
     CoordinateControl, DEFAULT_GRADIENT_STEP, FirstDerivativeStencil, counted_stencil_gradient,
 };
+use crate::dogbox::DogboxIteration;
 use crate::gradient_methods::GradientOptimizationResult;
+use crate::implicit_filtering::ImplicitFilteringResult;
 use crate::least_squares::LeastSquaresResult;
 use crate::nelder_mead::NelderMeadResult;
+use crate::powell_conjugate_directions::PowellConjugateDirectionsResult;
+use crate::spectral_projected_gradient::SpectralProjectedGradientResult;
+use crate::subplex::SubplexResult;
+use crate::truncated_newton::TruncatedNewtonResult;
 use crate::trust_region::TrustRegionResult;
+use crate::trust_region_reflective::TrustRegionReflectiveIteration;
 use crate::{
     ConstrainedPatternSearchResult, Objective, OptimizationResult, PatternSearchResult, PointBounds,
 };
@@ -202,6 +210,62 @@ impl RetainedTrajectory for OptimizationResult {
         )
     }
 }
+
+// These solvers keep the accepted point after each iteration. Only the gradient methods
+// retain a derivative in physical coordinates at the start of the step.
+macro_rules! accepted_trajectory {
+    ($result:ty, $record:ident => $gradient:expr) => {
+        impl RetainedTrajectory for $result {
+            fn trajectory(&self) -> PointTrajectory {
+                build(
+                    self.initial_point.view(),
+                    self.initial_objective_value,
+                    self.history.iter().map(|$record| {
+                        (
+                            $record.iteration,
+                            $record.point.view(),
+                            $record.objective_value,
+                            $gradient,
+                            None,
+                        )
+                    }),
+                )
+            }
+        }
+    };
+}
+
+accepted_trajectory!(PowellConjugateDirectionsResult, record => None);
+accepted_trajectory!(SubplexResult, record => None);
+accepted_trajectory!(crate::cobyla::CobylaResult, record => None);
+accepted_trajectory!(crate::uobyqa::UobyqaResult, record => None);
+accepted_trajectory!(crate::newuoa::NewuoaResult, record => None);
+accepted_trajectory!(crate::bobyqa::BobyqaResult, record => None);
+accepted_trajectory!(crate::lincoa::LincoaResult, record => None);
+accepted_trajectory!(ImplicitFilteringResult, record => None);
+accepted_trajectory!(crate::nonlinear_branch_and_bound::NonlinearBranchAndBoundResult, record => None);
+accepted_trajectory!(crate::outer_approximation::OuterApproximationResult, record => None);
+accepted_trajectory!(crate::spatial_branch_and_bound::SpatialBranchAndBoundResult, record => None);
+accepted_trajectory!(crate::dividing_rectangles::DividingRectanglesResult, record => None);
+accepted_trajectory!(crate::simplicial_homology_global_optimization::SimplicialHomologyResult, record => None);
+accepted_trajectory!(crate::sequential_model::SequentialModelResult<crate::radial_basis_optimization::RadialBasisIteration>, record => None);
+accepted_trajectory!(crate::sequential_model::SequentialModelResult<crate::tree_parzen_estimator::TreeParzenEstimatorIteration>, record => None);
+accepted_trajectory!(crate::sequential_model::SequentialModelResult<crate::random_forest_optimization::RandomForestIteration>, record => None);
+accepted_trajectory!(crate::simulated_annealing::SimulatedAnnealingResult, record => None);
+accepted_trajectory!(crate::basin_hopping::BasinHoppingResult, record => None);
+accepted_trajectory!(crate::stogo::StogoResult, record => None);
+accepted_trajectory!(crate::multistart::MultistartResult, record => None);
+
+macro_rules! optional_gradient_trajectory {
+    ($result:ty) => {
+        accepted_trajectory!($result, record => record.gradient.as_ref().map(|g| retained(&record.starting_point, g)));
+    };
+}
+
+optional_gradient_trajectory!(TruncatedNewtonResult);
+optional_gradient_trajectory!(SpectralProjectedGradientResult);
+optional_gradient_trajectory!(LeastSquaresResult<TrustRegionReflectiveIteration>);
+optional_gradient_trajectory!(LeastSquaresResult<DogboxIteration>);
 
 impl RetainedTrajectory for TrustRegionResult {
     /// Copy the records of the trust-region method. A record keeps its gradient only when the run

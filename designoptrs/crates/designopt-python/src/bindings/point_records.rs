@@ -1,5 +1,4 @@
-//! Convert point-solver records without a `serde` form into Python dictionaries; each field keeps
-//! its native name, None, and signed infinities.
+//! Copy point evidence into Python dictionaries. Typed objects and tuples need explicit conversions.
 
 use super::constrained::PyConstraintResiduals;
 use designopt_core::StencilDerivativeResult;
@@ -10,7 +9,65 @@ use designopt_point::constrained::{
 use designopt_point::programming::{InfeasibilityCandidate, ProgramBounds};
 use numpy::IntoPyArray;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
+
+/// Keep placeholders for fields with a Python-specific representation.
+pub(super) fn record<'py>(
+    py: Python<'py>,
+    value: &impl serde::Serialize,
+    replaced: &'static [&'static str],
+) -> PyResult<Bound<'py, PyDict>> {
+    Ok(super::regions::to_python_except(py, value, replaced)?
+        .into_bound(py)
+        .cast_into::<PyDict>()?)
+}
+
+/// The Python interface groups some fields in a different order from the native records.
+pub(super) fn move_before<'py>(
+    fields: Bound<'py, PyDict>,
+    keys: &[&str],
+    before: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let ordered = PyDict::new(fields.py());
+    for (name, value) in fields.iter() {
+        let field = name.extract::<&str>()?;
+        if field == before {
+            for &key in keys {
+                ordered.set_item(key, fields.as_any().get_item(key)?)?;
+            }
+        }
+        if !keys.contains(&field) {
+            ordered.set_item(name, value)?;
+        }
+    }
+    Ok(ordered)
+}
+
+/// Convert the history once, including any Python-specific fields on each iteration.
+pub(super) fn with_history<'py, T>(
+    py: Python<'py>,
+    result: &impl serde::Serialize,
+    history: &[T],
+    convert: fn(Python<'py>, &T) -> PyResult<Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let item = record(py, result, &["history"])?;
+    let records = PyList::empty(py);
+    for step in history {
+        records.append(convert(py, step)?)?;
+    }
+    item.set_item("history", records)?;
+    Ok(item)
+}
+
+/// Keep the working interval as a Python tuple. The evidence serializer copies tuples as lists.
+pub(super) fn line_trial<'py>(
+    py: Python<'py>,
+    trial: &designopt_point::LineSearchIteration,
+) -> PyResult<Bound<'py, PyDict>> {
+    let item = record(py, trial, &["working_interval"])?;
+    item.set_item("working_interval", trial.working_interval)?;
+    Ok(item)
+}
 
 /// Copy a list of optional merit records; a None entry marks a row without a record.
 pub(super) fn optional_evaluations<'py>(
@@ -84,14 +141,7 @@ pub(super) fn objective_evaluation<'py>(
     py: Python<'py>,
     value: &ObjectiveEvaluation,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "base_objectives",
-        value.base_objectives.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("unconstrained_objective", value.unconstrained_objective)?;
-    item.set_item("objective", value.objective)?;
+    let item = record(py, value, &["constraints"])?;
     item.set_item(
         "constraints",
         value
@@ -100,21 +150,6 @@ pub(super) fn objective_evaluation<'py>(
             .map(|inner| PyConstraintResiduals {
                 inner: inner.clone(),
             }),
-    )?;
-    item.set_item("inequality_penalty", value.inequality_penalty)?;
-    item.set_item("equality_penalty", value.equality_penalty)?;
-    item.set_item("barrier", value.barrier)?;
-    item.set_item(
-        "inequality_penalty_terms",
-        value.inequality_penalty_terms.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "equality_penalty_terms",
-        value.equality_penalty_terms.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "barrier_terms",
-        value.barrier_terms.to_owned().into_pyarray(py),
     )?;
     Ok(item)
 }
@@ -134,21 +169,7 @@ pub(super) fn linearization<'py>(
     py: Python<'py>,
     value: &ConstraintLinearization,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "objective_gradient",
-        value.objective_gradient.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "inequality_jacobian",
-        value.inequality_jacobian.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "equality_jacobian",
-        value.equality_jacobian.to_owned().into_pyarray(py),
-    )?;
-    Ok(item)
+    record(py, value, &[])
 }
 
 /// Copy the start and the progress measure of one augmented-Lagrangian subproblem.
@@ -156,27 +177,7 @@ pub(super) fn augmented_lagrangian<'py>(
     py: Python<'py>,
     value: &AugmentedLagrangianDiagnostics,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item(
-        "starting_point",
-        value.starting_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "starting_inequality_multipliers",
-        value
-            .starting_inequality_multipliers
-            .to_owned()
-            .into_pyarray(py),
-    )?;
-    item.set_item(
-        "starting_equality_multipliers",
-        value
-            .starting_equality_multipliers
-            .to_owned()
-            .into_pyarray(py),
-    )?;
-    item.set_item("progress_measure", value.progress_measure)?;
-    Ok(item)
+    record(py, value, &[])
 }
 
 /// Copy the inclusive variable bounds of a program; an infinite endpoint means no bound.
@@ -184,10 +185,7 @@ pub(super) fn program_bounds<'py>(
     py: Python<'py>,
     value: &ProgramBounds,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("lower", value.lower.to_owned().into_pyarray(py))?;
-    item.set_item("upper", value.upper.to_owned().into_pyarray(py))?;
-    Ok(item)
+    record(py, value, &[])
 }
 
 /// Copy one tested Phase-I dual candidate of an infeasibility proof.
@@ -198,19 +196,7 @@ pub(super) fn infeasibility_candidate<'py>(
     py: Python<'py>,
     value: &InfeasibilityCandidate,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("separation", value.separation)?;
-    item.set_item(
-        "inequality_multipliers",
-        value.inequality_multipliers.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "equality_multipliers",
-        value.equality_multipliers.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("contradiction", value.contradiction)?;
-    item.set_item("stationarity_residual", value.stationarity_residual)?;
-    Ok(item)
+    record(py, value, &[])
 }
 
 /// Copy the verdict and the record of one constrained first-order stationarity check.

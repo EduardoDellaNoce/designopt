@@ -60,6 +60,22 @@ def _linear(
     return (lambda rows: rows @ g), (lambda point: g.copy())
 
 
+def test_overflowed_threshold_cannot_certify_a_descent_direction() -> None:
+    """Finite inputs can produce a threshold too large to use in a stationarity test."""
+    objective, gradient = _linear([1.0])
+    problem = OptimizationProblem.from_bounds(objective, [0.0], [-1.0], [1.0])
+    check = verify_constrained_stationarity(
+        problem,
+        [0.0],
+        gradient_function=lambda _, x: gradient(x),
+        scale=1e308,
+        options=StationarityOptions(tolerance=3.0),
+    )
+    assert check.measure == 1.0
+    assert check.threshold == np.inf
+    assert not check.stationary
+
+
 def _constant_inequality(
     value: float, dimension: int
 ) -> tuple[Callable[[FloatArray], FloatArray], Callable[[FloatArray], FloatArray]]:

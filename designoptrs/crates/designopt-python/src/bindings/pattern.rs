@@ -1,13 +1,14 @@
-//! Derivative-free pattern search by coordinate polling.
+//! Derivative-free coordinate and mesh adaptive direct search.
 
+use super::point_records;
 use super::{PyDesignBox, RealArray1, callback_failure, native_error};
 use designopt_point::{
-    PatternSearchIteration, PatternSearchOptions, PatternSearchResult, pattern_search,
+    PatternSearchConstraintHandling, PatternSearchIteration, PatternSearchOptions,
+    PatternSearchPoll, PatternSearchResult, pattern_search,
 };
-use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use std::cell::RefCell;
 
 /// Read the pattern search options over the defaults; an unknown key raises `ValueError`.
@@ -19,6 +20,28 @@ pub(super) fn options_from_python(
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match name.as_str() {
+                "poll" => {
+                    let name = value.extract::<String>()?;
+                    options.poll = PatternSearchPoll::from_name(&name).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "poll",
+                            &name,
+                            &PatternSearchPoll::ALL.map(PatternSearchPoll::as_str),
+                        ))
+                    })?;
+                }
+                "constraint_handling" => {
+                    let name = value.extract::<String>()?;
+                    options.constraint_handling = PatternSearchConstraintHandling::from_name(&name)
+                        .ok_or_else(|| {
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "constraint_handling",
+                                &name,
+                                &PatternSearchConstraintHandling::ALL
+                                    .map(PatternSearchConstraintHandling::as_str),
+                            ))
+                        })?;
+                }
                 "max_iterations" => {
                     options.max_iterations = super::scalars::checked_extract(&value)?
                 }
@@ -70,6 +93,8 @@ pub(super) fn options_from_python(
 fn pattern_search_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let options = PatternSearchOptions::default();
     let dictionary = PyDict::new(py);
+    dictionary.set_item("poll", options.poll.as_str())?;
+    dictionary.set_item("constraint_handling", options.constraint_handling.as_str())?;
     dictionary.set_item("max_iterations", options.max_iterations)?;
     dictionary.set_item("max_evaluations", options.max_evaluations)?;
     dictionary.set_item("initial_mesh_size", options.initial_mesh_size)?;
@@ -91,32 +116,9 @@ fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &PatternSearchIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = PyDict::new(py);
-    dictionary.set_item("iteration", record.iteration)?;
-    dictionary.set_item(
-        "starting_point",
-        record.starting_point.to_owned().into_pyarray(py),
-    )?;
-    dictionary.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    dictionary.set_item("objective_value", record.objective_value)?;
-    dictionary.set_item("mesh_size", record.mesh_size)?;
-    dictionary.set_item("next_mesh_size", record.next_mesh_size)?;
-    dictionary.set_item("poll_complete", record.poll_complete)?;
-    dictionary.set_item("n_poll_evaluations", record.n_poll_evaluations)?;
-    dictionary.set_item("accepted", record.accepted)?;
-    let evaluations = PyList::empty(py);
-    for trial in &record.poll_evaluations {
-        let item = PyDict::new(py);
-        item.set_item("point", trial.point.to_owned().into_pyarray(py))?;
-        item.set_item("objective_value", trial.objective_value)?;
-        item.set_item("accepted", trial.accepted)?;
-        evaluations.append(item)?;
-    }
-    dictionary.set_item("poll_evaluations", evaluations)?;
-    let counts = super::counts_to_python(py, &record.counts)?;
-    dictionary.set_item("counts", counts)?;
-    dictionary.set_item("elapsed_seconds", record.elapsed_seconds)?;
-    Ok(dictionary)
+    let item = point_records::record(py, record, &[])?;
+    item.del_item("n_reused_values")?;
+    point_records::move_before(item, &["accepted"], "poll_evaluations")
 }
 
 /// Copy a pattern search result: the best design, the status, and the optional history.
@@ -124,36 +126,17 @@ pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &PatternSearchResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = PyDict::new(py);
-    dictionary.set_item("point", result.point.to_owned().into_pyarray(py))?;
-    dictionary.set_item("objective_value", result.objective_value)?;
-    dictionary.set_item(
-        "initial_point",
-        result.initial_point.to_owned().into_pyarray(py),
-    )?;
-    dictionary.set_item("initial_objective_value", result.initial_objective_value)?;
-    dictionary.set_item("status", result.status.as_str())?;
-    dictionary.set_item("solver_status", result.solver_status.as_str())?;
-    dictionary.set_item("success", result.success)?;
-    dictionary.set_item("feasible", result.feasible)?;
-    dictionary.set_item("message", &result.message)?;
-    dictionary.set_item("n_iterations", result.n_iterations)?;
-    let counts = super::counts_to_python(py, &result.counts)?;
-    dictionary.set_item("counts", counts)?;
-    dictionary.set_item("final_mesh_size", result.final_mesh_size)?;
-    dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
-    let history = PyList::empty(py);
-    for record in &result.history {
-        history.append(iteration_to_python(py, record)?)?;
-    }
-    dictionary.set_item("history", history)?;
-    Ok(dictionary)
+    point_records::with_history(py, result, &result.history, iteration_to_python)
 }
 
 /// Minimize `objective` inside a finite box without derivatives, by pattern search.
 ///
-/// Convergence means that an unsuccessful complete poll reduced the mesh to the tolerance. It does not prove
-/// gradient stationarity or global optimality.
+/// A complete unsuccessful poll can reduce the mesh to tolerance. This does not prove stationarity.
+/// Set `poll` to `coordinate` (default), `ltmads` for random triangular bases or `orthomads` for
+/// deterministic orthogonal bases. Both adaptive bases require the default mesh factors.
+/// `frame_size` limits the reach of a poll. `mesh_size` spaces its steps.
+/// `constraint_handling` defaults to `current`. The `progressive-barrier` limit stays unbounded
+/// without nonlinear constraints.
 ///
 /// Parameters:
 /// - `objective(point)`: receives a copy of a point and returns a finite real value.

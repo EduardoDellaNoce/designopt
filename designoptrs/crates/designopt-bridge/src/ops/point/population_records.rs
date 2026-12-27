@@ -4,18 +4,20 @@ use crate::Value;
 use designopt_point::population::*;
 /// Declare a result record whose `status` has the public name, and whose `solver_status` keeps the detail.
 macro_rules! population_result_record {
-    ($ty:ty { $($field:ident),* $(,)? }) => {
-        impl ToValue for $ty {
+    ($(@ $i:ident)? $ty:ty { $($field:ident),* $(,)? } $(; $method:ident())?) => {
+        impl $(<$i: ToValue>)? ToValue for $ty {
             fn value(&self) -> Value {
                 Value::Record(vec![
                     $((stringify!($field).into(), self.$field.value()),)*
+                    $((stringify!($method).into(), self.$method().value()),)?
                     ("status".into(), self.public_status().as_str().value()),
                 ])
             }
         }
     };
 }
-value_record!(ScalarPopulation { points, objectives });
+evidence_record!(ScalarPopulation);
+evidence_record!(DifferentialEvolutionAdaptation);
 value_record!(PopulationIteration {
     iteration,
     point,
@@ -26,7 +28,18 @@ value_record!(PopulationIteration {
     population,
     details
 });
+value_name!(CmaRegime);
+value_record!(CovarianceMatrixAdaptationRun {
+    regime,
+    population_size,
+    initial_step_size,
+    status,
+    best_value,
+    evaluations,
+    n_iterations
+});
 population_result_record!(PopulationResult {
+    restart_summaries,
     solver_status,
     counts,
     planned_initial_population,
@@ -44,22 +57,8 @@ population_result_record!(PopulationResult {
     history,
     initial_rng_state
 });
-value_record!(MultiobjectivePopulation { points, objectives });
-value_record!(ParetoIteration {
-    iteration,
-    evaluations,
-    invalid_evaluations,
-    front_change,
-    stall_iterations,
-    hypervolume,
-    pareto_designs,
-    pareto_objectives,
-    population,
-    offspring,
-    selection_ranks,
-    selection_crowding,
-    elapsed_seconds
-});
+evidence_record!(MultiobjectivePopulation);
+evidence_record!(ParetoIteration);
 population_result_record!(ParetoResult {
     solver_status,
     counts,
@@ -80,7 +79,7 @@ population_result_record!(ParetoResult {
     final_hypervolume,
     hypervolume_target,
     initial_rng_state
-});
+}; budget_exhausted());
 value_record!(FeasiblePopulationCandidate {
     point,
     objective_value,
@@ -110,6 +109,7 @@ value_record!(FeasiblePopulationIteration {
     elapsed_seconds
 });
 population_result_record!(FeasiblePopulationResult {
+    restart_summaries,
     solver_status,
     planned_initial_population,
     qualification_available,
@@ -141,31 +141,10 @@ population_result_record!(FeasiblePopulationResult {
     final_evaluation,
     initial_rng_state
 });
-value_record!(FeasibleParetoCandidate {
-    point,
-    objectives,
-    objective_skipped,
-    residuals,
-    domain_feasible,
-    physically_feasible,
-    raw_violation,
-    violation
-});
-value_record!(FeasibleParetoIteration {
-    iteration,
-    counts,
-    invalid_objectives,
-    front_change,
-    stall_iterations,
-    hypervolume,
-    archive,
-    population,
-    offspring,
-    selection_ranks,
-    selection_crowding,
-    elapsed_seconds
-});
-population_result_record!(FeasibleParetoResult {
+evidence_record!(FeasibleParetoCandidate, residuals);
+evidence_record!(FeasibleParetoIteration, archive, population, offspring);
+population_result_record!(@ I FeasibleParetoResult<I> {
+    verify_final_archive,
     planned_initial_population,
     qualification_available,
     archive,
@@ -195,13 +174,10 @@ population_result_record!(FeasibleParetoResult {
     hypervolume_target,
     constraint_violation,
     initial_rng_state
-});
+}; budget_exhausted());
 value_name!(PopulationStop, FeasiblePopulationStop);
 
-value_record!(designopt_point::constrained::ConstraintTolerances {
-    inequality,
-    equality
-});
+evidence_record!(designopt_point::constrained::ConstraintTolerances);
 
 impl ToValue for PopulationDetails {
     /// Copy every variant's actual retained fields, including observation reuse and coordinate decisions.
@@ -209,10 +185,32 @@ impl ToValue for PopulationDetails {
         macro_rules! details { ($kind:literal; $($field:ident),*) => { Value::Record(vec![
             ("kind".into(), $kind.value()), $((stringify!($field).into(), $field.value())),*
         ]) }; }
+        fn tagged(kind: &str, record: &impl ToValue) -> Value {
+            let Value::Record(mut fields) = record.value() else {
+                unreachable!("population details are records")
+            };
+            fields.insert(0, ("kind".into(), kind.value()));
+            Value::Record(fields)
+        }
         match self {
+            Self::ControlledRandomSearch(record) => {
+                tagged("controlled-random-search", record.as_ref())
+            }
+            Self::Esch(record) => tagged("esch", record.as_ref()),
+            Self::StochasticRankingEvolutionStrategy(record) => {
+                tagged("stochastic-ranking-evolution-strategy", record.as_ref())
+            }
+            Self::NaturalEvolutionStrategy(record) => {
+                tagged("natural-evolution-strategy", record.as_ref())
+            }
+            Self::ArtificialBeeColony(record) => tagged("artificial-bee-colony", record.as_ref()),
+            Self::AntColony(record) => tagged("ant-colony", record.as_ref()),
             Self::DifferentialEvolution {
                 starting_population,
                 donor_indices,
+                strategy_indices,
+                starting_best_index,
+                adaptation,
                 base_vectors,
                 difference_vectors,
                 donors,
@@ -223,7 +221,12 @@ impl ToValue for PopulationDetails {
                 forced_coordinates,
                 accepted,
             } => {
-                details!("differential-evolution"; starting_population, donor_indices, base_vectors, difference_vectors, donors, trials, trial_evaluations, donor_coordinates, recombination_factors, forced_coordinates, accepted)
+                let donor_indices: Vec<_> = donor_indices
+                    .rows()
+                    .into_iter()
+                    .map(|row| row.to_vec())
+                    .collect();
+                details!("differential-evolution"; starting_population, donor_indices, strategy_indices, starting_best_index, adaptation, base_vectors, difference_vectors, donors, trials, trial_evaluations, donor_coordinates, recombination_factors, forced_coordinates, accepted)
             }
             Self::ParticleSwarm {
                 starting_population,

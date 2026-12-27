@@ -7,6 +7,35 @@ use designopt_core::{DesignBox, Result};
 use designopt_point::{OptimizationStatus, PatternSearchOptions, pattern_search};
 use ndarray::{ArrayView1, array};
 
+/// Thinning keeps the first poll, stride multiples and the last poll until the cap removes older polls.
+#[test]
+fn history_limit_applies_to_the_thinned_polls() -> Result<()> {
+    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    for (limit, expected) in [
+        (None, vec![1, 3, 6, 8]),
+        (Some(2), vec![6, 8]),
+        (Some(1), vec![8]),
+    ] {
+        let result = pattern_search(
+            &mut |_: ArrayView1<'_, f64>| Ok(1.0),
+            array![0.0].view(),
+            &bounds,
+            &PatternSearchOptions {
+                max_iterations: 8,
+                history_stride: 3,
+                history_limit: limit,
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(result.status, OptimizationStatus::MaxIterations);
+        assert_eq!(result.n_iterations, 8);
+        let polls: Vec<_> = result.history.iter().map(|poll| poll.iteration).collect();
+        assert_eq!(polls, expected);
+    }
+    Ok(())
+}
+
 /// Locate a nonsmooth scalar minimum while keeping every model call inside the box.
 #[test]
 fn coordinate_polling_minimizes_a_bounded_absolute_value() -> Result<()> {

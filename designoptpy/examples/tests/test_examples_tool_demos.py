@@ -164,6 +164,19 @@ def test_sampling_demo_rows_stay_in_their_regions(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_sampling_demo_saves_the_one_cell_sequence_comparison(tmp_path: Path) -> None:
+    """Two grid edges define one cell on each axis for the smallest valid sample."""
+    sampling_lesson(
+        number_samples=1,
+        burn_in_steps=0,
+        thinning_steps=(1, 1, 1),
+        rng=1,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    assert any(tmp_path.rglob("sampling_sequences.png"))
+
+
 def test_runge_kutta_demo_shows_euler_energy_growth_and_rk4_accuracy() -> None:
     """RK4 follows the analytic oscillator; Forward Euler gains the predicted energy."""
     comparison = oscillator_lesson(results_folder=None, show_figures=False)

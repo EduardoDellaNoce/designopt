@@ -17,7 +17,11 @@ use super::policies::{
     Witness,
 };
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
+use crate::basin_hopping::{BasinHoppingOptions, BasinHoppingResult, basin_hopping};
 use crate::bayesian::{BayesianOptimizationResult, BayesianOptions, bayesian_optimization};
+use crate::bobyqa::{BobyqaOptions, BobyqaResult, bobyqa};
+use crate::cobyla::{CobylaOptions, CobylaResult, cobyla};
+use crate::cobyqa::{CobyqaOptions, cobyqa_with_budget};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
     ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, FeasibleStartOptions,
@@ -26,24 +30,86 @@ use crate::constrained::{
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
-use crate::gradient_methods::{
-    GradientCallbacks, GradientMethodHooks, GradientMethodOptions, GradientOptimizationResult,
-    LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient,
-    gradient_method_with_constraints, modified_newton, quasi_newton, steepest_descent,
+use crate::dividing_rectangles::{
+    DividingRectanglesOptions, DividingRectanglesResult, dividing_rectangles,
 };
+use crate::feasible_directions::{FeasibleDirectionsOptions, feasible_directions_with_callbacks};
+use crate::filter_sqp::{FilterSqpOptions, filter_sqp_with_callbacks};
+use crate::generalized_reduced_gradient::{
+    GeneralizedReducedGradientOptions, generalized_reduced_gradient_with_callbacks,
+};
+use crate::gradient_methods::{
+    ConjugateGradientOptions, GradientCallbacks, GradientMethodHooks, GradientMethodOptions,
+    GradientOptimizationResult, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
+    conjugate_gradient, gradient_method_with_constraints, modified_newton, quasi_newton,
+    steepest_descent,
+};
+use crate::gradient_projection::{GradientProjectionOptions, gradient_projection_with_callbacks};
+use crate::implicit_filtering::{
+    ImplicitFilteringOptions, ImplicitFilteringResult, implicit_filtering_with_budget,
+};
+use crate::interior_point::{InteriorPointOptions, interior_point_with_callbacks};
+use crate::interpolation::InterpolationResult;
+use crate::lincoa::{LincoaOptions, LincoaResult, lincoa};
+use crate::multistart::{MultistartOptions, MultistartResult, multistart};
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
+use crate::newuoa::{NewuoaOptions, NewuoaResult, newuoa};
+use crate::nonlinear_branch_and_bound::{
+    NonlinearBranchAndBoundOptions, NonlinearBranchAndBoundResult, nonlinear_branch_and_bound,
+};
+use crate::outer_approximation::{
+    OuterApproximationOptions, OuterApproximationResult, outer_approximation,
+};
 use crate::population::{
-    BruteForceOptions, CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions,
-    DirectSamplingOptions, FeasiblePopulationCandidate, FeasiblePopulationResult,
-    GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation, LAZY_SAMPLING_WITH_POINTS,
+    AntColonyOptions, ArtificialBeeColonyOptions, BruteForceOptions, ControlledRandomSearchOptions,
+    CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions, DirectSamplingOptions,
+    EschOptions, FeasiblePopulationCandidate, FeasiblePopulationResult, GeneticAlgorithmOptions,
+    InfeasibleObjectiveEvaluation, LAZY_SAMPLING_WITH_POINTS, NaturalEvolutionStrategyOptions,
     ParetoSearchOptions, ParticleSwarmOptions, PopulationCallbacks, PopulationFeasibilityOptions,
-    PopulationProblem, brute_force_sampling_with_callbacks,
-    covariance_matrix_adaptation_with_domain, differential_evolution_with_domain,
-    genetic_algorithm_with_domain, particle_swarm_with_domain, validate_feasibility_options,
+    PopulationProblem, StochasticRankingEvolutionStrategyOptions, ant_colony,
+    artificial_bee_colony, brute_force_sampling_with_callbacks, controlled_random_search,
+    covariance_matrix_adaptation_with_domain, differential_evolution_with_domain, esch,
+    genetic_algorithm_with_domain, natural_evolution_strategy, particle_swarm_with_domain,
+    stochastic_ranking_evolution_strategy, validate_feasibility_options,
+};
+use crate::powell_conjugate_directions::{
+    PowellConjugateDirectionsOptions, PowellConjugateDirectionsResult,
+    powell_conjugate_directions_with_budget,
+};
+use crate::radial_basis_optimization::{
+    RadialBasisIteration, RadialBasisOptions, radial_basis_optimization,
+};
+use crate::random_forest_optimization::{
+    RandomForestIteration, RandomForestOptions, random_forest_optimization,
+};
+use crate::reduced_hessian_sqp::{ReducedHessianSqpOptions, reduced_hessian_sqp_with_callbacks};
+use crate::sequential_model::SequentialModelResult;
+use crate::simplicial_homology_global_optimization::{
+    SimplicialHomologyOptions, SimplicialHomologyResult, simplicial_homology_global_optimization,
+};
+use crate::simulated_annealing::{
+    SimulatedAnnealingOptions, SimulatedAnnealingResult, simulated_annealing,
+};
+use crate::spatial_branch_and_bound::{
+    SpatialBranchAndBoundOptions, SpatialBranchAndBoundResult, spatial_branch_and_bound,
+};
+use crate::spectral_projected_gradient::{
+    SpectralProjectedGradientOptions, SpectralProjectedGradientResult,
+    spectral_projected_gradient_with_budget,
+};
+use crate::stogo::{StogoOptions, StogoResult, stogo};
+use crate::subplex::{SubplexOptions, SubplexResult, subplex_with_budget};
+use crate::tree_parzen_estimator::{
+    TreeParzenEstimatorIteration, TreeParzenEstimatorOptions, tree_parzen_estimator,
+};
+use crate::truncated_newton::{
+    TruncatedNewtonOptions, TruncatedNewtonResult, truncated_newton_with_budget,
 };
 use crate::trust_region::{
     TrustRegionOptions, TrustRegionResult, trust_region, trust_region_with_constraints,
 };
+use crate::trust_region_sqp::{TrustRegionSqpOptions, trust_region_sqp_with_callbacks};
+use crate::uobyqa::{UobyqaOptions, UobyqaResult, uobyqa};
 use crate::{
     ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, EvaluationCounts,
     EvaluationOptions, LimitedMemoryBfgsOptions, Objective, OptimizationResult, OptimizationStatus,
@@ -59,14 +125,15 @@ use crate::{
 pub struct PointProblem<'model, 'constraint> {
     /// Scalar objective. Callback errors propagate unchanged.
     pub objective: &'model mut dyn Objective,
-    /// Optional nonlinear residuals with their tolerances and nonfinite policy.
+    /// Optional residuals with their tolerances and nonfinite policy.
+    /// [`NonlinearConstraints::from_linear`] preserves explicit affine rows for LINCOA.
     pub constraints: Option<&'model mut NonlinearConstraints<'constraint>>,
-    /// Design bounds. Population, sampling, pattern-search, Nelder-Mead, MMA, and Bayesian solvers
+    /// Design bounds. Population, sampling, direct search, MMA, Bayesian and sequential model solvers
     /// need finite bounds.
     pub bounds: PointBounds,
     /// Zero or more start rows, one design per row. Local solvers and CMA-ES require exactly one row.
     pub initial_design: Array2<f64>,
-    /// Distinct zero-based integer coordinates. Only DE, PSO, GA, and sampling accept them.
+    /// Distinct zero-based integer coordinates. The solver must support integer designs.
     pub integer_variables: Vec<usize>,
     /// Total objective-plus-constraint callback rows of the whole solve, all phases and policy
     /// checks included.
@@ -183,6 +250,42 @@ pub struct GradientSolver<O> {
 /// ([`WorkflowOptions::refinement`]). Each variant states its name ([`PointSolver::as_str`]).
 #[derive(Clone, Debug)]
 pub enum PointSolver {
+    /// Convex mixed-integer branching, `"nonlinear-branch-and-bound"`.
+    NonlinearBranchAndBound(NonlinearBranchAndBoundOptions),
+    /// Outer approximation, `"outer-approximation"`.
+    OuterApproximation(OuterApproximationOptions),
+    /// Spatial branching, `"spatial-branch-and-bound"`.
+    SpatialBranchAndBound(SpatialBranchAndBoundOptions),
+    /// Dividing rectangles, `"dividing-rectangles"`.
+    DividingRectangles(DividingRectanglesOptions),
+    /// Simplicial homology global optimization, `"simplicial-homology"`.
+    SimplicialHomology(SimplicialHomologyOptions),
+    /// Radial basis interpolation search, `"radial-basis"`.
+    RadialBasis(RadialBasisOptions),
+    /// Tree-structured Parzen estimator, `"tree-parzen"`.
+    TreeParzenEstimator(TreeParzenEstimatorOptions),
+    /// Random forest search, `"random-forest"`.
+    RandomForest(RandomForestOptions),
+    /// Simulated annealing, `"simulated-annealing"`.
+    SimulatedAnnealing(SimulatedAnnealingOptions),
+    /// StoGO box search, `"stogo"`.
+    Stogo(StogoOptions),
+    /// Basin hopping, `"basin-hopping"`.
+    BasinHopping(BasinHoppingOptions),
+    /// Multistart, `"multistart"`.
+    Multistart(MultistartOptions),
+    /// Cauchy mutation and elitist selection, `"esch"`.
+    Esch(PopulationSolver<EschOptions>),
+    /// Controlled random search, `"controlled-random-search"`.
+    ControlledRandomSearch(PopulationSolver<ControlledRandomSearchOptions>),
+    /// Stochastic ranking evolution strategy, `"stochastic-ranking-evolution-strategy"`.
+    StochasticRankingEvolutionStrategy(PopulationSolver<StochasticRankingEvolutionStrategyOptions>),
+    /// Natural evolution strategy, `"natural-evolution-strategy"`.
+    NaturalEvolutionStrategy(PopulationSolver<NaturalEvolutionStrategyOptions>),
+    /// Artificial bee colony, `"artificial-bee-colony"`.
+    ArtificialBeeColony(PopulationSolver<ArtificialBeeColonyOptions>),
+    /// Continuous ant colony, `"ant-colony"`.
+    AntColony(PopulationSolver<AntColonyOptions>),
     /// Sequential quadratic programming, `"sqp"`. Default. Without constraints it solves the
     /// bound-only model.
     Sqp(SqpOptions),
@@ -192,10 +295,46 @@ pub enum PointSolver {
     AugmentedLagrangian(AugmentedLagrangianOptions),
     /// Method of moving asymptotes, `"mma"`. It needs finite bounds and a nonlinear constraint.
     MovingAsymptotes(MovingAsymptotesOptions),
+    /// Feasible directions from a feasible start with inequalities only, `"feasible-directions"`.
+    FeasibleDirections(FeasibleDirectionsOptions),
+    /// Primal-dual interior point with a logarithmic barrier, `"interior-point"`.
+    InteriorPoint(InteriorPointOptions),
+    /// Trust-region sequential quadratic programming with normal and tangential steps, `"trust-region-sqp"`.
+    TrustRegionSqp(TrustRegionSqpOptions),
+    /// Filter acceptance by constraint violation or objective improvement, `"filter-sqp"`.
+    FilterSqp(FilterSqpOptions),
+    /// Reduced-Hessian sequential quadratic programming with a dense working basis, `"reduced-hessian-sqp"`.
+    ReducedHessianSqp(ReducedHessianSqpOptions),
+    /// Generalized reduced gradient with Newton restoration, `"generalized-reduced-gradient"`.
+    GeneralizedReducedGradient(GeneralizedReducedGradientOptions),
+    /// Constrained quadratic approximation without derivatives, `"cobyqa"`.
+    Cobyqa(CobyqaOptions),
+    /// Gradient projection with active-set restoration, `"gradient-projection"`.
+    GradientProjection(GradientProjectionOptions),
     /// Coordinate pattern search, `"pattern-search"`. Without constraints it runs the box-only search.
     PatternSearch(ConstrainedPatternSearchOptions),
     /// Bounded Nelder-Mead simplex, `"nelder-mead"`.
     NelderMead(NelderMeadOptions),
+    /// Projected Newton steps from Hessian-vector products, `"truncated-newton"`.
+    TruncatedNewton(GradientSolver<TruncatedNewtonOptions>),
+    /// Spectral projected gradient with nonmonotone search, `"spectral-projected-gradient"`.
+    SpectralProjectedGradient(GradientSolver<SpectralProjectedGradientOptions>),
+    /// Powell searches along conjugate directions, `"powell-conjugate-directions"`.
+    PowellConjugateDirections(PowellConjugateDirectionsOptions),
+    /// Nelder-Mead searches in adaptive subspaces, `"subplex"`.
+    Subplex(SubplexOptions),
+    /// Linear models with a two-stage constraint step, `"cobyla"`.
+    Cobyla(CobylaOptions),
+    /// Full quadratic interpolation without bounds, `"uobyqa"`.
+    Uobyqa(UobyqaOptions),
+    /// Minimum-change quadratic interpolation without bounds, `"newuoa"`.
+    Newuoa(NewuoaOptions),
+    /// Quadratic interpolation with box bounds, `"bobyqa"`.
+    Bobyqa(BobyqaOptions),
+    /// Quadratic interpolation with linear constraints, `"lincoa"`.
+    Lincoa(LincoaOptions),
+    /// Stencil search at decreasing scales, `"implicit-filtering"`.
+    ImplicitFiltering(ImplicitFilteringOptions),
     /// Differential evolution, `"differential-evolution"`.
     DifferentialEvolution(PopulationSolver<DifferentialEvolutionOptions>),
     /// Particle swarm, `"particle-swarm"`.
@@ -212,8 +351,8 @@ pub enum PointSolver {
     Bayesian(BayesianSolver),
     /// Projected steepest descent, `"steepest-descent"`, on the merit of its policy.
     SteepestDescent(GradientSolver<LocalOptions>),
-    /// Nonlinear conjugate gradient, `"conjugate-gradient"`, with the Fletcher-Reeves coefficient.
-    ConjugateGradient(GradientSolver<LocalOptions>),
+    /// Nonlinear conjugate gradient, `"conjugate-gradient"`, with [`ConjugateGradientOptions`].
+    ConjugateGradient(GradientSolver<ConjugateGradientOptions>),
     /// Dense inverse BFGS quasi-Newton, `"quasi-newton"`.
     QuasiNewton(GradientSolver<QuasiNewtonOptions>),
     /// Modified Newton with numerical Hessians, `"modified-newton"`.
@@ -239,13 +378,49 @@ impl PointSolver {
             Self::Slp(_) => "slp",
             Self::AugmentedLagrangian(_) => "augmented-lagrangian",
             Self::MovingAsymptotes(_) => "mma",
+            Self::FeasibleDirections(_) => "feasible-directions",
+            Self::InteriorPoint(_) => "interior-point",
+            Self::TrustRegionSqp(_) => "trust-region-sqp",
+            Self::FilterSqp(_) => "filter-sqp",
+            Self::ReducedHessianSqp(_) => "reduced-hessian-sqp",
+            Self::GeneralizedReducedGradient(_) => "generalized-reduced-gradient",
+            Self::Cobyqa(_) => "cobyqa",
+            Self::GradientProjection(_) => "gradient-projection",
             Self::PatternSearch(_) => "pattern-search",
             Self::NelderMead(_) => "nelder-mead",
+            Self::TruncatedNewton(_) => "truncated-newton",
+            Self::SpectralProjectedGradient(_) => "spectral-projected-gradient",
+            Self::PowellConjugateDirections(_) => "powell-conjugate-directions",
+            Self::Subplex(_) => "subplex",
+            Self::Cobyla(_) => "cobyla",
+            Self::Uobyqa(_) => "uobyqa",
+            Self::Newuoa(_) => "newuoa",
+            Self::Bobyqa(_) => "bobyqa",
+            Self::Lincoa(_) => "lincoa",
+            Self::ImplicitFiltering(_) => "implicit-filtering",
             Self::DifferentialEvolution(_) => "differential-evolution",
             Self::ParticleSwarm(_) => "particle-swarm",
             Self::GeneticAlgorithm(_) => "genetic-algorithm",
             Self::CovarianceMatrixAdaptation(_) => "covariance-matrix-adaptation",
             Self::Sampling(_) => "sampling",
+            Self::NonlinearBranchAndBound(_) => "nonlinear-branch-and-bound",
+            Self::OuterApproximation(_) => "outer-approximation",
+            Self::SpatialBranchAndBound(_) => "spatial-branch-and-bound",
+            Self::DividingRectangles(_) => "dividing-rectangles",
+            Self::SimplicialHomology(_) => "simplicial-homology",
+            Self::RadialBasis(_) => "radial-basis",
+            Self::TreeParzenEstimator(_) => "tree-parzen",
+            Self::RandomForest(_) => "random-forest",
+            Self::SimulatedAnnealing(_) => "simulated-annealing",
+            Self::Stogo(_) => "stogo",
+            Self::BasinHopping(_) => "basin-hopping",
+            Self::Multistart(_) => "multistart",
+            Self::Esch(_) => "esch",
+            Self::ControlledRandomSearch(_) => "controlled-random-search",
+            Self::StochasticRankingEvolutionStrategy(_) => "stochastic-ranking-evolution-strategy",
+            Self::NaturalEvolutionStrategy(_) => "natural-evolution-strategy",
+            Self::ArtificialBeeColony(_) => "artificial-bee-colony",
+            Self::AntColony(_) => "ant-colony",
             Self::Bayesian(_) => "bayesian",
             Self::SteepestDescent(_) => "steepest-descent",
             Self::ConjugateGradient(_) => "conjugate-gradient",
@@ -272,11 +447,47 @@ impl PointSolver {
                     "mma",
                     "pattern-search",
                     "nelder-mead",
+                    "feasible-directions",
+                    "interior-point",
+                    "trust-region-sqp",
+                    "filter-sqp",
+                    "reduced-hessian-sqp",
+                    "generalized-reduced-gradient",
+                    "cobyqa",
+                    "gradient-projection",
+                    "truncated-newton",
+                    "spectral-projected-gradient",
+                    "powell-conjugate-directions",
+                    "subplex",
+                    "cobyla",
+                    "uobyqa",
+                    "newuoa",
+                    "bobyqa",
+                    "lincoa",
+                    "implicit-filtering",
                     "differential-evolution",
                     "particle-swarm",
                     "genetic-algorithm",
                     "covariance-matrix-adaptation",
                     "sampling",
+                    "nonlinear-branch-and-bound",
+                    "outer-approximation",
+                    "spatial-branch-and-bound",
+                    "dividing-rectangles",
+                    "simplicial-homology",
+                    "radial-basis",
+                    "tree-parzen",
+                    "random-forest",
+                    "simulated-annealing",
+                    "basin-hopping",
+                    "stogo",
+                    "esch",
+                    "multistart",
+                    "controlled-random-search",
+                    "stochastic-ranking-evolution-strategy",
+                    "natural-evolution-strategy",
+                    "artificial-bee-colony",
+                    "ant-colony",
                     "bayesian",
                     "steepest-descent",
                     "conjugate-gradient",
@@ -292,10 +503,42 @@ impl PointSolver {
                     Self::AugmentedLagrangian(AugmentedLagrangianOptions::default())
                 }
                 Some("mma") => Self::MovingAsymptotes(MovingAsymptotesOptions::default()),
+                Some("feasible-directions") => {
+                    Self::FeasibleDirections(FeasibleDirectionsOptions::default())
+                }
+                Some("interior-point") => Self::InteriorPoint(InteriorPointOptions::default()),
+                Some("trust-region-sqp") => Self::TrustRegionSqp(TrustRegionSqpOptions::default()),
+                Some("filter-sqp") => Self::FilterSqp(FilterSqpOptions::default()),
+                Some("reduced-hessian-sqp") => {
+                    Self::ReducedHessianSqp(ReducedHessianSqpOptions::default())
+                }
+                Some("generalized-reduced-gradient") => {
+                    Self::GeneralizedReducedGradient(GeneralizedReducedGradientOptions::default())
+                }
+                Some("cobyqa") => Self::Cobyqa(CobyqaOptions::default()),
+                Some("gradient-projection") => {
+                    Self::GradientProjection(GradientProjectionOptions::default())
+                }
                 Some("pattern-search") => {
                     Self::PatternSearch(ConstrainedPatternSearchOptions::default())
                 }
                 Some("nelder-mead") => Self::NelderMead(NelderMeadOptions::default()),
+                Some("truncated-newton") => Self::TruncatedNewton(GradientSolver::default()),
+                Some("spectral-projected-gradient") => {
+                    Self::SpectralProjectedGradient(GradientSolver::default())
+                }
+                Some("powell-conjugate-directions") => {
+                    Self::PowellConjugateDirections(PowellConjugateDirectionsOptions::default())
+                }
+                Some("subplex") => Self::Subplex(SubplexOptions::default()),
+                Some("cobyla") => Self::Cobyla(Default::default()),
+                Some("uobyqa") => Self::Uobyqa(Default::default()),
+                Some("newuoa") => Self::Newuoa(Default::default()),
+                Some("bobyqa") => Self::Bobyqa(Default::default()),
+                Some("lincoa") => Self::Lincoa(Default::default()),
+                Some("implicit-filtering") => {
+                    Self::ImplicitFiltering(ImplicitFilteringOptions::default())
+                }
                 Some("differential-evolution") => {
                     Self::DifferentialEvolution(PopulationSolver::default())
                 }
@@ -305,6 +548,32 @@ impl PointSolver {
                     Self::CovarianceMatrixAdaptation(PopulationSolver::default())
                 }
                 Some("sampling") => Self::Sampling(SamplingSolver::default()),
+                Some("nonlinear-branch-and-bound") => {
+                    Self::NonlinearBranchAndBound(Default::default())
+                }
+                Some("outer-approximation") => Self::OuterApproximation(Default::default()),
+                Some("spatial-branch-and-bound") => Self::SpatialBranchAndBound(Default::default()),
+                Some("dividing-rectangles") => Self::DividingRectangles(Default::default()),
+                Some("simplicial-homology") => Self::SimplicialHomology(Default::default()),
+                Some("radial-basis") => Self::RadialBasis(Default::default()),
+                Some("tree-parzen") => Self::TreeParzenEstimator(Default::default()),
+                Some("random-forest") => Self::RandomForest(Default::default()),
+                Some("simulated-annealing") => Self::SimulatedAnnealing(Default::default()),
+                Some("basin-hopping") => Self::BasinHopping(Default::default()),
+                Some("stogo") => Self::Stogo(Default::default()),
+                Some("esch") => Self::Esch(Default::default()),
+                Some("multistart") => Self::Multistart(Default::default()),
+                Some("controlled-random-search") => {
+                    Self::ControlledRandomSearch(Default::default())
+                }
+                Some("stochastic-ranking-evolution-strategy") => {
+                    Self::StochasticRankingEvolutionStrategy(Default::default())
+                }
+                Some("natural-evolution-strategy") => {
+                    Self::NaturalEvolutionStrategy(Default::default())
+                }
+                Some("artificial-bee-colony") => Self::ArtificialBeeColony(Default::default()),
+                Some("ant-colony") => Self::AntColony(Default::default()),
                 Some("bayesian") => Self::Bayesian(BayesianSolver::default()),
                 Some("steepest-descent") => Self::SteepestDescent(GradientSolver::default()),
                 Some("conjugate-gradient") => Self::ConjugateGradient(GradientSolver::default()),
@@ -317,7 +586,7 @@ impl PointSolver {
         )
     }
 
-    /// Return true for a solver that starts from exactly one design: the local solvers and CMA-ES.
+    /// Return true for a solver that starts from exactly one design: for example, CMA-ES.
     fn needs_one_start(&self) -> bool {
         !matches!(
             self,
@@ -326,10 +595,21 @@ impl PointSolver {
                 | Self::GeneticAlgorithm(_)
                 | Self::Sampling(_)
                 | Self::Bayesian(_)
+                | Self::SimplicialHomology(_)
+                | Self::RadialBasis(_)
+                | Self::TreeParzenEstimator(_)
+                | Self::RandomForest(_)
+                | Self::DividingRectangles(_)
+                | Self::Multistart(_)
+                | Self::Esch(_)
+                | Self::ControlledRandomSearch(_)
+                | Self::StochasticRankingEvolutionStrategy(_)
+                | Self::ArtificialBeeColony(_)
+                | Self::AntColony(_)
         )
     }
 
-    /// Return true for a solver that accepts integer coordinates: DE, PSO, GA, and sampling.
+    /// Return true for a solver that accepts integer coordinates.
     fn accepts_integer_variables(&self) -> bool {
         matches!(
             self,
@@ -337,6 +617,14 @@ impl PointSolver {
                 | Self::ParticleSwarm(_)
                 | Self::GeneticAlgorithm(_)
                 | Self::Sampling(_)
+                | Self::Esch(_)
+                | Self::ControlledRandomSearch(_)
+                | Self::TreeParzenEstimator(_)
+                | Self::RandomForest(_)
+                | Self::NonlinearBranchAndBound(_)
+                | Self::OuterApproximation(_)
+                | Self::SpatialBranchAndBound(_)
+                | Self::ArtificialBeeColony(_)
         )
     }
 
@@ -355,6 +643,13 @@ impl PointSolver {
         if !problem.integer_variables.is_empty() && !self.accepts_integer_variables() {
             return input_error(format!("{name} does not support integer_variables"));
         }
+        if matches!(
+            self,
+            Self::NonlinearBranchAndBound(_) | Self::OuterApproximation(_)
+        ) && problem.integer_variables.is_empty()
+        {
+            return input_error(format!("{name} requires integer_variables"));
+        }
         let needs_constraints = matches!(
             self,
             Self::Slp(_) | Self::AugmentedLagrangian(_) | Self::MovingAsymptotes(_)
@@ -364,7 +659,9 @@ impl PointSolver {
         }
         let needs_finite_bounds = !matches!(
             self,
-            Self::Sqp(_)
+            Self::NonlinearBranchAndBound(_)
+                | Self::OuterApproximation(_)
+                | Self::Sqp(_)
                 | Self::Slp(_)
                 | Self::AugmentedLagrangian(_)
                 | Self::SteepestDescent(_)
@@ -373,6 +670,21 @@ impl PointSolver {
                 | Self::ModifiedNewton(_)
                 | Self::LimitedMemoryBfgs(_)
                 | Self::TrustRegion(_)
+                | Self::TruncatedNewton(_)
+                | Self::SpectralProjectedGradient(_)
+                | Self::FeasibleDirections(_)
+                | Self::InteriorPoint(_)
+                | Self::TrustRegionSqp(_)
+                | Self::FilterSqp(_)
+                | Self::ReducedHessianSqp(_)
+                | Self::GeneralizedReducedGradient(_)
+                | Self::Cobyqa(_)
+                | Self::GradientProjection(_)
+                | Self::Cobyla(_)
+                | Self::Uobyqa(_)
+                | Self::Newuoa(_)
+                | Self::Lincoa(_)
+                | Self::BasinHopping(_)
         );
         let bounds = &problem.bounds;
         if needs_finite_bounds
@@ -384,18 +696,198 @@ impl PointSolver {
         {
             return input_error(format!("{name} requires finite bounds"));
         }
+        match self {
+            Self::Stogo(options) => crate::stogo::validate_problem(problem, options)?,
+            Self::Bobyqa(options) => crate::bobyqa::validate_problem(problem, options)?,
+            Self::Lincoa(options) => crate::lincoa::validate_problem(problem, options)?,
+            Self::Cobyla(options) => crate::cobyla::validate_problem(problem, options)?,
+            Self::Uobyqa(options) => crate::uobyqa::validate_problem(problem, options)?,
+            Self::Newuoa(options) => crate::newuoa::validate_problem(problem, options)?,
+            _ => self.check_options()?,
+        }
+        let initial_count = match self {
+            Self::Esch(solver) => Some(solver.options.population_size),
+            Self::RadialBasis(options) => {
+                crate::sequential_model::validate_batch(
+                    "candidate_count",
+                    options.candidate_count,
+                    bounds.dimension(),
+                )?;
+                Some(options.initial_evaluations)
+            }
+            Self::RandomForest(options) => {
+                crate::sequential_model::validate_batch(
+                    "random_candidates",
+                    options.random_candidates,
+                    bounds.dimension(),
+                )?;
+                Some(options.initial_evaluations)
+            }
+            Self::TreeParzenEstimator(options) => {
+                crate::sequential_model::validate_batch(
+                    "n_candidates",
+                    options.n_candidates,
+                    bounds.dimension(),
+                )?;
+                crate::parzen::validate_parzen_bounds(
+                    &bounds.finite_box()?,
+                    &problem.integer_variables,
+                )?;
+                Some(options.n_startup)
+            }
+            _ => None,
+        };
+        if initial_count.is_some_and(|count| start_rows > count) {
+            return input_error(format!(
+                "{name} requires all starts to fit the initial batch"
+            ));
+        }
+        // Without explicit points, the start rows become the initial samples.
+        if let Self::Sampling(solver) = self
+            && solver.points.is_none()
+            && start_rows > solver.options.max_evaluations
+        {
+            return input_error(
+                "initial rows must fit the population and match the box dimension".into(),
+            );
+        }
+        // Bayesian optimization has no rejected-design state.
+        if matches!(self, Self::Bayesian(_))
+            && problem
+                .constraints
+                .as_ref()
+                .is_some_and(|source| source.nonfinite_policy == NonfiniteModelPolicy::Reject)
+        {
+            return input_error("bayesian_optimization requires finite model values".into());
+        }
+        Ok(())
+    }
+
+    /// Validate solver settings before an outer search has selected a start or built a subproblem.
+    pub(crate) fn check_options(&self) -> Result<()> {
+        let name = self.as_str();
         let owned = |field: &str| {
             input_error(format!(
                 "{name} options must not carry {field}; solve owns it"
             ))
         };
         match self {
+            Self::NonlinearBranchAndBound(options) => options.validate(),
+            Self::OuterApproximation(options) => options.validate(),
+            Self::SpatialBranchAndBound(options) => options.validate(),
+            Self::DividingRectangles(options) => options.validate(),
+            Self::SimplicialHomology(options) => options.validate(),
+            Self::RadialBasis(options) => options.validate(),
+            Self::TreeParzenEstimator(options) => options.validate(),
+            Self::RandomForest(options) => options.validate(),
+            Self::SimulatedAnnealing(options) => options.validate(),
+            Self::BasinHopping(options) => options.validate(),
+            Self::Multistart(options) => options.validate(),
+            Self::Stogo(options) => options.validate(),
+            Self::Esch(solver) => {
+                if solver.options.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                validate_feasibility_options(&solver.feasibility, true)?;
+                crate::population::esch::validate_feasibility(&solver.feasibility)?;
+                solver.options.validate()
+            }
+            Self::ControlledRandomSearch(solver) => {
+                if solver.options.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                validate_feasibility_options(&solver.feasibility, true)?;
+                if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip
+                    || solver.feasibility.reuse_equal_designs
+                {
+                    return input_error(format!(
+                        "{name} needs an original objective for each trial"
+                    ));
+                }
+                solver.options.validate()
+            }
+            Self::StochasticRankingEvolutionStrategy(solver) => {
+                if solver.options.population.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                validate_feasibility_options(&solver.feasibility, false)?;
+                if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+                    return input_error(format!(
+                        "{name} needs an original objective for each trial"
+                    ));
+                }
+                solver.options.validate()
+            }
+            Self::NaturalEvolutionStrategy(solver) => {
+                if solver.options.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                validate_feasibility_options(&solver.feasibility, true)?;
+                if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+                    return input_error(format!(
+                        "{name} needs an original objective for each trial"
+                    ));
+                }
+                solver.options.validate()
+            }
+            Self::ArtificialBeeColony(solver) => {
+                if solver.options.population.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                validate_feasibility_options(&solver.feasibility, true)?;
+                if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip
+                    || solver.feasibility.reuse_equal_designs
+                {
+                    return input_error(format!(
+                        "{name} needs an original objective for each trial"
+                    ));
+                }
+                solver.options.validate()
+            }
+            Self::AntColony(solver) => {
+                if solver.options.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                validate_feasibility_options(&solver.feasibility, true)?;
+                if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip
+                    || solver.feasibility.reuse_equal_designs
+                {
+                    return input_error(format!(
+                        "{name} needs an original objective for each trial"
+                    ));
+                }
+                solver.options.validate()
+            }
             Self::Sqp(options) => options.validate(),
             Self::Slp(options) => options.validate(),
             Self::AugmentedLagrangian(options) => options.validate(),
             Self::MovingAsymptotes(options) => options.validate(),
+            Self::FeasibleDirections(options) => options.validate(),
+            Self::InteriorPoint(options) => options.validate(),
+            Self::TrustRegionSqp(options) => options.validate(),
+            Self::FilterSqp(options) => options.validate(),
+            Self::ReducedHessianSqp(options) => options.validate(),
+            Self::GeneralizedReducedGradient(options) => options.validate(),
+            Self::Cobyqa(options) => options.validate(),
+            Self::GradientProjection(options) => options.validate(),
             Self::PatternSearch(options) => options.search.validate(),
             Self::NelderMead(options) => options.validate(),
+            Self::TruncatedNewton(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::SpectralProjectedGradient(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::PowellConjugateDirections(options) => options.validate(),
+            Self::Subplex(options) => options.validate(),
+            Self::Cobyla(options) => options.validate(),
+            Self::Uobyqa(options) => options.validate(),
+            Self::Newuoa(options) => options.validate(),
+            Self::Bobyqa(options) => options.validate(),
+            Self::Lincoa(options) => options.validate(),
+            Self::ImplicitFiltering(options) => options.validate(),
             Self::DifferentialEvolution(solver) => {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
@@ -458,34 +950,19 @@ impl PointSolver {
                 if solver.points.is_some() && solver.options.lazy_sampling {
                     return input_error(LAZY_SAMPLING_WITH_POINTS.into());
                 }
-                // Without explicit points, the start rows become the initial samples, and the
-                // sampler rejects more initial samples than `max_evaluations`. A refinement phase
-                // has one start row, so `max_evaluations == 0` always fails there.
-                if solver.points.is_none() && start_rows > solver.options.max_evaluations {
-                    return input_error(
-                        "initial rows must fit the population and match the box dimension".into(),
-                    );
-                }
                 Ok(())
             }
             Self::Bayesian(solver) => {
                 if solver.options.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                // The solver has no rejected-design state, so it rejects this policy whatever
-                // the box and the start; a refinement phase must reject it before the search.
-                if problem
-                    .constraints
-                    .as_ref()
-                    .is_some_and(|source| source.nonfinite_policy == NonfiniteModelPolicy::Reject)
-                {
-                    return input_error(
-                        "bayesian_optimization requires finite model values".into(),
-                    );
-                }
                 solver.options.validate()
             }
-            Self::SteepestDescent(solver) | Self::ConjugateGradient(solver) => {
+            Self::SteepestDescent(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::ConjugateGradient(solver) => {
                 solver.options.validate()?;
                 solver.evaluation.validate()
             }
@@ -518,7 +995,7 @@ impl PointSolver {
 /// [`solve`] counts the callback rows of a custom solver on its ledger and qualifies the returned
 /// design: no query without an objective value; a design outside the bounds or the integer
 /// lattice is infeasible without a query; the returned `final_constraints` decide under a finite
-/// budget; one counted query decides at an unlimited budget. A converged infeasible design becomes
+/// budget; one query decides at an unlimited budget. A converged infeasible design becomes
 /// `Infeasible`; a denied query, or a denial that the solver swallowed, gives `MaxEvaluations`. A
 /// denial error that the solver propagates is returned as an error.
 pub trait CustomSolver {
@@ -579,6 +1056,30 @@ impl ReturnedPhase {
 /// Keep the native result record of the solver that produced a `SolveResult`.
 #[derive(Clone, Debug)]
 pub enum SolverDetails {
+    /// Convex mixed-integer branching.
+    NonlinearBranchAndBound(Box<NonlinearBranchAndBoundResult>),
+    /// Outer approximation.
+    OuterApproximation(Box<OuterApproximationResult>),
+    /// Spatial branching.
+    SpatialBranchAndBound(Box<SpatialBranchAndBoundResult>),
+    /// Dividing rectangles.
+    DividingRectangles(Box<DividingRectanglesResult>),
+    /// Simplicial homology global optimization.
+    SimplicialHomology(Box<SimplicialHomologyResult>),
+    /// Radial basis interpolation search.
+    RadialBasis(Box<SequentialModelResult<RadialBasisIteration>>),
+    /// Tree-structured Parzen estimator.
+    TreeParzenEstimator(Box<SequentialModelResult<TreeParzenEstimatorIteration>>),
+    /// Random forest search.
+    RandomForest(Box<SequentialModelResult<RandomForestIteration>>),
+    /// Simulated annealing.
+    SimulatedAnnealing(Box<SimulatedAnnealingResult>),
+    /// StoGO box visits and local runs.
+    Stogo(Box<StogoResult>),
+    /// Basin hopping.
+    BasinHopping(Box<BasinHoppingResult>),
+    /// Multistart.
+    Multistart(Box<MultistartResult>),
     /// SQP, SLP, augmented Lagrangian, or MMA.
     Constrained(Box<ConstrainedOptimizationResult>),
     /// Pattern search with nonlinear constraints.
@@ -587,6 +1088,26 @@ pub enum SolverDetails {
     UnconstrainedPatternSearch(Box<PatternSearchResult>),
     /// Nelder-Mead simplex.
     NelderMead(Box<NelderMeadResult>),
+    /// Projected Newton steps from Hessian-vector products.
+    TruncatedNewton(Box<TruncatedNewtonResult>),
+    /// Spectral projected gradient with nonmonotone search.
+    SpectralProjectedGradient(Box<SpectralProjectedGradientResult>),
+    /// Powell searches along conjugate directions.
+    PowellConjugateDirections(Box<PowellConjugateDirectionsResult>),
+    /// Nelder-Mead searches in adaptive subspaces.
+    Subplex(Box<SubplexResult>),
+    /// Linear models with a two-stage constraint step.
+    Cobyla(Box<CobylaResult>),
+    /// Full quadratic interpolation without bounds.
+    Uobyqa(Box<UobyqaResult>),
+    /// Minimum-change quadratic interpolation without bounds.
+    Newuoa(Box<NewuoaResult>),
+    /// Quadratic interpolation with box bounds.
+    Bobyqa(Box<BobyqaResult>),
+    /// Quadratic interpolation with linear constraints.
+    Lincoa(Box<LincoaResult>),
+    /// Stencil search at decreasing scales.
+    ImplicitFiltering(Box<ImplicitFilteringResult>),
     /// DE, PSO, GA, CMA-ES, or direct sampling. Its `counts` are those of its own phase ledger.
     Population(Box<FeasiblePopulationResult>),
     /// Bayesian optimization. Its `counts` are those of its own phase ledger. The mapped workflows
@@ -607,9 +1128,7 @@ pub enum SolverDetails {
 /// Return one scalar solve: the returned design, its verdict, counts, logs, and phase results.
 ///
 /// `Ok` means that the solver returned an outcome, not that it converged. Read `status` and
-/// `success`. `success` is true only for a converged (or threshold) stop at a design whose
-/// feasibility was verified. A returned earlier design (`BestFeasibleSelected`) is never a
-/// convergence certificate.
+/// `success`. A returned earlier design (`BestFeasibleSelected`) carries no convergence certificate.
 #[derive(Clone, Debug)]
 pub struct SolveResult {
     /// Returned design; the first planned row when nothing was evaluated.
@@ -620,7 +1139,7 @@ pub struct SolveResult {
     pub status: OptimizationStatus,
     /// Termination of the solver run, kept when a policy replaces or requalifies the design.
     pub solver_status: OptimizationStatus,
-    /// True for a converged or threshold stop at a verified feasible design.
+    /// True for convergence, a verified optimum or an objective threshold at a feasible design.
     pub success: bool,
     /// Domain and constraint verdict at `point`, or `None` when it is unavailable.
     pub feasible: Option<bool>,
@@ -674,6 +1193,26 @@ pub struct SolveResult {
     pub feasibility_result: Option<Box<FeasibleStartResult>>,
     /// Native record of the solver.
     pub details: SolverDetails,
+}
+
+/// Custom solvers can return nested phases with bounds for the tightened domain.
+fn has_global_bound(result: &SolveResult) -> bool {
+    match &result.details {
+        SolverDetails::DividingRectangles(r) if r.lower_bound.is_some() => true,
+        SolverDetails::SpatialBranchAndBound(r) if r.bound_rigorous => true,
+        SolverDetails::NonlinearBranchAndBound(r) if r.lower_bound.is_some() => true,
+        SolverDetails::OuterApproximation(r) if r.lower_bound.is_some() => true,
+        _ => {
+            result
+                .search_result
+                .as_deref()
+                .is_some_and(has_global_bound)
+                || result
+                    .refinement_result
+                    .as_deref()
+                    .is_some_and(has_global_bound)
+        }
+    }
 }
 
 impl SolveResult {
@@ -734,11 +1273,11 @@ pub struct WorkflowOptions {
     /// design and its objective, and the final design; a custom solver gives the start and the
     /// final design only. A candidate is feasible when its residuals meet the row tolerances and
     /// it lies in the bounds and on the integer lattice. The candidates without reused residuals
-    /// are evaluated in one counted batch; a denied batch is an `Evaluation` error. The lowest
+    /// are evaluated in one batch. A denied callback batch is an `Evaluation` error. The lowest
     /// feasible objective wins (the earliest on a tie) when it is strictly lower than the final
     /// objective or the final design is infeasible. A replacement reports `BestFeasibleSelected`
     /// and `success == false`; `solver_status` keeps the run termination. Its verdict comes from
-    /// the candidate residuals under a finite budget, and from one counted constraint query at an
+    /// the candidate residuals under a finite budget, and from one constraint query at an
     /// unlimited budget.
     pub return_best_feasible: bool,
     /// Reuse the residuals that history records hold for the best-feasible selection.
@@ -753,11 +1292,11 @@ pub struct WorkflowOptions {
     ///
     /// The refinement design is returned only when its verdict is true and (the search verdict is
     /// not true, or its objective is at most the search objective). A tie keeps the refinement. A
-    /// phase without a verdict is checked at its design with one counted constraint query. The
+    /// phase without a verdict is checked at its design with one constraint query. The
     /// phase verdicts only select the phase: the returned design is then qualified once more, with
     /// the domain test first. Under a finite budget the
     /// [verified observations](crate::workflow#qualification-of-returned-designs) of the returned
-    /// design decide when they all agree; otherwise, and at an unlimited budget, one counted
+    /// design decide when they all agree. Otherwise, and at an unlimited budget, one
     /// constraint query decides. So `feasible`, `success`, and an `Infeasible` or
     /// `MaxEvaluations` status describe that final check. Both phase results stay;
     /// `initial_point` comes from the search phase; counts, iterations, and logs cover both phases
@@ -766,7 +1305,7 @@ pub struct WorkflowOptions {
     /// Recover a feasible start before each phase with `constrained::feasible_start`. Default
     /// `None` (no recovery).
     ///
-    /// Before a phase whose problem has constraints and at least one start row, one counted
+    /// Before a phase whose problem has constraints and at least one start row, one
     /// constraint batch checks every start row with the source tolerances (never with
     /// `return_constraint_tolerance`). The phase then starts from the first feasible row, and no
     /// recovery runs. Otherwise recovery starts from the row with the smallest summed violation
@@ -787,7 +1326,7 @@ pub struct WorkflowOptions {
     ///
     /// Behavior: with `Some(t)`, every residual column of a returned design passes when `c <= t`
     /// and `|h| <= t`; the bounds and integer coordinates stay exact. `t` judges the final verdict
-    /// (a native verdict becomes `native feasible && the witness passes t`; one counted query
+    /// (a native verdict becomes `native feasible && the witness passes t`; one query
     /// decides only when a constrained problem has no witness of the design), the best-feasible
     /// candidates, both phase verdicts of a refinement, and the final check of a two-phase solve.
     /// A nominal `Converged` that fails becomes `Infeasible`. The solvers keep searching with their
@@ -823,7 +1362,7 @@ pub struct WorkflowOptions {
     /// phase runs on the tightened problem with the tightened tolerances.
     ///
     /// Final check: the records of a tightened phase (`final_constraints`, candidate residuals)
-    /// describe the tightened problem, so one counted query of the original constraints decides
+    /// describe the tightened problem, so one check of the original constraints decides
     /// `feasible` of its design, at any budget, with the source tolerances or
     /// `return_constraint_tolerance`. A denied query gives `MaxEvaluations` and `feasible == None`.
     /// Under a finite budget, a returned tightened refinement keeps the verdict of that query as the
@@ -835,8 +1374,8 @@ pub struct WorkflowOptions {
     /// requirement with the margin `s - t >= 0.9 s` (default `t`), so a small model error cannot
     /// make it infeasible. Tradeoff: the design can cost more than a design on the original
     /// boundary; to first order, the extra cost is the sum of each active back-off times its
-    /// Lagrange multiplier. A [`PointProblem`] has no linear constraint source, so only nonlinear
-    /// inequalities and bounds move. Integer coordinates are an input error.
+    /// Lagrange multiplier. Explicit inequalities become `Ax <= b - d`. Equalities stay unchanged.
+    /// Integer coordinates are an input error.
     pub constraint_backoff: f64,
     /// Tolerance of every residual of the tightened problem, finite and nonnegative. Default
     /// `None` uses `s_min / 10`. It needs `constraint_backoff > 0`.
@@ -879,10 +1418,12 @@ impl Default for WorkflowOptions {
 /// `InvalidInput`, before any callback, for:
 /// - start rows without one column per design variable or with nonfinite values, and integer
 ///   coordinates that repeat or exceed the dimension;
-/// - a local solver or CMA-ES without exactly one start row;
-/// - integer coordinates with a solver other than DE, PSO, GA, or sampling;
+/// - a local solver, simulated annealing, basin hopping, natural evolution or CMA-ES without one start row;
+/// - integer coordinates outside differential evolution, particle swarm, the genetic algorithm,
+///   sampling, controlled random search, artificial bee colony, tree Parzen or random forest;
+/// - a Lipschitz certificate in a phase with positive `constraint_backoff`;
 /// - SLP, augmented Lagrangian, or MMA without a nonlinear constraint;
-/// - a population, sampling, pattern-search, Nelder-Mead, MMA, or Bayesian solver with an
+/// - a population, sampling, direct search, MMA, Bayesian or sequential model solver with an
 ///   infinite bound;
 /// - an `evaluation_ledger` in the solver options, or `BruteForceOptions::initial_designs`:
 ///   `solve` owns them;
@@ -919,6 +1460,21 @@ pub fn solve(
         refinement.check(problem, 1)?;
     }
     validate_workflow(problem, workflow)?;
+    // Only the last phase uses the tightened box. Its lower bound would not
+    // cover designs removed from the caller's domain.
+    if workflow.constraint_backoff > 0.0 {
+        let tightened = workflow.refinement.as_ref().or(match &solver {
+            SolverSelection::Native(native) => Some(*native),
+            SolverSelection::Custom(_) => None,
+        });
+        if matches!(tightened, Some(PointSolver::DividingRectangles(o)) if o.lipschitz_constant.is_some())
+        {
+            return input_error(
+                "a Lipschitz certificate requires the original domain without constraint_backoff"
+                    .into(),
+            );
+        }
+    }
     let ledger = EvaluationLedger::new(problem.evaluation_budget);
     let finite_budget = problem.evaluation_budget.total.is_some();
     let Some(refinement) = &workflow.refinement else {
@@ -1015,6 +1571,8 @@ fn run_two_phase(
     let phase_counts = EvaluationCounts {
         gradient: search.counts.gradient + refined.counts.gradient,
         hessian: search.counts.hessian + refined.counts.hessian,
+        hessian_vector_products: search.counts.hessian_vector_products
+            + refined.counts.hessian_vector_products,
         subproblems: search.counts.subproblems + refined.counts.subproblems,
         analytic_gradient: sum_available(
             search.counts.analytic_gradient,
@@ -1066,21 +1624,29 @@ fn run_two_phase(
     };
     // Qualify the returned design once more. A phase verdict decided only the phase selection. Under a finite
     // budget the verified observations of the returned design decide when they all agree. When
-    // they disagree, or none exists, or the budget is unlimited, one counted query decides, so a
+    // they disagree, or none exists, or the budget is unlimited, one query decides, so a
     // noisy or stateful model can fail a design that its phase accepted.
     //
-    // A returned tightened refinement phase judged its design with one counted query of the
+    // A returned tightened refinement phase judged its design with one query of the
     // original constraints, with the same tolerance and domain. Under a finite budget that verdict
     // is the witness and comes first, so the tightened phase costs one query and a budget that
     // admitted it is not exhausted by a second query of the same design.
-    let tightened_witness =
-        (workflow.constraint_backoff > 0.0 && phase == ReturnedPhase::Refinement && finite_budget)
-            .then(|| {
-                refined
-                    .feasible
-                    .map(|verdict| Witness::Known(verdict, refined.constraint_violation))
-            })
-            .flatten();
+    let tightened = workflow.constraint_backoff > 0.0 && phase == ReturnedPhase::Refinement;
+    let tightened_witness = if tightened
+        && problem
+            .constraints
+            .as_deref()
+            .is_some_and(|c| c.linear_rows().is_some())
+    {
+        // Original affine coefficients are available without spending a callback row.
+        Some(Witness::Tightened)
+    } else if tightened && finite_budget {
+        refined
+            .feasible
+            .map(|verdict| Witness::Known(verdict, refined.constraint_violation))
+    } else {
+        None
+    };
     let witness = tightened_witness.unwrap_or_else(|| {
         let observed = observations.borrow().verdict(
             combined.point.view(),
@@ -1112,6 +1678,13 @@ fn run_two_phase(
 /// values, and integer coordinates that repeat or are not below the dimension.
 fn validate_problem(problem: &PointProblem<'_, '_>) -> Result<()> {
     let dimension = problem.bounds.dimension();
+    if let Some(rows) = problem
+        .constraints
+        .as_deref()
+        .and_then(|source| source.linear_rows())
+    {
+        rows.validate(dimension)?;
+    }
     if problem.initial_design.ncols() != dimension {
         return input_error("initial_design must have one column per design variable".into());
     }
@@ -1230,7 +1803,7 @@ fn validate_workflow(problem: &PointProblem<'_, '_>, workflow: &WorkflowOptions)
 ///
 /// Inputs: the problem, the solver, the workflow options, the solve ledger, the budget rule, and
 /// the back-off of this phase (`0.0` for none; a positive value solves the tightened problem and
-/// qualifies the design with one counted query of the original constraints). Output: the phase
+/// qualifies the design with one query of the original constraints). Output: the phase
 /// result. Its `counts` hold the rows and batches that the phase charged to the ledger, its policy
 /// checks included, and the derivative counts of the solver.
 fn run_phase(
@@ -1264,6 +1837,11 @@ fn run_phase(
                 recover_and_dispatch(phase, solver, recovery, ledger)
             })?
         };
+    if tightening.is_some() && has_global_bound(&result) {
+        return input_error(
+            "constraint_backoff would restrict the domain of the global gap test".into(),
+        );
+    }
     result.feasibility_result = feasibility.map(Box::new);
     let mut replaced = false;
     if workflow.return_best_feasible {
@@ -1283,13 +1861,13 @@ fn run_phase(
         };
     }
     if tightening.is_some() {
-        // The records of a tightened phase describe the tightened problem, so one counted query
+        // The records of a tightened phase describe the tightened problem, so one query
         // of the original constraints decides, at any budget, for native and custom solvers.
         result = policies::qualify_returned_design(
             problem,
             result,
             ledger,
-            Witness::Query,
+            Witness::Tightened,
             custom,
             tolerance,
         )?;
@@ -1305,6 +1883,61 @@ fn run_phase(
     } else if let Some(tolerance) = tolerance {
         // A native verdict is judged once more with the one returned-design tolerance.
         result = policies::recheck_native(problem, result, ledger, tolerance)?;
+    }
+    // A stricter feasibility check can remove the upper bound without changing the domain.
+    if !replaced && result.feasible != Some(true) {
+        match &mut result.details {
+            SolverDetails::NonlinearBranchAndBound(record) => {
+                record.absolute_gap = None;
+                record.relative_gap = None;
+                record.heuristic_gap = None;
+                if record.status == OptimizationStatus::Optimal {
+                    record.status = result.status;
+                    record.solver_status = result.solver_status;
+                    record.feasible = result.feasible;
+                    record.success = false;
+                    record.message.clone_from(&result.message);
+                }
+            }
+            SolverDetails::OuterApproximation(record) => {
+                record.absolute_gap = None;
+                record.relative_gap = None;
+                record.heuristic_gap = None;
+                if record.status == OptimizationStatus::Optimal {
+                    record.status = result.status;
+                    record.solver_status = result.solver_status;
+                    record.feasible = result.feasible;
+                    record.success = false;
+                    record.message.clone_from(&result.message);
+                }
+            }
+            SolverDetails::SpatialBranchAndBound(record) => {
+                record.absolute_gap = None;
+                record.relative_gap = None;
+                if record.status == OptimizationStatus::Optimal {
+                    record.status = result.status;
+                    record.solver_status = result.solver_status;
+                    record.feasible = result.feasible;
+                    record.success = false;
+                    record.message.clone_from(&result.message);
+                }
+            }
+            _ => {}
+        }
+    }
+    // After replacement, the nested certificate still belongs to the original solver point.
+    if let SolverDetails::DividingRectangles(record) = &mut result.details
+        && !replaced
+        && result.feasible != Some(true)
+    {
+        record.gap = None;
+        if record.status == OptimizationStatus::Optimal {
+            record.status = result.status;
+            record.solver_status = result.solver_status;
+            record.feasible = result.feasible;
+            record.success = false;
+            record.message.clone_from(&result.message);
+        }
     }
     let rows = ledger.counts();
     result.counts.objective = rows.objective - before.objective;
@@ -1344,7 +1977,12 @@ fn with_phase_problem<T>(
     step: impl FnOnce(&mut PointProblem<'_, '_>) -> Result<T>,
 ) -> Result<WrappedPhase<T>> {
     let settings = match (problem.constraints.as_deref(), tightening) {
-        (Some(source), Some(tight)) => Some(source.settings().tightened(tight.tolerance)?),
+        (Some(source), Some(tight)) => Some(
+            source
+                .settings()
+                .tightened(tight.tolerance)?
+                .with_backoff(tight.backoff)?,
+        ),
         (Some(source), None) => Some(source.settings()),
         (None, _) => None,
     };
@@ -1433,7 +2071,7 @@ fn recover_and_dispatch(
 ///
 /// Input: the phase problem, whose start rows the function replaces, the recovery options, and the
 /// solve ledger. Without constraints or start rows the function does nothing and returns `None`.
-/// Otherwise one counted constraint batch checks every start row with the source tolerances. The
+/// Otherwise one constraint batch checks every start row with the source tolerances. The
 /// first feasible row becomes the only start, and the output is `None`. Without a feasible row,
 /// `constrained::feasible_start` runs from the row with the smallest summed violation
 /// `sum(max(c, 0)) + sum(|h|)` (the earliest on a tie), with the phase bounds and the smaller of
@@ -1454,9 +2092,8 @@ fn recover_start(
     if rows == 0 {
         return Ok(None);
     }
-    let mut reservation = ledger.reserve(0, rows).map_err(budget_error)?;
-    let records = constraints.evaluate_channel(problem.initial_design.view(), &mut reservation)?;
-    drop(reservation);
+    let records =
+        policies::required_residuals(constraints, problem.initial_design.view(), ledger, None)?;
     for (row, record) in records.iter().enumerate() {
         if record.feasible(&constraints.tolerances)? {
             let start = problem.initial_design.row(row).to_owned();
@@ -1567,6 +2204,124 @@ fn run_native(
                 )
             })?
         }
+        PointSolver::FeasibleDirections(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                feasible_directions_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::InteriorPoint(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                interior_point_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::TrustRegionSqp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                trust_region_sqp_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::FilterSqp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                filter_sqp_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::ReducedHessianSqp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                reduced_hessian_sqp_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::GeneralizedReducedGradient(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                generalized_reduced_gradient_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::Cobyqa(options) => {
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                cobyqa_with_budget(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    options,
+                    remaining,
+                    None,
+                )
+            })?
+        }
+        PointSolver::GradientProjection(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                gradient_projection_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
         PointSolver::MovingAsymptotes(options) => {
             let mut options = options.clone();
             options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
@@ -1605,6 +2360,180 @@ fn run_native(
                 )?),
             }
         }
+        PointSolver::TruncatedNewton(solver) => {
+            let result = truncated_newton_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                &solver.options,
+                &solver.evaluation,
+                None,
+                None,
+                None,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::TruncatedNewton(Box::new(result));
+            envelope
+        }
+        PointSolver::SpectralProjectedGradient(solver) => {
+            let result = spectral_projected_gradient_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                &solver.options,
+                &solver.evaluation,
+                None,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::SpectralProjectedGradient(Box::new(result));
+            envelope
+        }
+        PointSolver::PowellConjugateDirections(options) => {
+            let result = powell_conjugate_directions_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                options,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::PowellConjugateDirections(Box::new(result));
+            envelope
+        }
+        PointSolver::Subplex(options) => {
+            let result = subplex_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                options,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::Subplex(Box::new(result));
+            envelope
+        }
+        PointSolver::Cobyla(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| cobyla(phase, options, None),
+            SolverDetails::Cobyla,
+        )?,
+        PointSolver::Uobyqa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| uobyqa(phase, options, None),
+            SolverDetails::Uobyqa,
+        )?,
+        PointSolver::Newuoa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| newuoa(phase, options, None),
+            SolverDetails::Newuoa,
+        )?,
+        PointSolver::Bobyqa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| bobyqa(phase, options, None),
+            SolverDetails::Bobyqa,
+        )?,
+        PointSolver::Lincoa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| lincoa(phase, options, None),
+            SolverDetails::Lincoa,
+        )?,
+        PointSolver::ImplicitFiltering(options) => {
+            let result = implicit_filtering_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                options,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::ImplicitFiltering(Box::new(result));
+            envelope
+        }
         PointSolver::NelderMead(options) => {
             let mut options = options.clone();
             options.max_evaluations = capped(options.max_evaluations, remaining);
@@ -1617,6 +2546,383 @@ fn run_native(
                 &options,
                 None,
             )?)
+        }
+        PointSolver::NonlinearBranchAndBound(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = nonlinear_branch_and_bound(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::NonlinearBranchAndBound(Box::new(result));
+            envelope
+        }
+        PointSolver::OuterApproximation(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = outer_approximation(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::OuterApproximation(Box::new(result));
+            envelope
+        }
+        PointSolver::SpatialBranchAndBound(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = spatial_branch_and_bound(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::SpatialBranchAndBound(Box::new(result));
+            envelope
+        }
+        PointSolver::DividingRectangles(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = dividing_rectangles(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::DividingRectangles(Box::new(result));
+            envelope
+        }
+        PointSolver::SimplicialHomology(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = simplicial_homology_global_optimization(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::SimplicialHomology(Box::new(result));
+            envelope
+        }
+        PointSolver::RadialBasis(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            sequential_envelope(
+                radial_basis_optimization(problem, &options, None)?,
+                SolverDetails::RadialBasis,
+            )
+        }
+        PointSolver::TreeParzenEstimator(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            sequential_envelope(
+                tree_parzen_estimator(problem, &options, None)?,
+                SolverDetails::TreeParzenEstimator,
+            )
+        }
+        PointSolver::RandomForest(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            sequential_envelope(
+                random_forest_optimization(problem, &options, None)?,
+                SolverDetails::RandomForest,
+            )
+        }
+        PointSolver::SimulatedAnnealing(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = simulated_annealing(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::SimulatedAnnealing(Box::new(result));
+            envelope
+        }
+        PointSolver::Stogo(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = stogo(problem, &options, None, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::Stogo(Box::new(result));
+            envelope
+        }
+        PointSolver::BasinHopping(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = basin_hopping(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::BasinHopping(Box::new(result));
+            envelope
+        }
+        PointSolver::Multistart(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = multistart(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::Multistart(Box::new(result));
+            envelope
+        }
+        PointSolver::Esch(solver) => {
+            let mut options = solver.options.clone();
+            options.evaluation_ledger = Some(phase_ledger(remaining));
+            run_population(
+                problem,
+                name,
+                None,
+                StartRule::Esch(solver.feasibility.constraint_selection),
+                |population, initial| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
+                    esch(
+                        population,
+                        initial,
+                        &mut rng,
+                        &options,
+                        &solver.feasibility,
+                        &mut PopulationCallbacks::default(),
+                        None,
+                    )
+                },
+            )?
+        }
+        PointSolver::ControlledRandomSearch(solver) => {
+            let mut options = solver.options.clone();
+            options.evaluation_ledger = Some(phase_ledger(remaining));
+            run_population(
+                problem,
+                name,
+                None,
+                StartRule::BestInitial,
+                |population, initial| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
+                    controlled_random_search(
+                        population,
+                        initial,
+                        &mut rng,
+                        &options,
+                        &solver.feasibility,
+                        &mut PopulationCallbacks::default(),
+                        None,
+                    )
+                },
+            )?
+        }
+        PointSolver::StochasticRankingEvolutionStrategy(solver) => {
+            let mut options = solver.options.clone();
+            options.population.evaluation_ledger = Some(phase_ledger(remaining));
+            run_population(
+                problem,
+                name,
+                None,
+                StartRule::BestInitial,
+                |population, initial| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
+                    stochastic_ranking_evolution_strategy(
+                        population,
+                        initial,
+                        &mut rng,
+                        &options,
+                        &solver.feasibility,
+                        &mut PopulationCallbacks::default(),
+                        None,
+                    )
+                },
+            )?
+        }
+        PointSolver::NaturalEvolutionStrategy(solver) => {
+            let mut options = solver.options.clone();
+            options.evaluation_ledger = Some(phase_ledger(remaining));
+            run_population(
+                problem,
+                name,
+                None,
+                StartRule::FirstInitial,
+                |population, initial| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
+                    natural_evolution_strategy(
+                        population,
+                        initial,
+                        &mut rng,
+                        &options,
+                        &solver.feasibility,
+                        &mut PopulationCallbacks::default(),
+                        None,
+                    )
+                },
+            )?
+        }
+        PointSolver::ArtificialBeeColony(solver) => {
+            let mut options = solver.options.clone();
+            options.population.evaluation_ledger = Some(phase_ledger(remaining));
+            run_population(
+                problem,
+                name,
+                None,
+                StartRule::BestInitial,
+                |population, initial| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
+                    artificial_bee_colony(
+                        population,
+                        initial,
+                        &mut rng,
+                        &options,
+                        &solver.feasibility,
+                        &mut PopulationCallbacks::default(),
+                        None,
+                    )
+                },
+            )?
+        }
+        PointSolver::AntColony(solver) => {
+            let mut options = solver.options.clone();
+            options.evaluation_ledger = Some(phase_ledger(remaining));
+            run_population(
+                problem,
+                name,
+                None,
+                StartRule::BestInitial,
+                |population, initial| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
+                    ant_colony(
+                        population,
+                        initial,
+                        &mut rng,
+                        &options,
+                        &solver.feasibility,
+                        None,
+                    )
+                },
+            )?
         }
         PointSolver::DifferentialEvolution(solver) => {
             let mut options = solver.options.clone();
@@ -1816,12 +3122,14 @@ fn run_native(
                     None,
                     None,
                     None,
+                    None,
                 )?,
                 None => trust_region(
                     &mut *problem.objective,
                     start.view(),
                     &problem.bounds,
                     &options,
+                    None,
                     None,
                     None,
                     None,
@@ -1940,7 +3248,7 @@ fn phase_ledger(remaining: Option<usize>) -> EvaluationLedger {
 ///
 /// SQP without constraints receives `NonlinearConstraints::bound_only`, whose empty callback is
 /// checked once and counted as one constraint row.
-fn run_constrained(
+pub(crate) fn run_constrained(
     problem: &mut PointProblem<'_, '_>,
     mut run: impl FnMut(
         &mut dyn Objective,
@@ -1999,6 +3307,65 @@ fn local_envelope(
     envelope.n_iterations = n_iterations;
     envelope.counts = counts;
     envelope
+}
+
+/// Keep the observation and its measured constraints together in the workflow.
+fn sequential_envelope<I>(
+    result: SequentialModelResult<I>,
+    details: fn(Box<SequentialModelResult<I>>) -> SolverDetails,
+) -> SolveResult {
+    let mut envelope = local_envelope(
+        &result.point,
+        result.objective_value,
+        result.status,
+        result.solver_status,
+        result.success,
+        result.feasible,
+        &result.message,
+        result.n_iterations,
+        result.counts,
+    );
+    envelope.initial_point = result.initial_point.clone();
+    envelope.initial_objective_value = result.initial_objective_value;
+    envelope.constraint_violation = result.constraint_violation;
+    envelope.final_constraints = result.final_constraints.clone();
+    envelope.details = details(Box::new(result));
+    envelope
+}
+
+/// Charge the remaining phase budget and keep the typed history and residual witness.
+fn run_interpolation<I>(
+    problem: &mut PointProblem<'_, '_>,
+    remaining: Option<usize>,
+    run: impl FnOnce(&mut PointProblem<'_, '_>) -> Result<InterpolationResult<I>>,
+    details: fn(Box<InterpolationResult<I>>) -> SolverDetails,
+) -> Result<SolveResult> {
+    // The remaining budget may be zero. The solver's own limit must stay positive.
+    let result = run(&mut PointProblem {
+        objective: &mut *problem.objective,
+        constraints: problem.constraints.as_deref_mut(),
+        bounds: problem.bounds.clone(),
+        initial_design: problem.initial_design.clone(),
+        integer_variables: problem.integer_variables.clone(),
+        evaluation_budget: EvaluationBudget { total: remaining },
+    })?;
+    let mut envelope = local_envelope(
+        &result.point,
+        result.objective_value,
+        result.status,
+        result.solver_status,
+        result.success,
+        result.feasible,
+        &result.message,
+        result.n_iterations,
+        result.counts,
+    );
+    envelope.initial_point = result.initial_point.clone();
+    envelope.initial_objective_value = result.initial_objective_value;
+    envelope.constraint_violation = result.constraint_violation;
+    envelope.final_constraints = result.final_constraints.clone();
+    envelope.details = details(Box::new(result));
+    Ok(envelope)
 }
 
 /// Copy a constrained native result into the envelope. `start` is the start row of the solve.
@@ -2091,6 +3458,8 @@ pub(crate) enum StartRule {
     /// DE, PSO, GA: the initial member with the smallest violation, then the smallest finite
     /// objective (`None` last), the earliest on a tie.
     BestInitial,
+    /// ESCH applies its survivor ranking to the initial parents.
+    Esch(crate::population::ConstraintSelection),
     /// CMA-ES (the evaluated initial mean) and sampling (the first observed row).
     FirstInitial,
 }
@@ -2103,6 +3472,9 @@ pub(crate) fn population_start(
     let initial = result.initial_population.as_ref()?;
     match rule {
         StartRule::FirstInitial => initial.first(),
+        StartRule::Esch(selection) => initial
+            .iter()
+            .min_by(|a, b| crate::population::esch::selection_order(a, b, selection)),
         StartRule::BestInitial => {
             let mut best: Option<&FeasiblePopulationCandidate> = None;
             for candidate in initial {
@@ -2156,14 +3528,7 @@ fn run_population(
         .or_else(|| (starts.nrows() > 0).then(|| starts.row(0).to_owned()))
         .unwrap_or_else(|| box_bounds.lower().clone());
     let point = result.point.clone().unwrap_or_else(|| planned.clone());
-    let witness = [
-        result.best_feasible.as_ref(),
-        result.best_violation.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|candidate| candidate.point == point)
-    .map(|candidate| candidate.residuals.clone());
+    let witness = result.selected_residuals.clone();
     let (initial_point, initial_objective_value) = population_start(&result, rule)
         .map_or((planned, None), |candidate| {
             (candidate.point.clone(), candidate.objective_value)
@@ -2272,6 +3637,10 @@ impl Objective for CountedProblemObjective<'_> {
         self.objective.accepts_row_batches()
     }
 
+    fn allows_positive_infinity(&self) -> bool {
+        self.objective.allows_positive_infinity()
+    }
+
     /// Reserve and record the rows of one batch, then evaluate it.
     fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
         let mut reservation = self
@@ -2326,7 +3695,7 @@ pub(super) fn budget_error(denial: EvaluationBudgetExceeded) -> DesignOptError {
 ///
 /// The counters wrap the (possibly logged or tightened) callbacks, so a denied call reaches no
 /// logger, and a nested `solve` of the custom solver sees the residuals of a tightened phase.
-fn run_custom(
+pub(crate) fn run_custom(
     problem: &mut PointProblem<'_, '_>,
     solver: &mut dyn CustomSolver,
     ledger: &EvaluationLedger,

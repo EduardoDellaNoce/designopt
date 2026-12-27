@@ -13,13 +13,31 @@ from designoptrs import (
     solve_linear_program, solve_quadratic_program, trust_region, ackley, branin,
 )
 from designoptrs.contracts import (
-    ConvergenceState, FloatArray, GradientMethod, GradientOptimizationResult, LimitedMemoryBfgsOptions, LocalOptions,
-    PointOptimizationResult, TrustRegionOptions, TrustRegionResult,
+    ActiveSetOptions, ConvergenceState, FloatArray, GradientMethod, GradientOptimizationResult, LimitedMemoryBfgsOptions, LocalOptions,
+    LinearConstraintsOptions, PointOptimizationResult, TrustRegionOptions, TrustRegionResult,
 )
 
 
 class NativeLocalAndProgrammingBehavior(unittest.TestCase):
     """Check public candidates and independent numerical result evidence."""
+
+    def test_linear_program_requires_relaxation_and_reuses_a_checked_basis(self) -> None:
+        """A continuous solve cannot silently discard integrality or reuse old prices."""
+        model = LinearProgram([-1.0], [0.0], [1.5], integer_variables=[0])
+        self.assertEqual(model.integer_variables, [0])
+        for method in ("simplex", "interior-point"):
+            with self.assertRaisesRegex(ValueError, "integer_variables"):
+                solve_linear_program(model, method=method)
+        rows: LinearConstraintsOptions = {"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [4.0]}
+        parent = LinearProgram([-3.0, -2.0], [0, 0], [2, 5], constraints=rows)
+        basis = solve_linear_program(parent)["basis"]
+        assert basis is not None
+        child = LinearProgram([-3.0, -2.0], [0, 0], [1, 5], constraints=rows)
+        warm = solve_linear_program(child, options={"warm_start": basis, "retain_tableau": True})
+        self.assertEqual(warm["status"], "optimal")
+        np.testing.assert_allclose(warm["point"], [1, 3])
+        assert warm["tableau"] is not None
+        self.assertEqual(warm["tableau"].shape, (1, 4))
 
     def test_program_pivot_policy_and_preparation_evidence_describe_partial_work(self) -> None:
         """One pivot exposes the selected rule; a denied repair keeps its supplied start."""
@@ -43,9 +61,10 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
         """Both tangent_basis choices reach the analytic optimum, and an unknown name fails."""
         quadratic = QuadraticProgram([[1.0, 0.0], [0.0, 1.0]], [-2.0, -2.0], [0.0, 0.0], [3.0, 3.0],
             constraints={"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [1.0]})
+        bases: tuple[Literal["gram-schmidt", "householder"], ...] = ("gram-schmidt", "householder")
         results = [
-            solve_quadratic_program(quadratic, [0.0, 0.0], options={"tangent_basis": basis})
-            for basis in ("gram-schmidt", "householder")
+            solve_quadratic_program(quadratic, [0.0, 0.0], options=ActiveSetOptions(tangent_basis=basis))
+            for basis in bases
         ]
         for result in results:
             self.assertTrue(result["success"], result["message"])
@@ -53,7 +72,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
             np.testing.assert_allclose(result["point"], [0.5, 0.5], atol=1e-12)
             np.testing.assert_allclose(result["inequality_multipliers"], [1.0], atol=1e-12)
         with self.assertRaises(ValueError):
-            solve_quadratic_program(quadratic, [0.0, 0.0], options={"tangent_basis": "qr"})  # type: ignore[typeddict-item]
+            solve_quadratic_program(quadratic, [0.0, 0.0], options={"tangent_basis": "qr"})  # type: ignore[arg-type]
 
     def test_benchmark_coefficients_change_values_and_reject_nonfinite_controls(self) -> None:
         """Explicit coefficients change the landscape while omitted values keep published defaults."""
@@ -86,7 +105,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
             with self.subTest(method=method):
                 options: LocalOptions = {
                     "max_iterations": 200, "objective_tolerance": 0.0,
-                    "gradient_tolerance": 1e-5, "line_search": {"kind": "backtracking_search", "max_iterations": 80},
+                    "gradient_tolerance": 1e-5, "line_search": {"kind": "backtracking-search", "max_iterations": 80},
                     "retain_derivatives": False, "retain_line_search": False,
                 }
                 result = optimize_gradient(method, scalar, [0.9], bounds, gradient=gradient,
@@ -188,6 +207,40 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
             optimize_gradient("quasi-newton", scalar, [0.9], DesignBox([0.0], [1.0]), convergence=convergence)
         self.assertIs(context.exception, sentinel)
         self.assertEqual(later_calls, [])
+
+    def test_quadratic_methods_keep_their_own_evidence(self) -> None:
+        """A residual stop differs from a certified optimum at the same bound."""
+        problem = QuadraticProgram([[1.0]], [-4.0], [-3.0], [1.0])
+        split = solve_quadratic_program(problem, [0.0], method="admm",
+                                        options={"retain_history": True, "polish": False})
+        self.assertEqual(split["status"], "converged")
+        self.assertIsNone(split["optimality_certificate"])
+        self.assertIsNotNone(split["history"][0]["admm"])
+        result = solve_quadratic_program(problem, [0.0], method="interior-point",
+                                         options={"retain_history": True})
+        self.assertEqual(result["status"], "optimal")
+        self.assertIsNotNone(result["history"][0]["interior_point"])
+        certificate = result["optimality_certificate"]
+        assert certificate is not None
+        self.assertTrue(certificate["certified"])
+        linear = solve_linear_program(LinearProgram([-1.0], [0.0], [1.0]), method="interior-point")
+        self.assertEqual(linear["status"], "optimal")
+        np.testing.assert_allclose(linear["point"], [1.0], atol=1e-8)
+
+    def test_ray_requires_a_feasible_origin_for_unboundedness(self) -> None:
+        """The verified ray remains available when feasibility is unknown."""
+        problem = QuadraticProgram([[1.0, 0.0], [0.0, 0.0]], [0.0, -1.0],
+                                   [-np.inf, -np.inf], [np.inf, np.inf],
+                                   constraints={"equality_matrix": [[1.0, 0.0]], "equality_rhs": [1.0]})
+        result = solve_quadratic_program(problem, [0.0, 0.0], method="interior-point")
+        self.assertEqual(result["status"], "dual_infeasible")
+        self.assertFalse(result["success"])
+        self.assertIsNone(result["unbounded_ray"])
+        ray = result["dual_infeasibility_ray"]
+        assert ray is not None
+        self.assertGreater(ray[1], 0.0)
+        feasible = solve_quadratic_program(problem, [1.0, 0.0], method="interior-point")
+        self.assertEqual(feasible["status"], "unbounded")
 
     def test_programs_keep_optimality_infeasibility_and_unboundedness_distinct(self) -> None:
         """Small coefficient models return valid numerical certificates or explicit failure evidence."""

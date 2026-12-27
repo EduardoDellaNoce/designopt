@@ -21,6 +21,132 @@ fn arguments(positional: Vec<Value>, keywords: Vec<(&str, Value)>) -> Value {
         ),
     ])
 }
+/// Integer declarations survive construction. A basis can be used after tightening a bound.
+#[test]
+fn continuous_programs_require_explicit_relaxation_and_reuse_only_the_basis() {
+    let registry = Registry::standard();
+    let model = |upper: f64, integer: bool| {
+        let mut keywords = vec![(
+            "constraints",
+            record(vec![
+                (
+                    "inequality_matrix",
+                    Value::RealArray {
+                        shape: vec![1, 2],
+                        data: vec![1.0, 1.0],
+                    },
+                ),
+                ("inequality_rhs", vector(&[4.0])),
+            ]),
+        )];
+        if integer {
+            keywords.push(("integer_variables", Value::List(vec![Value::UInt(0)])));
+        }
+        let args = arguments(
+            vec![
+                vector(&[-3.0, -2.0]),
+                vector(&[0.0, 0.0]),
+                vector(&[upper, 5.0]),
+            ],
+            keywords,
+        );
+        Value::Object(registry.new_object("LinearProgram", &args).unwrap().object)
+    };
+    let solve = |program, options| {
+        registry.call(
+            "solve_linear_program",
+            &arguments(vec![program], vec![("options", options)]),
+        )
+    };
+    assert!(solve(model(2.0, true), record(vec![])).is_err());
+    let parent = solve(
+        model(2.0, false),
+        record(vec![("retain_tableau", Value::Bool(true))]),
+    )
+    .unwrap()
+    .value;
+    assert!(matches!(required(&parent,"tableau"),Value::RealArray{shape,..} if shape == &[1,4]));
+    let basis = required(&parent, "basis").clone();
+    assert_eq!(required(&basis, "inequality_count").as_usize().unwrap(), 1);
+    let warm = solve(model(1.0, false), record(vec![("warm_start", basis)]))
+        .unwrap()
+        .value;
+    assert_eq!(required(&warm, "status").as_text().unwrap(), "optimal");
+    assert!((required(&warm, "objective_value").as_real().unwrap() + 9.0).abs() < 1e-10);
+}
+
+struct StopProgram;
+impl HostCallback for StopProgram {
+    /// Stop on the first live predictor-corrector or splitting step.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let step = &args.as_list().unwrap()[0];
+        assert_eq!(required(step, "iteration").as_usize().unwrap(), 1);
+        Ok(Value::Bool(true))
+    }
+}
+
+/// A bound optimum needs a certificate and the diagnostics of the selected method.
+#[test]
+fn quadratic_method_evidence_survives_the_bridge() {
+    let registry = Registry::standard();
+    let matrix = Value::RealArray {
+        shape: vec![1, 1],
+        data: vec![1.0],
+    };
+    let model = registry
+        .new_object(
+            "QuadraticProgram",
+            &arguments(
+                vec![matrix, vector(&[-4.0]), vector(&[-3.0]), vector(&[1.0])],
+                vec![],
+            ),
+        )
+        .unwrap()
+        .object;
+    for (name, key) in [("interior-point", "interior_point"), ("admm", "admm")] {
+        let options = Value::Record(vec![("retain_history".into(), Value::Bool(true))]);
+        let result = registry
+            .call(
+                "solve_quadratic_program",
+                &arguments(
+                    vec![Value::Object(model.clone()), vector(&[0.0])],
+                    vec![("method", Value::Text(name.into())), ("options", options)],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(required(&result, "status").as_text().unwrap(), "optimal");
+        assert!(
+            required(required(&result, "optimality_certificate"), "certified")
+                .as_bool()
+                .unwrap()
+        );
+        let history = required(&result, "history").as_list().unwrap();
+        let stopped = registry
+            .call(
+                "solve_quadratic_program",
+                &arguments(
+                    vec![Value::Object(model.clone()), vector(&[0.0])],
+                    vec![
+                        ("method", Value::Text(name.into())),
+                        ("progress", Value::Callback(CallbackCell::new(StopProgram))),
+                    ],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(required(&stopped, "status").as_text().unwrap(), "stopped");
+        assert!(!required(&stopped, "success").as_bool().unwrap());
+        let step = required(&history[0], key);
+        assert!(
+            required(step, "primal_residual")
+                .as_real()
+                .unwrap()
+                .is_finite()
+        );
+    }
+}
+
 /// Build a rank-one owned real input, including an empty vector.
 fn vector(data: &[f64]) -> Value {
     Value::RealArray {
@@ -758,6 +884,69 @@ fn hessian_differences_reaches_the_newton_type_solvers() {
     );
 }
 
+/// For a squared norm, both the gradient and the Hessian product are twice the last input.
+struct Twice;
+impl HostCallback for Twice {
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, values) = args
+            .as_list()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_real_array()
+            .unwrap();
+        Ok(vector(&[2.0 * values[0]]))
+    }
+}
+
+/// The bridge routes matrix-free callbacks, gradient stencils and product counts.
+#[test]
+fn hessian_products_reach_the_trust_region_solver() {
+    let registry = Registry::standard();
+    let twice = || Value::Callback(CallbackCell::new(Twice));
+    let output = registry
+        .call(
+            "hessian_vector_product",
+            &arguments(
+                vec![vector(&[1.0]), vector(&[3.0])],
+                vec![("hessian_vector_function", twice())],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(output.as_real_array().unwrap().1, &[6.0]);
+    for mode in [
+        ("hessian_vector_function", twice()),
+        (
+            "options",
+            record(vec![(
+                "hessian_vector_difference",
+                Value::Text("central".into()),
+            )]),
+        ),
+    ] {
+        let objective = Value::Callback(CallbackCell::new(Objective {
+            calls: Rc::new(Cell::new(0)),
+            fail: false,
+        }));
+        let result = registry
+            .call(
+                "trust_region",
+                &arguments(
+                    vec![objective, vector(&[1.0]), domain(&registry)],
+                    vec![("gradient", twice()), mode],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(required(&result, "status").as_text().unwrap(), "converged");
+        assert!(matches!(
+            required(required(&result, "counts"), "hessian_vector_products"),
+            Value::UInt(1)
+        ));
+    }
+}
+
 /// Residuals `[0.5 - x]` of the constraint `x >= 0.5`, returned in the plain `[inequality, equality]` form.
 struct LowerLimit;
 impl HostCallback for LowerLimit {
@@ -1017,6 +1206,103 @@ fn record(entries: Vec<(&str, Value)>) -> Value {
     )
 }
 
+/// The standalone and workflow calls expose the same interpolation models and witnesses.
+#[test]
+fn interpolation_history_preserves_samples_and_linear_rows() {
+    let registry = Registry::standard();
+    for name in ["cobyla", "uobyqa", "newuoa", "bobyqa", "lincoa"] {
+        let (option, samples, count) = if name == "cobyla" {
+            ("retain_simplex", "simplex", 2)
+        } else {
+            ("retain_model", "interpolation_points", 3)
+        };
+        for api in [name, "solve"] {
+            let domain = if matches!(name, "uobyqa" | "newuoa") {
+                Value::Object(
+                    registry
+                        .new_object(
+                            "PointBounds",
+                            &arguments(
+                                vec![vector(&[f64::NEG_INFINITY]), vector(&[f64::INFINITY])],
+                                vec![],
+                            ),
+                        )
+                        .unwrap()
+                        .object,
+                )
+            } else {
+                domain(&registry)
+            };
+            let calls = Rc::new(Cell::new(0));
+            let objective = Value::Callback(CallbackCell::new(Objective {
+                calls: Rc::clone(&calls),
+                fail: false,
+            }));
+            let mut keywords = vec![(
+                "options",
+                record(vec![
+                    (option, Value::Bool(true)),
+                    ("max_iterations", Value::UInt(1)),
+                ]),
+            )];
+            if api == "solve" {
+                keywords.push(("solver", Value::Text(name.into())));
+            }
+            if name == "lincoa" {
+                keywords.push((
+                    "linear_constraints",
+                    record(vec![
+                        (
+                            "inequality_matrix",
+                            Value::RealArray {
+                                shape: vec![1, 1],
+                                data: vec![-1.],
+                            },
+                        ),
+                        ("inequality_rhs", vector(&[-0.5])),
+                    ]),
+                ));
+            }
+            let output = registry
+                .call(
+                    api,
+                    &arguments(vec![objective, vector(&[1.]), domain], keywords),
+                )
+                .unwrap_or_else(|err| panic!("{api} {name}: {err:?}"))
+                .value;
+            let result = if api == "solve" {
+                let details = required(&output, "details");
+                assert_eq!(required(details, "kind").as_text().unwrap(), name);
+                required(details, "result")
+            } else {
+                &output
+            };
+            assert_eq!(
+                required(required(result, "counts"), "objective")
+                    .as_uint()
+                    .unwrap(),
+                calls.get() as u64
+            );
+            let iteration = &required(result, "history").as_list().unwrap()[0];
+            assert_eq!(
+                required(iteration, samples).as_real_array().unwrap().0,
+                &[count, 1]
+            );
+            if name == "lincoa" {
+                assert!(matches!(
+                    required(iteration, "constraints"),
+                    Value::Object(_)
+                ));
+                assert!(matches!(
+                    required(result, "final_constraints"),
+                    Value::Object(_)
+                ));
+                assert!(required(result, "point").as_real_array().unwrap().1[0] >= 0.5 - 1e-6);
+            }
+        }
+    }
+}
+
 /// `solve` runs each native solver with its options record, reports `details`, and rejects unknown names.
 #[test]
 fn solve_runs_each_native_solver_kind_with_its_options_record() {
@@ -1034,6 +1320,27 @@ fn solve_runs_each_native_solver_kind_with_its_options_record() {
     let cases = vec![
         ("sqp", Value::None, "constrained"),
         ("nelder-mead", Value::None, "nelder-mead"),
+        ("truncated-newton", Value::None, "truncated-newton"),
+        (
+            "spectral-projected-gradient",
+            Value::None,
+            "spectral-projected-gradient",
+        ),
+        (
+            "powell-conjugate-directions",
+            Value::None,
+            "powell-conjugate-directions",
+        ),
+        ("subplex", Value::None, "subplex"),
+        ("implicit-filtering", Value::None, "implicit-filtering"),
+        ("feasible-directions", Value::None, "constrained"),
+        ("gradient-projection", Value::None, "constrained"),
+        ("interior-point", Value::None, "constrained"),
+        ("trust-region-sqp", Value::None, "constrained"),
+        ("filter-sqp", Value::None, "constrained"),
+        ("reduced-hessian-sqp", Value::None, "constrained"),
+        ("generalized-reduced-gradient", Value::None, "constrained"),
+        ("cobyqa", Value::None, "constrained"),
         (
             "pattern-search",
             Value::None,
@@ -1390,6 +1697,53 @@ fn performance_score_workflow_runs_a_host_evaluator() {
     // `geometric mean` keeps its space under the choice-name rule, so it names no rule.
     let error = run(vec![("score_good", Value::Text("geometric mean".into()))]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
+}
+
+/// A known starting slope saves a callback and leaves the accepted trial slope available.
+#[test]
+fn wolfe_searches_return_counted_slope_evidence() {
+    let registry = Registry::standard();
+    for (name, reason) in [
+        ("strong_wolfe_search", "strong-wolfe"),
+        ("approximate_wolfe_search", "wolfe"),
+    ] {
+        let result = registry
+            .call(
+                name,
+                &arguments(
+                    vec![
+                        Value::Callback(CallbackCell::new(Objective {
+                            calls: Rc::new(Cell::new(0)),
+                            fail: false,
+                        })),
+                        vector(&[1.0]),
+                        vector(&[-1.0]),
+                        Value::Real(2.0),
+                    ],
+                    vec![
+                        ("trial_gradient", Value::Callback(CallbackCell::new(Twice))),
+                        ("directional_derivative", Value::Real(-2.0)),
+                    ],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(
+            required(&result, "acceptance_condition").as_text().unwrap(),
+            reason
+        );
+        assert_eq!(
+            required(&result, "n_gradient_evaluations")
+                .as_usize()
+                .unwrap(),
+            1
+        );
+        let trial = required(&result, "accepted_trial");
+        assert_eq!(
+            required(trial, "directional_derivative").as_real().unwrap(),
+            0.0
+        );
+    }
 }
 
 /// With constraints and a merit record, both line searches keep the accepted decomposition record.

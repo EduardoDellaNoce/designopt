@@ -76,7 +76,7 @@ impl<T> CallHistory<T> {
 ///
 /// `number_of_calls` and `number_of_evaluations` count every attempted call and its design rows,
 /// including failed calls and calls dropped from the retained history.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ObjectiveLog {
     /// Design rows of each retained call, one design per row, in call order.
     pub inputs: Vec<Array2<f64>>,
@@ -150,7 +150,7 @@ impl ObjectiveLog {
 ///
 /// A native `ConstraintCallback` always returns both residual groups, so every retained call holds
 /// inequality and equality residuals for each of its rows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ConstraintLog {
     /// Design rows of each retained call, one design per row, in call order.
     pub inputs: Vec<Array2<f64>>,
@@ -336,6 +336,10 @@ impl Objective for ObjectiveLogger<'_> {
     /// Forward the row-batch choice of the wrapped objective.
     fn accepts_row_batches(&self) -> bool {
         self.objective.accepts_row_batches()
+    }
+
+    fn allows_positive_infinity(&self) -> bool {
+        self.objective.allows_positive_infinity()
     }
 
     /// Count the call and its rows, evaluate the batch, and retain it after success.

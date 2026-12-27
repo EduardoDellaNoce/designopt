@@ -63,8 +63,9 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{
-    FigureOptions, ObjectiveGrid, PopulationStageHistory, PopulationStageOptions,
-    PopulationStageRecord, SvgPlot, population_stage_data, population_stage_svg,
+    DifferentialStageAdaptation, FigureOptions, ObjectiveGrid, PopulationStageHistory,
+    PopulationStageOptions, PopulationStageRecord, SvgPlot, population_stage_data,
+    population_stage_svg,
 };
 use designopt_point::Objective;
 use designopt_point::population::{PopulationDetails, PopulationResult};
@@ -89,7 +90,8 @@ use ndarray::Array2;
 /// retained algorithm details; keep PopulationHistoryOptions::algorithm_details"); covariance
 /// matrix adaptation records ("covariance matrix adaptation records have no stage view"); a
 /// particle-swarm record without its population ("particle-swarm stage views need retained
-/// populations; keep PopulationHistoryOptions::populations").
+/// populations; keep PopulationHistoryOptions::populations"). Domain-only methods
+/// have their own iteration records and no stage view here.
 pub fn population_stage_history<'a>(
     result: &'a PopulationResult,
     bounds: &'a DesignBox,
@@ -103,6 +105,11 @@ pub fn population_stage_history<'a>(
             PopulationDetails::DifferentialEvolution {
                 starting_population,
                 donor_indices,
+                strategy_indices,
+                starting_best_index,
+                donor_coordinates,
+                forced_coordinates,
+                adaptation,
                 donors,
                 trials,
                 accepted,
@@ -110,7 +117,19 @@ pub fn population_stage_history<'a>(
             } => PopulationStageRecord::DifferentialEvolution {
                 iteration: record.iteration,
                 starting_population: starting_population.view(),
-                donor_indices,
+                donor_indices: donor_indices.view(),
+                strategy_indices: strategy_indices.as_deref(),
+                starting_best_index: *starting_best_index,
+                donor_coordinates: Some(donor_coordinates.view()),
+                forced_coordinates: Some(forced_coordinates),
+                adaptation: adaptation.as_ref().map(|controls| DifferentialStageAdaptation {
+                    mutation_factors: &controls.mutation_factors,
+                    crossover_probabilities: &controls.crossover_probabilities,
+                    member_mutation_factors: controls.member_mutation_factors.as_deref(),
+                    member_crossover_probabilities: controls.member_crossover_probabilities.as_deref(),
+                    strategy_probabilities: controls.strategy_probabilities.as_ref(),
+                    attraction_factors: controls.attraction_factors.as_deref(),
+                }),
                 donor_vectors: donors.view(),
                 trial_vectors: trials.view(),
                 accepted,
@@ -156,6 +175,16 @@ pub fn population_stage_history<'a>(
                         .as_ref()
                         .map(|best| best.view()),
                 }
+            }
+            PopulationDetails::Esch(_)
+            | PopulationDetails::ControlledRandomSearch(_)
+            | PopulationDetails::StochasticRankingEvolutionStrategy(_)
+            | PopulationDetails::NaturalEvolutionStrategy(_)
+            | PopulationDetails::ArtificialBeeColony(_)
+            | PopulationDetails::AntColony(_) => {
+                return Err(DesignOptError::InvalidInput(
+                    "domain population records have no stage view".into(),
+                ));
             }
             PopulationDetails::CovarianceMatrixAdaptation { .. } => {
                 return Err(DesignOptError::InvalidInput(

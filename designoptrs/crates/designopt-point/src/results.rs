@@ -3,9 +3,32 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::line_search::LineSearchPhase;
+use crate::line_search::{LineSearchPhase, WolfeAcceptance, WolfeOptions};
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use ndarray::{Array1, ArrayView1};
+
+/// Keep the first, stride-aligned and latest iterations, subject to the newest-record cap.
+///
+/// A record between strides stays only until its successor arrives. A deque drops
+/// that temporary record or the oldest record in constant time.
+pub(crate) fn retain_record<T>(
+    history: &mut std::collections::VecDeque<T>,
+    record: T,
+    stride: usize,
+    limit: Option<usize>,
+    iteration: impl FnOnce(&T) -> usize,
+) {
+    if let Some(last) = history.back() {
+        let index = iteration(last);
+        if index != 1 && !index.is_multiple_of(stride) {
+            history.pop_back();
+        }
+    }
+    history.push_back(record);
+    if limit.is_some_and(|cap| history.len() > cap) {
+        history.pop_front();
+    }
+}
 
 /// Reason a point solver stopped.
 ///
@@ -15,7 +38,9 @@ use ndarray::{Array1, ArrayView1};
 pub enum OptimizationStatus {
     /// The method's convergence test passed. Read the result message for its numerical evidence.
     Converged,
-    /// A method-specific mathematical optimum certificate was established.
+    /// The method verified an optimality certificate under its assumptions.
+    /// A global gap certificate requires a feasible design and a valid lower bound
+    /// within tolerance of its objective.
     Optimal,
     /// A feasible observed objective reached the requested finite threshold.
     ObjectiveThreshold,
@@ -23,7 +48,8 @@ pub enum OptimizationStatus {
     MaxIterations,
     /// The next complete operation would exceed the shared objective and constraint row budget.
     MaxEvaluations,
-    /// A sampling sweep processed every supplied design without reaching its objective threshold.
+    /// A sampling sweep or fixed schedule finished before a budget limit or objective threshold
+    /// stopped the run. Both `success` and `budget_exhausted` are false.
     EvaluationsCompleted,
     /// No candidate had a finite objective suitable for the method's selection rule.
     NoFiniteCandidate,
@@ -37,7 +63,10 @@ pub enum OptimizationStatus {
     BestFeasibleSelected,
     /// No feasible solution was obtained, or the method certified infeasibility.
     Infeasible,
-    /// The method established an improving ray without a finite objective lower bound.
+    /// A verified improving ray proves dual infeasibility. No feasible origin was verified.
+    /// The primal program may itself be infeasible. This status never indicates success.
+    DualInfeasible,
+    /// The method verified a feasible point and a ray along which the cost decreases without bound.
     Unbounded,
     /// No usable feasible step remained before the stationarity test passed, for example after a
     /// rejected line search, at the radius or damping limit, or for an infeasible subproblem. SLP
@@ -48,6 +77,12 @@ pub enum OptimizationStatus {
     NoRepresentableProgress,
     /// A progress stop rule fired while the stationarity check still failed.
     Stalled,
+    /// The residual exceeds the root tolerance. A fresh Jacobian confirms stationarity of
+    /// half the squared residual norm within the bounds. This is not a successful root solve.
+    ResidualStationary,
+    /// The number of candidate minima stayed constant across refinements.
+    /// Their locations can change. This heuristic sets both `success` and `budget_exhausted` to false.
+    PoolSizeStable,
     /// The progress callback requested termination.
     Stopped,
     /// Internal arithmetic could not produce finite stationarity or descent evidence.
@@ -81,15 +116,28 @@ impl OptimizationStatus {
             Self::FinalFeasibilityFailed => "final_feasibility_failed",
             Self::BestFeasibleSelected => "best_feasible_selected",
             Self::Infeasible => "infeasible",
+            Self::DualInfeasible => "dual_infeasible",
             Self::Unbounded => "unbounded",
             Self::NoFeasibleStep => "no_feasible_step",
             Self::NoRepresentableProgress => "no_representable_progress",
             Self::Stalled => "stalled",
+            Self::ResidualStationary => "residual_stationary",
+            Self::PoolSizeStable => "pool_size_stable",
             Self::Stopped => "stopped",
             Self::NumericalError => "numerical_error",
             Self::MaxModelFits => "max_model_fits",
             Self::MaxAcquisitionRows => "max_acquisition_rows",
         }
+    }
+}
+
+impl serde::Serialize for OptimizationStatus {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -105,7 +153,10 @@ pub struct EvaluationCounts {
     pub objective: usize,
     /// Objective callback invocations.
     pub objective_batches: usize,
-    /// Gradient evaluations, including completed numerical sweeps.
+    /// Completed gradients, including numerical sweeps and the gradients of rejected trials.
+    /// Matrix-free trust-region and truncated Newton solves count each gradient callback
+    /// on entry, including calls that later fail.
+    /// Stochastic solvers count sample rows sent to the gradient callback.
     pub gradient: usize,
     /// Design rows that reached a nonlinear constraint callback, including rows of failed calls.
     pub constraints: usize,
@@ -113,9 +164,11 @@ pub struct EvaluationCounts {
     pub constraint_batches: usize,
     /// Hessian evaluations, including completed numerical sweeps.
     pub hessian: usize,
+    /// Completed matrix-free Hessian products with nonzero vectors. Gradient probes count separately.
+    pub hessian_vector_products: usize,
     /// Mathematical subproblems solved or attempted.
     pub subproblems: usize,
-    /// Analytic gradient attempts, or `None` when no analytic gradient callback is available.
+    /// Analytic callback entries, including calls interrupted by a budget denial. None without a callback.
     pub analytic_gradient: Option<usize>,
     /// Analytic Hessian attempts, or `None` when no analytic Hessian callback is available.
     pub analytic_hessian: Option<usize>,
@@ -136,6 +189,10 @@ impl EvaluationCounts {
             ("constraints", Some(self.constraints)),
             ("constraint_batches", Some(self.constraint_batches)),
             ("hessian", Some(self.hessian)),
+            (
+                "hessian_vector_products",
+                Some(self.hessian_vector_products),
+            ),
             ("subproblems", Some(self.subproblems)),
             ("analytic_gradient", self.analytic_gradient),
             ("analytic_hessian", self.analytic_hessian),
@@ -156,12 +213,22 @@ impl EvaluationCounts {
     }
 }
 
+impl serde::Serialize for EvaluationCounts {
+    /// Include the computed total and preserve unavailable analytic counters.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_map(self.named_counts())
+    }
+}
+
 /// Feasibility evidence of the exact observation that a solver accepted.
 ///
 /// A callback with state or noise can give different observations at equal coordinates. Keep
 /// the witness with the accepted candidate. Do not replace it with a later callback result.
 /// The witness stores the feasibility decision only; the solver result keeps the residuals.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ObservationWitness {
     /// Finite design coordinates of this observation.
     pub point: Array1<f64>,
@@ -331,7 +398,7 @@ pub fn qualify_result(
 ///
 /// A pair with positive curvature (`step · gradient_change > 0`) keeps the inverse-Hessian
 /// approximation positive definite.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct CurvaturePair {
     /// Accepted displacement, `x_new - x`, with one entry per design variable.
     pub step: Array1<f64>,
@@ -342,7 +409,7 @@ pub struct CurvaturePair {
 /// One evaluated line-search trial, or one proposal that was not evaluated.
 ///
 /// A record is not necessarily the selected step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LineSearchIteration {
     /// Iteration number within the phase. Zero marks an initial value or a final proposal.
     pub iteration: usize,
@@ -352,17 +419,19 @@ pub struct LineSearchIteration {
     pub step_size: f64,
     /// Finite trial design. A custom callback owns its probe domain.
     pub point: Array1<f64>,
-    /// Finite observed scalar, or `None` when this proposal was not evaluated.
+    /// Observed scalar (possibly an infinite barrier), or `None` when this proposal was not evaluated.
     pub objective_value: Option<f64>,
-    /// Finite working interval `(low, high)` of the search, with `low <= high`.
+    /// Slope along the search direction. None when the trial has no measured slope.
+    pub directional_derivative: Option<f64>,
+    /// Working interval `(low, high)` of the search, with `low <= high`.
     pub working_interval: (f64, f64),
 }
 
 /// Selected step and optional trial records of one line-search attempt.
 ///
-/// Limited-memory BFGS completes a search with the Armijo sufficient-decrease test. A custom
+/// Limited-memory BFGS uses Armijo by default. A custom
 /// search defines its own completion test.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct LineSearchResult {
     /// Selected multiplier, or zero when the search selects no movement.
     pub step_size: f64,
@@ -372,12 +441,22 @@ pub struct LineSearchResult {
     pub n_trials: usize,
     /// Trial records in order. Empty unless the caller retains diagnostics.
     pub iterations: Vec<LineSearchIteration>,
+    /// Counted gradient requests during a Wolfe search, otherwise None.
+    pub n_gradient_evaluations: Option<usize>,
+    /// Controls for reproducing the Wolfe tests, otherwise None.
+    pub wolfe_options: Option<WolfeOptions>,
+    /// The accepting test of a Wolfe search, otherwise None.
+    pub acceptance_condition: Option<WolfeAcceptance>,
+    /// Accepted trial, independent of trace retention. None when unavailable or rejected.
+    pub accepted_trial: Option<LineSearchIteration>,
+    /// Last trial after a rejection. None on acceptance or without a trial.
+    pub last_rejected_trial: Option<LineSearchIteration>,
 }
 
 /// Diagnostic record of one attempted projected limited-memory BFGS step.
 ///
 /// The arrays are owned copies, so later steps do not change a retained record.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LimitedMemoryBfgsIteration {
     /// One-based attempted optimization step number.
     pub iteration: usize,
@@ -481,7 +560,7 @@ pub struct ConvergenceState<'a> {
 /// The first solver checks only the supplied box. The second also checks the residuals of its
 /// constraints, and its `objective_value` is the minimized merit. Stationarity is local
 /// first-order evidence; it does not certify a global minimum.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct OptimizationResult {
     /// Finite retained design inside the supplied box.
     pub point: Array1<f64>,
@@ -504,6 +583,13 @@ pub struct OptimizationResult {
     /// `limited_memory_bfgs` reports box feasibility. `limited_memory_bfgs_with_constraints` reports the
     /// box and the residual tolerances of the returned design.
     pub feasible: Option<bool>,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// `limited_memory_bfgs` returns designs inside the box and checks no constraint, so it reports
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `limited_memory_bfgs_with_constraints` reports
+    /// the violation of the residuals that decided feasibility.
+    pub constraint_violation: Option<f64>,
     /// Human-readable termination evidence.
     pub message: String,
     /// Attempted searches, including an unsuccessful or budget-interrupted attempt.
@@ -512,13 +598,6 @@ pub struct OptimizationResult {
     pub counts: EvaluationCounts,
     /// Final stationarity measure; absent when no final gradient is available.
     pub projected_gradient_norm: Option<f64>,
-    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
-    /// residual units, or `None` when `feasible` is `None`.
-    ///
-    /// `limited_memory_bfgs` returns designs inside the box and checks no constraint, so it reports
-    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `limited_memory_bfgs_with_constraints` reports
-    /// the violation of the residuals that decided feasibility.
-    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including callback time.
     pub elapsed_seconds: f64,
     /// Selected records. Empty when

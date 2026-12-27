@@ -98,14 +98,7 @@ impl ToValue for FeasibilityModel {
         Value::Object(ObjectCell::new("FeasibilityModel", self.clone()))
     }
 }
-value_record!(AcquisitionOptimizerOutput {
-    design,
-    negative_acquisition,
-    converged,
-    termination,
-    iterations,
-    acquisition_evaluations
-});
+evidence_record!(AcquisitionOptimizerOutput);
 value_record!(BayesianIteration {
     iteration,
     point,

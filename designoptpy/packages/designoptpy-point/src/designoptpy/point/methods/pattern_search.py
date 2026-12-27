@@ -1,15 +1,31 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Bounded coordinate pattern search for a scalar objective.
+"""Bounded pattern search for a scalar objective.
 
-Pattern search compares objective values only, so it needs no derivatives. Each iteration polls
-the current design: it evaluates one step down and one step up along each coordinate. The step
-of a coordinate is the mesh size times its bound width. A step that leaves the box is clipped to
-the bound, and a step that does not change the design is dropped. The mesh grows after a poll
-accepts a design, and it shrinks after a poll that evaluated every poll point without success.
+Each poll evaluates nearby designs without derivatives. Coordinate search tries both signs
+of each coordinate step. Mesh adaptive direct search (MADS) varies the directions to find
+descent between the axes. Its mesh spaces the possible steps. Its frame limits their reach.
+Both sizes are fractions of each free coordinate's bound width.
 
-The poll ranks designs feasibility first:
+Following Abramson, Audet, Dennis and Le Digabel (2009), both MADS variants start at
+level L = 0. For initial size s, the mesh is s min(1, 4**(-L)) and the frame is s 2**(-L).
+A success decreases L by one. A complete failure increases L by one. The mesh thus
+refines faster than the frame, which lets integer directions approximate more angles.
+
+- Lower triangular MADS (LTMADS, Audet and Dennis, 2006) saves one random column
+  per level. A permuted triangular matrix completes the basis. Each column has
+  maximum absolute entry 2**abs(L).
+- Orthogonal MADS (OrthoMADS) scales and rounds a centered Halton point to a vector q.
+  Its squared length is as close to 2**abs(L) as the rounding permits from below.
+  The integer Householder matrix (qᵀq)I - 2qqᵀ supplies orthogonal directions.
+
+Both variants poll both signs of every basis column, multiplied by the mesh size.
+Clipping can move a trial off the mesh at a bound. The poll drops unchanged and duplicate
+points. A first-improvement poll stops at the first qualifying row. A complete poll ranks
+all qualifying rows.
+
+The default constraint rule ranks designs feasibility first.
 
 - A feasible design ranks before an infeasible design.
 - Of two feasible designs, the one with the lower objective ranks first.
@@ -23,13 +39,22 @@ violated constraint, so a step that repairs one of several violations ranks bett
 largest violation stays the same. Without a feasible design, the search returns the infeasible
 design that it accepted last.
 
-A first-improvement poll accepts the first candidate that ranks before the current design, so the
-poll order changes the path. A complete poll evaluates every candidate and accepts the best one.
+The progressive barrier (Audet and Dennis, 2009) can cross an infeasible region.
+It polls the best feasible design and the best objective among infeasible designs
+within a violation limit h_max. Ties favor smaller overall violation h. A feasible
+improvement or a decrease in h or objective without increasing the other gives a
+dominating poll. It expands the frame. If only a smaller positive h is available,
+the frame stays unchanged and h_max drops to the largest observed h below the old
+infeasible incumbent's h. Otherwise h_max takes that incumbent's h. Without an
+infeasible incumbent the limit starts unbounded. Only an unsuccessful poll shrinks
+the frame. The feasible incumbent takes precedence in the result.
 
-Convergence needs evidence: an unsuccessful poll that evaluated every poll point and shrank the
-mesh to its tolerance. A poll that the evaluation budget cut short is no such evidence. A small
-mesh shows only that the nearby coordinate steps do not improve the design. It does not prove
-stationarity, and it does not prove a global minimum.
+The MADS convergence theorem concerns a refining subsequence of unsuccessful polls.
+Under local Lipschitz continuity, constraint regularity and dense refining directions,
+a feasible limit is Clarke stationary. No feasible direction has a negative generalized
+directional derivative there. A finite run cannot establish those assumptions.
+Reaching the mesh tolerance after a complete unsuccessful poll proves neither
+stationarity nor global optimality.
 
 Examples
 --------
@@ -46,20 +71,27 @@ True
 >>> first_poll = result.history[0]
 >>> bool(np.any(first_poll.accepted))
 True
+>>> from designoptpy.point import PatternSearchOptions
+>>> options = PatternSearchOptions(poll="orthomads", constraint_handling="progressive-barrier")
+>>> pattern_search(problem, options=options).success
+True
 """
 
 from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
+from math import isfinite, ldexp
 
 import numpy as np
 from numpy.random import Generator
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods._mads import _MadsDirections
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
@@ -92,15 +124,15 @@ class PatternSearchOptions(ImmutableArrayRecord):
     initial_mesh_size : float, default=0.1
         Mesh size of the first poll, as a fraction of each bound width. Finite and positive.
     mesh_expansion : float, default=2.0
-        Factor of the mesh size after an accepted poll. Finite and greater than 1.
+        Coordinate mesh growth factor. Finite and greater than 1. MADS requires the default.
     mesh_contraction : float, default=0.5
-        Factor of the mesh size after an unsuccessful poll that evaluated every poll point, in
-        (0, 1).
+        Coordinate mesh reduction factor in (0, 1). MADS requires the default.
     mesh_tolerance : float, default=1e-6
         Convergence tolerance of the mesh size. Finite and positive.
     objective_tolerance : float, default=0.0
         Objective decrease that a candidate must exceed when the objective decides its rank
         against the current design: both feasible, or both infeasible with close violations.
+        The progressive barrier applies it to feasible comparisons and equal violations.
         Finite and at least 0. It is not a convergence test.
     complete_poll : bool, default=False
         True selects the complete poll, False the first-improvement poll (module docstring). A
@@ -116,19 +148,23 @@ class PatternSearchOptions(ImmutableArrayRecord):
         beyond the budget, so the rows evaluated before a budget stop can differ. A stateful or
         noisy model can return other values in one batch.
     randomize_poll : bool, default=False
-        True shuffles the poll order at each poll. False keeps the fixed order of
-        :func:`_poll_points`.
+        True shuffles the rows after the method constructs the poll.
     rng : Generator | int | None, default=None
-        Source of the poll order: a NumPy Generator, a seed (an integer, at least 0), or None
-        for fresh entropy from the operating system. Only ``randomize_poll=True`` draws from it.
+        A NumPy Generator, a nonnegative seed, or None for fresh entropy.
+        LTMADS and ``randomize_poll=True`` draw from it.
     stop_callback : StopCallback | None, default=None
         Called after each poll. A True return stops the run with STOPPED.
+    poll : {"coordinate", "ltmads", "orthomads"}, default="coordinate"
+        Coordinate steps, random triangular bases or deterministic orthogonal bases.
+        MADS uses the level updates in the module docstring.
+    constraint_handling : {"current", "progressive-barrier"}, default="current"
+        Feasibility-first ranking or separate feasible and infeasible poll centers.
 
     Raises
     ------
     TypeError, ValueError
-        A field has an unsupported type or a value outside its domain, or ``batch_poll`` is True
-        without ``complete_poll``.
+        A field has an unsupported type or value, batch polling lacks a complete poll,
+        or a MADS poll specifies custom mesh factors.
     """
 
     history_stride: int = 1
@@ -145,6 +181,8 @@ class PatternSearchOptions(ImmutableArrayRecord):
     randomize_poll: bool = False
     rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
+    poll: str = "coordinate"
+    constraint_handling: str = "current"
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -172,6 +210,22 @@ class PatternSearchOptions(ImmutableArrayRecord):
             raise TypeError("complete_poll, batch_poll, and randomize_poll must be booleans.")
         if self.batch_poll and not self.complete_poll:
             raise ValueError("batch_poll requires complete_poll=True.")
+        object.__setattr__(
+            self,
+            "poll",
+            parse_choice(self.poll, ("coordinate", "ltmads", "orthomads"), name="poll"),
+        )
+        object.__setattr__(
+            self,
+            "constraint_handling",
+            parse_choice(
+                self.constraint_handling,
+                ("current", "progressive-barrier"),
+                name="constraint_handling",
+            ),
+        )
+        if self.poll != "coordinate" and (self.mesh_expansion != 2 or self.mesh_contraction != 0.5):
+            raise ValueError("MADS requires mesh_expansion=2 and mesh_contraction=0.5.")
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
@@ -195,8 +249,14 @@ class PatternSearchIteration(IterationRecord):
         Overall violation of each row of ``poll_points``, without tolerance allowance:
         :meth:`ConstraintValues.total_violation` with tolerance 0.
     accepted : BoolArray
-        One flag per row of ``poll_points``. True marks the accepted row. All False means that
-        the poll kept the current design.
+        True marks each row selected as an incumbent. The barrier can select two rows
+        or restore a previously observed infeasible incumbent.
+    frame_size : float
+        Poll radius before the update. It equals the mesh size for coordinate search.
+    h_max : float | None
+        Barrier limit after the poll, infinity while unbounded. None without a barrier.
+    infeasible_point : FloatArray | None
+        Infeasible barrier incumbent after the poll, shape (n_variables,), if available.
     """
 
     mesh_size: float
@@ -204,6 +264,9 @@ class PatternSearchIteration(IterationRecord):
     poll_objectives: FloatArray
     poll_violations: FloatArray
     accepted: BoolArray
+    frame_size: float
+    h_max: float | None = None
+    infeasible_point: FloatArray | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -224,7 +287,7 @@ class PatternSearchResult(OptimizationResult):
 def pattern_search(
     problem: OptimizationProblem, *, options: PatternSearchOptions | None = None
 ) -> PatternSearchResult:
-    """Minimize a scalar objective with bounded, feasibility-first coordinate polling.
+    """Minimize a scalar objective by polling a bounded mesh without derivatives.
 
     The module docstring explains the method and its limits.
 
@@ -238,10 +301,13 @@ def pattern_search(
     Returns
     -------
     PatternSearchResult
-        The last accepted design, its residuals, the counts, and the poll records.
+        The selected incumbent, its residuals, the counts, and the poll records.
         :class:`~designoptpy.point.OptimizationStatus` defines each status. Specific to this
         solver: a box where every coordinate is fixed gives CONVERGED without a poll. A poll
         where every step rounds to the current design gives NO_REPRESENTABLE_PROGRESS.
+        An unsuccessful adaptive poll also stops there if rounding prevents any
+        motion in a free coordinate at one of its centers. The same status applies
+        when a MADS basis can exceed the exact integer range of float64.
 
     Raises
     ------
@@ -257,108 +323,165 @@ def pattern_search(
         np.isfinite(problem.bounds.upper)
     ):
         raise ValueError("pattern_search requires finite bounds.")
-    # Convert the rng control once. Only a randomized poll order draws from it, so the
-    # result records the state before the first draw only in that case.
     generator = np.random.default_rng(options.rng)
-    initial_rng_state = (
-        copy.deepcopy(generator.bit_generator.state) if options.randomize_poll else None
-    )
+    uses_rng = options.randomize_poll or options.poll == "ltmads"
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state) if uses_rng else None
     evaluator = ObjectiveEvaluator(problem)
-    current = problem.initial_design[0].copy()
-    # The poll reads only the merit and the constraint values, so it builds no evaluation records.
-    current_values, current_constraints = evaluator.values_and_constraints(current)
-    current_objective_value = float(current_values[0])
-    current_standing = _standing(current_objective_value, current_constraints)
-    initial_objective_value = current_objective_value
-    initial_point = current.copy()
-    mesh_size = options.initial_mesh_size
+    start = problem.initial_design[0].copy()
+    values, constraints = evaluator.values_and_constraints(start)
+    initial = _observation(start, float(values[0]), constraints)
+    current = initial
+    barrier = _Barrier(initial) if options.constraint_handling == "progressive-barrier" else None
+    # Keep the original coordinate method's termination rules for its existing callers.
+    adaptive = options.poll != "coordinate" or barrier is not None
+    free = problem.bounds.upper > problem.bounds.lower
+    mads = None
+    if options.poll != "coordinate" and np.any(free):
+        mads = _MadsDirections(int(np.count_nonzero(free)), options.poll, generator)
+    level = 0
+    mesh_size = frame_size = options.initial_mesh_size
     history: list[PatternSearchIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
 
     for iteration in range(1, options.max_iterations + 1):
-        if evaluator.objective_evaluations >= options.max_evaluations:
+        remaining = options.max_evaluations - evaluator.objective_evaluations
+        if remaining <= 0:
             status = OptimizationStatus.MAX_EVALUATIONS
             message = "Maximum objective evaluations reached."
             break
-        poll_points = _poll_points(problem, current, mesh_size)
-        if poll_points.shape[0] == 0:
-            # Only a fixed box has no motion to test. Rounding collapse proves nothing.
-            if np.all(problem.bounds.width == 0.0):
-                status = OptimizationStatus.CONVERGED
-                message = "Every coordinate is fixed, so no bounded design motion exists."
-            else:
+        if adaptive and not current.finite:
+            status = OptimizationStatus.NUMERICAL_ERROR
+            message = "The initial objective or overall violation is not finite."
+            break
+        if not np.any(free):
+            status = OptimizationStatus.CONVERGED
+            message = "Every coordinate is fixed, so no bounded design motion exists."
+            break
+        directions = None
+        if mads is not None:
+            # Beyond this level float64 cannot represent every integer in the basis.
+            if abs(level) > 53:
                 status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
-                message = "No different bounded poll point is representable."
+                message = "The poll basis exceeds the exact integer range of float64."
+                break
+            directions = mads.directions(level)
+        centers = [current.point]
+        if barrier is not None and barrier.feasible is not None and barrier.infeasible is not None:
+            centers.append(barrier.infeasible.point)
+        with np.errstate(over="ignore", invalid="ignore"):
+            scale = mesh_size * problem.bounds.width
+            if adaptive and not np.all(np.isfinite(scale)):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The scaled mesh exceeds the float64 range."
+                break
+            frames = [_poll_points(problem, center, scale, directions, free) for center in centers]
+        if any(len(frame) == 0 for frame in frames):
+            status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+            message = "No different bounded poll point is representable."
+            break
+        poll_points = frames[0] if len(frames) == 1 else _distinct_rows(np.vstack(frames))
+        if not np.all(np.isfinite(poll_points)):
+            status = OptimizationStatus.NUMERICAL_ERROR
+            message = "The bounded poll points are not finite."
             break
         if options.randomize_poll:
-            poll_points = poll_points[generator.permutation(poll_points.shape[0])]
-        remaining = options.max_evaluations - evaluator.objective_evaluations
-        poll_complete = poll_points.shape[0] <= remaining
+            poll_points = poll_points[generator.permutation(len(poll_points))]
+        poll_complete = len(poll_points) <= remaining
         poll_points = poll_points[:remaining]
-        poll_objectives: list[float] = []
-        poll_violations: list[float] = []
-        poll_constraints: list[ConstraintValues] = []
-        poll_standings: list[_Standing] = []
-        accepted_index: int | None = None
-        best_index: int | None = None
-        # A batch poll evaluates every row in one callback call; otherwise each row is one call.
+        trials: list[_Observation] = []
+        best: _Observation | None = None
         batch = evaluator.values_and_constraints(poll_points) if options.batch_poll else None
         for index, point in enumerate(poll_points):
             if batch is None:
-                values, candidate_constraints = evaluator.values_and_constraints(point)
-                candidate_fun = float(values[0])
+                values, constraints = evaluator.values_and_constraints(point)
+                objective = float(values[0])
             else:
-                candidate_fun = float(batch[0][index])
-                candidate_constraints = batch[1].row(index)
-            candidate = _standing(candidate_fun, candidate_constraints)
-            poll_objectives.append(candidate_fun)
-            poll_constraints.append(candidate_constraints)
-            poll_standings.append(candidate)
-            poll_violations.append(float(candidate_constraints.total_violation()[0]))
-            if _improves(candidate, current_standing, options.objective_tolerance):
-                if best_index is None or _improves(candidate, poll_standings[best_index], 0.0):
+                objective = float(batch[0][index])
+                constraints = batch[1].row(index)
+            candidate = _observation(point, objective, constraints)
+            trials.append(candidate)
+            if barrier is not None:
+                qualifies = barrier.consider(candidate, options.objective_tolerance)
+            else:
+                qualifies = _improves(candidate, current, options.objective_tolerance)
+                if qualifies and (best is None or _improves(candidate, best, 0.0)):
                     # Qualify against the incumbent once, then rank qualified candidates.
-                    best_index = index
-                if not options.complete_poll:
-                    accepted_index = index
-                    break
-        if options.complete_poll:
-            accepted_index = best_index
-        evaluated_points = poll_points[: len(poll_objectives)]
-        accepted = np.zeros(len(poll_objectives), dtype=bool)
-        if accepted_index is not None:
-            accepted[accepted_index] = True
-            current = evaluated_points[accepted_index].copy()
-            current_objective_value = poll_objectives[accepted_index]
-            current_constraints = poll_constraints[accepted_index]
-            current_standing = poll_standings[accepted_index]
+                    best = candidate
+            if qualifies and not options.complete_poll:
+                break
+
+        if barrier is None:
+            expand = best is not None
+            changed = expand
+            if best is not None:
+                current = best
+            infeasible = None
+        else:
+            current, expand, changed = barrier.update()
+            infeasible = barrier.infeasible
+        accepted = np.array([row is current or row is infeasible for row in trials])
         history.append(
             PatternSearchIteration(
                 iteration=iteration,
-                point=current.copy(),
-                objective_value=current_objective_value,
+                point=current.point,
+                objective_value=current.objective,
                 mesh_size=mesh_size,
-                poll_points=evaluated_points.copy(),
-                poll_objectives=np.asarray(poll_objectives, dtype=np.float64),
-                poll_violations=np.asarray(poll_violations, dtype=np.float64),
+                frame_size=frame_size,
+                h_max=barrier.h_max if barrier is not None else None,
+                infeasible_point=infeasible.point if infeasible is not None else None,
+                poll_points=poll_points[: len(trials)],
+                poll_objectives=np.array([row.objective for row in trials]),
+                poll_violations=np.array([row.raw_violation for row in trials]),
                 accepted=accepted,
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
-        if accepted_index is not None:
-            mesh_size *= options.mesh_expansion
-        elif poll_complete:
-            mesh_size *= options.mesh_contraction
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
-        if accepted_index is None and not poll_complete:
+        if not changed and not poll_complete:
             status = OptimizationStatus.MAX_EVALUATIONS
             message = "Maximum objective evaluations reached before completing the poll."
             break
-        if accepted_index is None and mesh_size <= options.mesh_tolerance:
+        if adaptive and not all(row.finite for row in trials):
+            status = OptimizationStatus.NUMERICAL_ERROR
+            message = "A poll objective or overall violation is not finite."
+            break
+
+        # A nonempty frame can still lose every trial along one free coordinate.
+        # Check each center separately before using a failed poll to refine the mesh.
+        if (
+            adaptive
+            and not changed
+            and any(
+                np.any(free & np.all(frame == center, axis=0))
+                for center, frame in zip(centers, frames, strict=True)
+            )
+        ):
+            status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+            message = "A free coordinate cannot move in this poll frame."
+            break
+
+        if mads is None:
+            if expand:
+                mesh_size *= options.mesh_expansion
+            elif not changed:
+                mesh_size *= options.mesh_contraction
+            frame_size = mesh_size
+        else:
+            if expand:
+                level -= 1
+            elif not changed:
+                level += 1
+            mesh_size = ldexp(options.initial_mesh_size, -2 * max(level, 0))
+            frame_size = options.initial_mesh_size * 2.0 ** (-level)
+        if adaptive and (not isfinite(frame_size) or mesh_size == 0.0):
+            status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+            message = "The next mesh or frame size is outside the float64 range."
+            break
+        if not changed and mesh_size <= options.mesh_tolerance:
             status = OptimizationStatus.CONVERGED
             message = "A complete unsuccessful poll reduced the mesh to its tolerance."
             break
@@ -367,51 +490,52 @@ def pattern_search(
             message = "Maximum objective evaluations reached."
             break
 
-    feasible = bool(current_constraints.feasible()[0])
-    if not feasible:
+    if not current.feasible and not adaptive:
         message = "No feasible point was found; returning the least-violating poll point."
+    elif not current.feasible:
+        message += " No feasible point was found."
     return PatternSearchResult(
         problem=problem,
-        point=current,
-        objective_value=current_objective_value,
+        point=current.point,
+        objective_value=current.objective,
         status=status,
-        success=status is OptimizationStatus.CONVERGED and feasible,
+        success=status is OptimizationStatus.CONVERGED and current.feasible,
         message=message,
         n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
         ),
-        initial_point=initial_point,
-        initial_objective_value=initial_objective_value,
+        initial_point=initial.point,
+        initial_objective_value=initial.objective,
         history=tuple(history),
-        final_constraints=current_constraints,
+        final_constraints=current.constraints,
         initial_rng_state=initial_rng_state,
     )
 
 
-def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: float) -> FloatArray:
-    """Return the poll points of the current design: one step down and up per coordinate.
+def _distinct_rows(points: FloatArray) -> FloatArray:
+    """Drop duplicates from clipping and overlapping frames without changing poll order."""
+    _, indices = np.unique(points, axis=0, return_index=True)
+    return points[np.sort(indices)]
 
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Problem with finite bounds.
-    current : FloatArray
-        Current design inside the bounds, shape (n_variables,).
-    mesh_size : float
-        Positive mesh size, a fraction of each bound width.
 
-    Returns
-    -------
-    FloatArray
-        Distinct points inside the bounds that differ from ``current``, shape
-        (n_points, n_variables) with ``0 <= n_points <= 2 * n_variables``. The rows are in
-        lexicographic order: the down steps by increasing coordinate, then the up steps by
-        decreasing coordinate.
-    """
+def _poll_points(
+    problem: OptimizationProblem,
+    current: FloatArray,
+    scale: FloatArray,
+    directions: IntArray | None,
+    free: BoolArray,
+) -> FloatArray:
+    """Construct a bounded frame from the MADS basis or the ordered coordinate steps."""
+    if directions is not None:
+        points = np.tile(current, (len(directions), 1))
+        points[:, free] += directions * scale[free]
+        if not np.all(np.isfinite(points)):
+            return points
+        np.clip(points, problem.bounds.lower, problem.bounds.upper, out=points)
+        return _distinct_rows(points[np.any(points != current, axis=1)])
 
-    scale = mesh_size * problem.bounds.width
     coordinates = np.arange(current.size)
     # Row i of each block is a copy of the current design with only coordinate i moved by its
     # step, down for the minus block and up for the plus block. Clipping keeps the rows inside
@@ -431,51 +555,98 @@ def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: f
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _Standing:
-    """Ranking data of one evaluated design.
+@dataclass(frozen=True, slots=True, eq=False)
+class _Observation:
+    """One evaluated row and its constraint witness, retained together across polls."""
 
-    Attributes
-    ----------
-    objective : float
-        Objective value of the design.
-    feasible : bool
-        True when every constraint meets its source tolerance.
-    violation : float
-        Overall violation beyond the source tolerances, ``total_violation(None)``.
-    """
-
+    point: FloatArray
     objective: float
+    constraints: ConstraintValues
     feasible: bool
     violation: float
+    raw_violation: float
+
+    @property
+    def finite(self) -> bool:
+        """Only finite ranking data support a claim about a failed poll."""
+        return isfinite(self.objective) and isfinite(self.violation)
 
 
-def _standing(objective: float, constraints: ConstraintValues) -> _Standing:
-    """Return the ranking data of one design, computed once for all its comparisons.
-
-    Parameters
-    ----------
-    objective : float
-        Objective value of the design.
-    constraints : ConstraintValues
-        One-row residuals of the design. A problem without constraints gives zero-column groups,
-        which are feasible.
-
-    Returns
-    -------
-    _Standing
-        Objective, feasibility, and violation of the design.
-    """
-
-    return _Standing(
+def _observation(
+    point: FloatArray, objective: float, constraints: ConstraintValues
+) -> _Observation:
+    """Measure violation beyond each constraint's own tolerance."""
+    with np.errstate(over="ignore"):
+        violation = float(constraints.total_violation(None)[0])
+        raw_violation = float(constraints.total_violation()[0])
+    return _Observation(
+        point.copy(),
         objective,
+        constraints,
         bool(constraints.feasible()[0]),
-        # None measures the summed overall violation beyond each source tolerance.
-        float(constraints.total_violation(None)[0]),
+        violation,
+        raw_violation,
     )
 
 
-def _improves(candidate: _Standing, current: _Standing, objective_tolerance: float) -> bool:
+class _Barrier:
+    """Keep both poll centers and the observations available when the threshold falls."""
+
+    def __init__(self, initial: _Observation) -> None:
+        self.feasible = initial if initial.feasible else None
+        self.infeasible = None if initial.feasible else initial
+        self.h_max = float("inf")
+        self._next_feasible = self.feasible
+        self._archive = {} if initial.feasible else {initial.violation: initial}
+
+    def consider(self, row: _Observation, tolerance: float) -> bool:
+        """Save eligible observations and report whether an opportunistic poll can stop."""
+        if row.feasible:
+            if self.feasible is not None and row.objective >= self.feasible.objective - tolerance:
+                return False
+            if self._next_feasible is None or row.objective < self._next_feasible.objective:
+                self._next_feasible = row
+            return True
+
+        # No future threshold can exceed the old incumbent's violation.
+        old = self.infeasible
+        h = row.violation
+        if not isfinite(h) or h > self.h_max:
+            return False
+        if old is not None and (
+            h > old.violation or (h == old.violation and row.objective >= old.objective - tolerance)
+        ):
+            return False
+        # The best objective at each smaller violation may become the next
+        # incumbent even if a different point wins this poll.
+        if h not in self._archive or row.objective < self._archive[h].objective:
+            self._archive[h] = row
+        return True
+
+    def update(self) -> tuple[_Observation, bool, bool]:
+        """Return the chosen observation, whether to expand, and whether either center changed."""
+        old = self.infeasible
+        limit = float("inf") if old is None else old.violation
+        eligible = {h: row for h, row in self._archive.items() if h <= limit}
+        best = min(eligible.values(), key=lambda row: (row.objective, row.violation), default=None)
+        # A lower objective at equal violation or no worse objective at lower
+        # violation dominates. A feasible gain also dominates independently.
+        dominates = self.feasible is not self._next_feasible or best is not old
+        if not dominates and any(h < limit for h in eligible):
+            # A pure feasibility gain keeps the frame but excludes the old center.
+            del eligible[limit]
+            limit = max(eligible)
+            best = min(eligible.values(), key=lambda row: (row.objective, row.violation))
+        self.h_max = limit
+        self._archive = eligible
+        self.feasible = self._next_feasible
+        self.infeasible = best
+        selected = self.feasible if self.feasible is not None else best
+        assert selected is not None
+        return selected, dominates, dominates or best is not old
+
+
+def _improves(candidate: _Observation, current: _Observation, objective_tolerance: float) -> bool:
     """Return whether a candidate ranks before the current design.
 
     The module docstring states the feasibility-first rule. A lower violation must be lower by
@@ -484,7 +655,7 @@ def _improves(candidate: _Standing, current: _Standing, objective_tolerance: flo
 
     Parameters
     ----------
-    candidate, current : _Standing
+    candidate, current : _Observation
         Ranking data of the candidate and of the current design.
     objective_tolerance : float
         Objective decrease that the candidate must exceed, at least 0.

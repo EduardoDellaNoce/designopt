@@ -1,0 +1,145 @@
+{
+  "description": "DesignOptPy interior_point minimizes (x-2)^2 subject to x^2 <= 1 on [-3, 3] from 0.5. The objective gradient, constraint Jacobian and Lagrangian Hessian are analytic. Each evaluation callback receives one design. All controls except those listed keep their defaults. Compare status, work and filter decisions exactly. The absolute tolerance 1e-10 covers rounding in Newton solves.",
+  "cases": [
+    {
+      "hessian": "exact",
+      "mu_strategy": "monotone",
+      "memory": 10,
+      "max_evaluations": null,
+      "point": 0.9999999987459753,
+      "objective": 1.0000000025080493,
+      "success": true,
+      "status": "converged",
+      "counts": {
+        "objective": 8,
+        "constraints": 9,
+        "gradient": 8,
+        "hessian": 7,
+        "subproblems": 7
+      },
+      "history": [
+        {
+          "x": 1.21042654028436,
+          "mu": 0.1,
+          "primal_step": 1.0,
+          "dual_step": 0.8429782082324455,
+          "acceptance": "armijo"
+        },
+        {
+          "x": 0.9794763516635043,
+          "mu": 0.1,
+          "primal_step": 1.0,
+          "dual_step": 0.9908033035321426,
+          "acceptance": "feasibility"
+        },
+        {
+          "x": 0.9887899092015164,
+          "mu": 0.020000000000000004,
+          "primal_step": 1.0,
+          "dual_step": 1.0,
+          "acceptance": "feasibility"
+        },
+        {
+          "x": 0.9984692842351407,
+          "mu": 0.002828427124746191,
+          "primal_step": 1.0,
+          "dual_step": 1.0,
+          "acceptance": "armijo"
+        },
+        {
+          "x": 0.9999222762528529,
+          "mu": 0.00015042412372345582,
+          "primal_step": 1.0,
+          "dual_step": 1.0,
+          "acceptance": "armijo"
+        },
+        {
+          "x": 0.9999990702987865,
+          "mu": 1.8449144625279508e-06,
+          "primal_step": 1.0,
+          "dual_step": 1.0,
+          "acceptance": "armijo"
+        },
+        {
+          "x": 0.9999999987459753,
+          "mu": 2.5059035596800618e-09,
+          "primal_step": 1.0,
+          "dual_step": 1.0,
+          "acceptance": "armijo"
+        }
+      ]
+    },
+    {
+      "hessian": "lbfgs",
+      "mu_strategy": "adaptive",
+      "memory": 2,
+      "max_evaluations": null,
+      "point": 0.9999996441706,
+      "objective": 1.0000007116589265,
+      "success": true,
+      "status": "converged",
+      "counts": {
+        "objective": 6,
+        "constraints": 7,
+        "gradient": 6,
+        "hessian": 0,
+        "subproblems": 6
+      },
+      "history": [
+        {
+          "x": 1.2424999999999997,
+          "mu": 0.1,
+          "primal_step": 0.7850983989326217,
+          "dual_step": 0.7973323170731708,
+          "acceptance": "armijo"
+        },
+        {
+          "x": 0.9924387950818769,
+          "mu": 0.1,
+          "primal_step": 1.0,
+          "dual_step": 0.9554463772600915,
+          "acceptance": "feasibility"
+        },
+        {
+          "x": 0.997937562371881,
+          "mu": 7.116286983841486e-07,
+          "primal_step": 1.0,
+          "dual_step": 0.9986314429227211,
+          "acceptance": "feasibility"
+        },
+        {
+          "x": 0.9999936239119657,
+          "mu": 7.116286983841486e-07,
+          "primal_step": 1.0,
+          "dual_step": 1.0,
+          "acceptance": "armijo"
+        },
+        {
+          "x": 0.9999996441706,
+          "mu": 7.116286983841486e-07,
+          "primal_step": 1.0,
+          "dual_step": 1.0,
+          "acceptance": "armijo"
+        }
+      ]
+    },
+    {
+      "hessian": "exact",
+      "mu_strategy": "monotone",
+      "memory": 10,
+      "max_evaluations": 3,
+      "point": 0.5,
+      "objective": 2.25,
+      "success": false,
+      "status": "max_evaluations",
+      "counts": {
+        "objective": 2,
+        "constraints": 1,
+        "gradient": 1,
+        "hessian": 1,
+        "subproblems": 1
+      },
+      "history": []
+    }
+  ]
+}

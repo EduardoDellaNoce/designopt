@@ -1,0 +1,111 @@
+{
+  "description": "DesignOptPy lincoa on (x - 0.3)^2 + (y - 0.7)^2 from (0, 0) in [-1, 1]^2. The step reaches x <= 0.1 and x + y <= 0.4, then releases the first row. The linear tolerance is zero.",
+  "options": {
+    "max_iterations": 3,
+    "retain_model": true
+  },
+  "status": "max_iterations",
+  "success": false,
+  "feasible": true,
+  "objective": 7,
+  "constraints": 0,
+  "subproblems": 4,
+  "history": [
+    {
+      "step_kind": "reduce-radius",
+      "active_set_changes": 3,
+      "point": [
+        0.0,
+        0.0
+      ],
+      "objective_value": 0.58,
+      "inequality": [
+        -0.1,
+        -0.4
+      ],
+      "radius": 1.0,
+      "trust_radius": 1.0,
+      "trial_point": null,
+      "trial_objective_value": null,
+      "reduction_ratio": null,
+      "replaced_index": null,
+      "denominator": null,
+      "model_hessian": [
+        [
+          2.0000000000000013,
+          0.0
+        ],
+        [
+          0.0,
+          1.9999999999999993
+        ]
+      ]
+    },
+    {
+      "step_kind": "trust-region",
+      "active_set_changes": 3,
+      "point": [
+        9.71445146547012e-17,
+        0.3999999999999999
+      ],
+      "objective_value": 0.17999999999999994,
+      "inequality": [
+        -0.09999999999999991,
+        0.0
+      ],
+      "radius": 0.1,
+      "trust_radius": 0.5,
+      "trial_point": [
+        9.71445146547012e-17,
+        0.3999999999999999
+      ],
+      "trial_objective_value": 0.17999999999999994,
+      "reduction_ratio": 1.0000000000000009,
+      "replaced_index": 2,
+      "denominator": 0.07839999999999996,
+      "model_hessian": [
+        [
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.9999999999999998
+        ]
+      ]
+    },
+    {
+      "step_kind": "geometry",
+      "active_set_changes": 1,
+      "point": [
+        9.71445146547012e-17,
+        0.3999999999999999
+      ],
+      "objective_value": 0.17999999999999994,
+      "inequality": [
+        -0.09999999999999991,
+        0.0
+      ],
+      "radius": 0.1,
+      "trust_radius": 0.7999999999999998,
+      "trial_point": [
+        1.0970684292858314e-16,
+        0.4999999999999999
+      ],
+      "trial_objective_value": 0.12999999999999995,
+      "reduction_ratio": null,
+      "replaced_index": 4,
+      "denominator": 0.0012755102040816306,
+      "model_hessian": [
+        [
+          2.0,
+          -1.382448784757111e-31
+        ],
+        [
+          -1.382448784757111e-31,
+          1.999999999999998
+        ]
+      ]
+    }
+  ]
+}

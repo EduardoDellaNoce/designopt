@@ -102,10 +102,80 @@ After the tutorials, continue with the topic that you need.
 | --- | --- |
 | [starting_recipes](src/bin/starting_recipes.rs) | Solve a bounded constrained problem with SQP and check feasibility independently. |
 | [point_gradient_search](src/bin/point_gradient_search.rs) | Compare four gradient searches in the Rosenbrock valley. |
+| [trust_region_dogleg](src/bin/trust_region_dogleg.rs) | Follow the path from the Cauchy point toward the Newton point until it meets the trust boundary. |
+| [trust_region_sr1](src/bin/trust_region_sr1.rs) | See how a rejected step changes a symmetric rank-one model. |
+| [robust_fit](src/bin/robust_fit.rs) | Compare how a shifted observation affects least squares and a Huber fit. |
+| [quasi_newton_updates](src/bin/quasi_newton_updates.rs) | Compare the contours and steps predicted by two inverse Hessian updates. |
+| [conjugate_gradient_restarts](src/bin/conjugate_gradient_restarts.rs) | See why Powell’s test discards the previous direction. |
+| [conservative_mma](src/bin/conservative_mma.rs) | Follow the retry when a moving-asymptote model underestimates a trial value. |
+| [cma_covariance](src/bin/cma_covariance.rs) | Compare the sampling ellipses of full and diagonal covariance adaptation. |
+| [cma_restarts](src/bin/cma_restarts.rs) | Compare how increasing and bi-population restarts spend the evaluation budget. |
+| [mixed_integer_operators](src/bin/mixed_integer_operators.rs) | Follow two children through Laplace crossover, power mutation and randomized truncation. |
+| [pareto_survival](src/bin/pareto_survival.rs) | Compare survival by crowding, reference directions and aspiration points. |
+| [truncated_newton](src/bin/truncated_newton.rs) | See why negative curvature stops the inner solve before the exact Newton step reaches a saddle. |
+| [spectral_projected_gradient](src/bin/spectral_projected_gradient.rs) | Compare one-value and two-value acceptance limits along the same projected step. |
+| [trust_region_lanczos](src/bin/trust_region_lanczos.rs) | See why the Lanczos subspace misses both minima on the trust-region boundary. |
+| [feasible_directions](src/bin/feasible_directions.rs) | Compare search directions with and without slack in the direction problem. |
+| [gradient_projection](src/bin/gradient_projection.rs) | Project a gradient along one constraint and stop at the next constraint. |
+| [quadratic_approximation](src/bin/quadratic_approximation.rs) | Compare quadratic and moving-asymptote models with the same initial slope. |
+| [powell_conjugate_directions](src/bin/powell_conjugate_directions.rs) | Distinguish the extension probe from the minimum along a new direction. |
+| [mesh_adaptive_search](src/bin/mesh_adaptive_search.rs) | Compare the poll frame with its finer mesh. |
+| [subplex](src/bin/subplex.rs) | See how coordinate movement determines the next subspaces. |
+| [cobyla](src/bin/cobyla.rs) | Follow the two stages that reduce violation and then lower cost inside the trust region. |
+| [uobyqa](src/bin/uobyqa.rs) | See how a sixth sample determines mixed curvature. |
+| [newuoa](src/bin/newuoa.rs) | Compare a fresh fit with the curvature retained after a sample changes. |
+| [bobyqa](src/bin/bobyqa.rs) | Trace the model step to a bound and along it to the trial point. |
+| [lincoa](src/bin/lincoa.rs) | See how infeasible samples help predict a minimum on a linear constraint. |
+| [interior_point](src/bin/interior_point.rs) | Follow the minimum as the logarithmic barrier weakens. |
+| [trust_region_sqp](src/bin/trust_region_sqp.rs) | Fit a normal step and a tangential step inside one trust region. |
+| [filter_sqp](src/bin/filter_sqp.rs) | Compare two filter decisions for the same trial point. |
+| [reduced_hessian_sqp](src/bin/reduced_hessian_sqp.rs) | Learn the curvature along an equality constraint from two slopes. |
+| [generalized_reduced_gradient](src/bin/generalized_reduced_gradient.rs) | Correct a tangent prediction with one Newton step. |
+| [cobyqa](src/bin/cobyqa.rs) | Use five samples to predict constraint curvature and correct a trial. |
+| [quadratic_interior_point](src/bin/quadratic_interior_point.rs) | See the product term that corrects the affine predictor. |
+| [admm](src/bin/admm.rs) | See how polishing repairs a bound violation after a residual test passes. |
+| [simplicial_homology_global_optimization](src/bin/simplicial_homology_global_optimization.rs) | See how a finer grid changes the starts of local searches. |
+| [radial_basis_optimization](src/bin/radial_basis_optimization.rs) | Balance predicted merit against distance from earlier observations. |
+| [tree_parzen_estimator](src/bin/tree_parzen_estimator.rs) | Rank integer designs by the ratio of two bin probabilities. |
+| [random_forest_optimization](src/bin/random_forest_optimization.rs) | Compare the probability of improvement with the expected gain. |
+| [successive_halving](src/bin/successive_halving.rs) | Trace promotions and resource charges through three Hyperband brackets. |
+| [multiobjective_bayesian_optimization](src/bin/multiobjective_bayesian_optimization.rs) | Compare the predicted gain in area with the area a new cost pair adds. |
+| [implicit_filtering](src/bin/implicit_filtering.rs) | Check how a change of scale affects a stencil near a local minimum. |
+| [proximal_gradient](src/bin/proximal_gradient.rs) | Follow an accelerated step and its restart after the objective rises. |
+| [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |
+| [powell_hybrid](src/bin/powell_hybrid.rs) | Distinguish a root from a stationary residual that remains above tolerance. |
+| [broyden](src/bin/broyden.rs) | Compare predictions after updating the Jacobian or its inverse. |
+| [trust_region_reflective](src/bin/trust_region_reflective.rs) | Trace a step to a bound and follow its reflection into the box. |
+| [dogbox](src/bin/dogbox.rs) | Follow a rectangular dogleg from first contact to the evaluated endpoint. |
+| [linear_least_squares](src/bin/linear_least_squares.rs) | Compare clipping a coefficient with refitting the free coefficient. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
+| [conic_interior_point](src/bin/conic_interior_point.rs) | Use three cone constraints to verify the radius of the smallest enclosing circle. |
+| [simplex_warm_start](src/bin/simplex_warm_start.rs) | Reuse a simplex basis after a tighter time limit changes the optimal plan. |
+| [branch_and_bound](src/bin/branch_and_bound.rs) | Compare branching with a Gomory cut that removes fractional designs. |
+| [nonlinear_branch_and_bound](src/bin/nonlinear_branch_and_bound.rs) | Check whether the other integer branch can improve the incumbent. |
+| [outer_approximation](src/bin/outer_approximation.rs) | Trace how tangent cuts change the next integer choice. |
+| [spatial_branch_and_bound](src/bin/spatial_branch_and_bound.rs) | Split a box to improve the bound on a nonconvex cost. |
 | [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve LP, QP, SLP, SQP, and MMA programs with hand-derived solutions. |
 | [pareto_search_demo](src/bin/pareto_search_demo.rs) | Search a two-objective problem whose Pareto front and hypervolume are known. |
+| [dividing_rectangles](src/bin/dividing_rectangles.rs) | Link supporting slopes to the rectangles that DIRECT divides. |
+| [simulated_annealing](src/bin/simulated_annealing.rs) | See how a temperature reset changes the chance of accepting an uphill move. |
+| [stogo](src/bin/stogo.rs) | See how a local gradient changes the next split and why a box estimate can miss a better design. |
+| [basin_hopping](src/bin/basin_hopping.rs) | Distinguish the random trial, the accepted local minimum and the best design. |
+| [multistart](src/bin/multistart.rs) | Compare the starts and minima of three policies on the same samples. |
+| [esch](src/bin/esch.rs) | Trace a crossover and a bounded Cauchy draw to see which designs survive. |
+| [controlled_random_search](src/bin/controlled_random_search.rs) | Follow a rejected reflection and the mutation that replaces the worst member. |
+| [stochastic_ranking_evolution_strategy](src/bin/stochastic_ranking_evolution_strategy.rs) | See why the first parent can differ from the best feasible design. |
+| [natural_evolution_strategy](src/bin/natural_evolution_strategy.rs) | Compare full and diagonal covariance updates from the same ranked samples. |
+| [artificial_bee_colony](src/bin/artificial_bee_colony.rs) | Follow onlooker visits and the failed trials that trigger a scout. |
+| [ant_colony](src/bin/ant_colony.rs) | Compare fixed and rotated sampling ellipses around an archived design. |
+| [adaptive_geometry](src/bin/adaptive_geometry.rs) | Recompute a survival score after a closer neighbor joins the selected set. |
+| [strength_pareto_evolution](src/bin/strength_pareto_evolution.rs) | Follow two removals that change the nearest gaps. |
+| [hypervolume_evolution](src/bin/hypervolume_evolution.rs) | Compare exclusive areas inside the worst front. |
+| [decomposition_evolution](src/bin/decomposition_evolution.rs) | Recompute neighbor scores after a child moves the ideal point. |
+| [scalarized_pareto_front](src/bin/scalarized_pareto_front.rs) | Compare an objective limit with equal Chebyshev weights on the same front. |
+| [normal_boundary_intersection](src/bin/normal_boundary_intersection.rs) | Check why a boundary intersection can be dominated. |
+| [goal_attainment](src/bin/goal_attainment.rs) | Compare a minimax bound with a signed deviation from two goals. |
 | [point_progress_views](src/bin/point_progress_views.rs) | Replay point searches in the gradient, line-search, and constraint views. |
 | [population_progress_views](src/bin/population_progress_views.rs) | Replay population searches stage by stage. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read the retained decision records of four optimizers. |
@@ -156,7 +226,7 @@ After the tutorials, continue with the topic that you need.
 | [convex_hull_membership](src/bin/convex_hull_membership.rs) | Compare the facet-normal and the linear-programming membership tests of a convex hull. |
 | [ellipse_classification](src/bin/ellipse_classification.rs) | Classify Latin-hypercube samples against a rotated ellipse and ellipsoid. |
 | [bounding_box_samples](src/bin/bounding_box_samples.rs) | Fit strict and relaxed bounding boxes and mark the boundary samples. |
-| [sampling_methods](src/bin/sampling_methods.rs) | Compare random, Latin-hypercube, hit-and-run, and full-factorial samples. |
+| [sampling_methods](src/bin/sampling_methods.rs) | Compare random, Latin-hypercube, hit-and-run, and full-factorial samples. Extend Halton and Sobol sequences and compare points per cell. |
 | [runge_kutta_oscillator](src/bin/runge_kutta_oscillator.rs) | Integrate a mass-spring oscillator with Runge-Kutta methods. |
 | [signal_filtering](src/bin/signal_filtering.rs) | Smooth, filter, and differentiate a noisy signal, also chunk by chunk. |
 | [coefficient_extraction](src/bin/coefficient_extraction.rs) | Recover the coefficients of known polynomials from probes. |

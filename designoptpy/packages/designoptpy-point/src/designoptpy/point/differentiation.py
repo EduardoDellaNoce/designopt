@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Finite-difference derivatives inside bounds, and BFGS updates of Hessian approximations.
+"""Finite-difference derivatives inside bounds and quasi-Newton updates of Hessian approximations.
 
 Finite differences. A finite difference estimates a derivative from callback values at
 probe designs near the point. A stencil is the set of probe offsets, in units of the step
@@ -57,6 +57,12 @@ in two cases:
 
 A derivative that is not finite raises ValueError that names its entry.
 
+Hessian-vector products. The derivative of the gradient along a vector v is H v,
+where H is the Hessian. Differencing gradients along v estimates this product without
+forming H. Near bounds, a common step must fit every moving coordinate. Clipping each
+coordinate separately would differentiate along a different direction. At a corner
+neither v nor -v may enter the box. An analytic product can still give the curvature.
+
 Quasi-Newton updates. A quasi-Newton method approximates the Hessian, or its inverse, and
 updates the approximation from the step s and the gradient change y of each iteration. The
 Broyden-Fletcher-Goldfarb-Shanno (BFGS) update satisfies the secant condition
@@ -64,7 +70,14 @@ Broyden-Fletcher-Goldfarb-Shanno (BFGS) update satisfies the secant condition
 to the observed gradient change. It keeps the matrix positive definite when the curvature
 ``s @ y`` is positive.
 
-- :func:`bfgs_inverse_update` skips a pair with too little curvature (a guarded update).
+- :func:`bfgs_inverse_update` and :func:`dfp_inverse_update` skip pairs with too little curvature.
+  The Davidon-Fletcher-Powell (DFP) update removes the old response to y before adding the
+  observed step s. With ``v = H @ y``, it gives
+  ``H_new = H - outer(v, v) / (y @ v) + outer(s, s) / (y @ s)``.
+  The first two terms together map y to zero. The last term maps y to s.
+  For symmetric positive definite H, the first two terms also equal ``P @ H @ P.T``, with
+  ``P = I - outer(v, y) / (y @ v)``. This product is positive semidefinite with null space
+  spanned by y. Positive curvature makes the sum positive definite.
 - :func:`damped_bfgs_hessian_update` instead applies Powell damping. The direct BFGS update
   is ``B - (B s)(B s).T / (s.T B s) + y y.T / (s.T y)``. Damping replaces y in it with
   ``r = theta * y + (1 - theta) * B s``, with ``theta = 1`` when
@@ -121,8 +134,14 @@ It balances the errors of the two-point first difference; the relative error is 
 FirstDerivativeStencil = Literal["three-point", "two-point"]
 """First-derivative stencil of the gradient and Jacobian functions."""
 
+HessianVectorFunction = Callable[[FloatArray, FloatArray], FloatArray]
+"""Analytic product ``(point, vector) -> Hessian(point) @ vector`` of the solver scalar.
+
+The inputs are copies of shape (n_variables,). Return a finite vector of that shape.
+"""
+
 InverseUpdateForm = Literal["product", "rank-two"]
-"""Arithmetic form of :func:`bfgs_inverse_update`: ``"product"`` or ``"rank-two"``."""
+"""Arithmetic form of the inverse-Hessian updates, ``"product"`` or ``"rank-two"``."""
 
 BfgsSkipReason = Literal["no-change", "curvature", "nonfinite"]
 """Reason why a BFGS inverse update was skipped; see ``BfgsInverseUpdateRecord.skip_reason``."""
@@ -1590,6 +1609,127 @@ def _second_order_sweep(
     return gradient, hessian, record
 
 
+def hessian_vector_product(
+    point: ArrayLike,
+    vector: ArrayLike,
+    *,
+    hessian_vector_function: HessianVectorFunction | None = None,
+    gradient: Callable[[FloatArray], FloatArray] | None = None,
+    gradient_at_point: ArrayLike | None = None,
+    bounds: Bounds | None = None,
+    difference: Literal["one-sided", "central"] = "one-sided",
+) -> FloatArray:
+    """Apply the Hessian to a vector without forming the matrix.
+
+    Parameters
+    ----------
+    point, vector : ArrayLike
+        Finite vectors of shape (n_variables,). Set held components of ``vector`` to zero
+        when solving on free coordinates.
+    hessian_vector_function : HessianVectorFunction | None
+        Analytic product. Supply exactly one of this callback and ``gradient``.
+    gradient : Callable[[FloatArray], FloatArray] | None
+        Gradient of the scalar function at one design. Return one finite value per variable.
+    gradient_at_point : ArrayLike | None
+        Known ``gradient(point)``, shape (n_variables,). Saves one call in a one-sided difference.
+    bounds : Bounds | None
+        Domain of the gradients. None allows all finite points.
+    difference : {"one-sided", "central"}
+        The default estimates ``(g(x + h v) - g(x)) / h`` with
+        ``h = sqrt(eps) * (1 + norm(x)) / norm(v)``. The step can reverse or shrink to fit
+        the box. Tradeoff: a central difference reduces truncation error with two probes.
+        It falls back to one side if the full step does not fit on both sides.
+
+    Returns
+    -------
+    FloatArray
+        Product of shape (n_variables,). A zero vector gives zero without a callback.
+
+    Raises
+    ------
+    TypeError, ValueError
+        Invalid inputs or callback output, a nonfinite product, or no usable probe along
+        either direction. In the last case supply ``hessian_vector_function``.
+    """
+    x = as_float_array(point, name="point", ndim=1)
+    v = as_float_array(vector, name="vector", ndim=1)
+    if not x.size or v.shape != x.shape or not np.all(np.isfinite(x) & np.isfinite(v)):
+        raise ValueError("point and vector must be finite vectors of the same positive size.")
+    _validate_domain(x, bounds)
+    scheme = parse_choice(difference, ("one-sided", "central"), name="difference")
+    if (hessian_vector_function is None) == (gradient is None):
+        raise ValueError("Supply exactly one of hessian_vector_function and gradient.")
+    if hessian_vector_function is not None and not callable(hessian_vector_function):
+        raise TypeError("hessian_vector_function must be callable.")
+    if gradient is not None and not callable(gradient):
+        raise TypeError("gradient must be callable.")
+    if hessian_vector_function is not None and (
+        gradient_at_point is not None or scheme == "central"
+    ):
+        raise ValueError("gradient_at_point and central differences require gradient.")
+    base = None
+    if gradient_at_point is not None:
+        base = as_float_array(gradient_at_point, name="gradient_at_point", ndim=1)
+        if base.shape != x.shape or not np.all(np.isfinite(base)):
+            raise ValueError("gradient_at_point must be a finite vector matching point.")
+        base = base.copy()
+
+    scale = float(np.max(np.abs(v)))
+    if scale == 0.0:
+        return np.zeros_like(v)
+    if hessian_vector_function is not None:
+        product = as_float_array(
+            hessian_vector_function(x.copy(), v.copy()), name="hessian_vector_function", ndim=1
+        )
+        if product.shape != x.shape or not np.all(np.isfinite(product)):
+            raise ValueError("hessian_vector_function must return a finite vector matching point.")
+        return product.copy()
+
+    assert gradient is not None
+    # Scale v before taking its norm so very small and large directions remain usable.
+    direction = v / scale
+    # The unscaled norm can overflow even when the probe fits in the box.
+    scaled_norm = float(np.hypot.reduce(TWO_POINT_GRADIENT_STEP * x))
+    step = (TWO_POINT_GRADIENT_STEP + scaled_norm) / float(np.linalg.norm(direction))
+    forward = backward = step
+    if bounds is not None:
+        with np.errstate(over="ignore"):
+            forward = min(step, float(bounds.maximum_step(x, direction)[0]))
+            backward = min(step, float(bounds.maximum_step(x, -direction)[0]))
+    central = scheme == "central" and forward == backward == step
+    length, opposite = (forward, -backward) if forward >= backward else (-backward, forward)
+
+    def probe(distance: float) -> FloatArray | None:
+        """Reject a rounded offset that no longer represents the requested direction."""
+        with np.errstate(over="ignore", invalid="ignore"):
+            offset = distance * direction
+            trial = x + offset
+            if bounds is not None:
+                trial = np.clip(trial, bounds.lower, bounds.upper)
+            error = np.max(np.abs((trial - x) - offset))
+        if distance == 0.0 or not np.isfinite(error) or error > 1e-6 * abs(distance):
+            return None
+        return trial
+
+    first = probe(length)
+    # Rounding at a bound can spoil only one of the two directions.
+    second = probe(opposite) if central or first is None else None
+    if first is None:
+        if second is None:
+            raise ValueError("No usable gradient stencil. Supply hessian_vector_function.")
+        first, length, second = second, opposite, None
+    if second is not None:
+        base = _finite_vector(gradient(second), x.size).copy()
+    elif base is None:
+        base = _finite_vector(gradient(x.copy()), x.size).copy()
+    other = _finite_vector(gradient(first), x.size)
+    with np.errstate(over="ignore", invalid="ignore"):
+        product = (other - base) / (2 * length if second is not None else length) * scale
+    if not np.all(np.isfinite(product)):
+        raise ValueError("The Hessian-vector product is not finite.")
+    return product
+
+
 def _require_finite_gradient(gradient: FloatArray) -> None:
     """Raise ValueError that names the first gradient entry that is not finite."""
     nonfinite = np.flatnonzero(~np.isfinite(gradient))
@@ -1664,7 +1804,7 @@ def _finite_scalar(value: object) -> float:
 
 
 def _validated_curvature_tolerance(value: float) -> float:
-    """Return the BFGS curvature tolerance after checking that it is finite and nonnegative.
+    """Return the curvature tolerance after checking that it is finite and nonnegative.
 
     A negative tolerance would accept negative curvature, which makes the updated matrix
     indefinite.
@@ -1927,6 +2067,81 @@ def bfgs_inverse_update_with_record(
         third_term=third,
     )
     return (symmetric if applied else matrix.copy()), record
+
+
+def dfp_inverse_update(
+    inverse_hessian: ArrayLike,
+    step: ArrayLike,
+    gradient_change: ArrayLike,
+    *,
+    curvature_tolerance: float = 1e-12,
+    form: InverseUpdateForm = "product",
+) -> tuple[FloatArray, bool]:
+    """Apply a guarded Davidon-Fletcher-Powell update to an inverse-Hessian approximation.
+
+    The module docstring derives the inverse secant condition. The update requires positive
+    finite model curvature ``y @ H @ y``, sufficient observed curvature and a finite result.
+
+    Parameters
+    ----------
+    inverse_hessian : ArrayLike
+        Symmetric positive definite approximation H of shape (n, n).
+    step : ArrayLike
+        Design change s, n real values.
+    gradient_change : ArrayLike
+        Gradient change y, n real values.
+    curvature_tolerance : float, default=1e-12
+        Finite threshold t >= 0. The update requires ``s @ y > t * norm(s) * norm(y)``.
+    form : {"product", "rank-two"}, default="product"
+        The product form uses ``P @ H @ P.T``. Tradeoff: the rank-two form reduces the work
+        from cubic to quadratic in n. Subtraction can lose positive definiteness through rounding.
+
+    Returns
+    -------
+    tuple[FloatArray, bool]
+        Symmetrized updated matrix and True, or an unchanged copy of H and False for a skip.
+
+    Raises
+    ------
+    TypeError, ValueError
+        An input is not real, the sizes disagree, or a control is outside its domain.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> matrix, applied = dfp_inverse_update(np.eye(2), [1, 0], [2, 1])
+    >>> applied and np.allclose(matrix @ [2, 1], [1, 0])
+    True
+    """
+    curvature_tolerance = _validated_curvature_tolerance(curvature_tolerance)
+    form = parse_choice(form, ("product", "rank-two"), name="form")
+    matrix = as_float_array(inverse_hessian, name="inverse_hessian", ndim=2)
+    s = as_float_array(step, name="step").reshape(-1)
+    y = as_float_array(gradient_change, name="gradient_change").reshape(-1)
+    if matrix.shape != (s.size, s.size) or y.size != s.size:
+        raise ValueError("inverse_hessian, step and gradient_change must have the same dimension.")
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        curvature = float(y @ s)
+        threshold = curvature_tolerance * (np.linalg.norm(y) * np.linalg.norm(s))
+        if not np.isfinite(curvature) or not curvature > threshold:
+            return matrix.copy(), False
+        v = matrix @ y
+        model_curvature = float(y @ v)
+        if not np.isfinite(model_curvature) or model_curvature <= 0.0:
+            return matrix.copy(), False
+
+        # Remove the old response to y, then impose H_new @ y = s.
+        if form == "product":
+            projection = np.eye(s.size) - np.outer(v / model_curvature, y)
+            reduced = projection @ matrix @ projection.T
+        else:
+            reduced = matrix - np.outer(v / model_curvature, v)
+        updated = reduced + np.outer(s / curvature, s)
+        symmetric = 0.5 * updated + 0.5 * updated.T
+    if not np.all(np.isfinite(symmetric)):
+        return matrix.copy(), False
+    return symmetric, True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

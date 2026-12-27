@@ -377,16 +377,39 @@ macro_rules! value_name {
     )*};
 }
 
-impl ToValue for designopt_core::StencilDerivativeResult {
-    /// Copy a finite-difference record through the native serde fields, as the core stencil operations do.
-    ///
-    /// The record holds the derivative values, the stencil diagnostics, the evaluation count, and the
-    /// optional trace. NaN, signed infinity, and absent values keep their bits and None.
-    fn value(&self) -> Value {
-        crate::ops::evidence::to_value(self)
-            .expect("stencil records hold only real, Boolean, and index arrays")
-    }
+/// Serialize a point record in declaration order. Only list fields that need a
+/// bridge object or a different public projection. Their placeholders keep the
+/// original field positions while avoiding a second traversal of nested histories.
+macro_rules! evidence_record {
+    ($ty:ty) => {
+        impl ToValue for $ty {
+            fn value(&self) -> Value {
+                crate::ops::evidence::to_value(self).expect("supported native point evidence")
+            }
+        }
+    };
+    ($ty:ty, $($field:ident),+ $(,)?) => {
+        impl ToValue for $ty {
+            fn value(&self) -> Value {
+                // These concrete records use only supported array types, unique
+                // string keys and numeric scalars within the bridge domains.
+                let mut value = crate::ops::evidence::to_value_replacing(
+                    self, &[$(stringify!($field)),*],
+                ).expect("supported native point evidence");
+                if let Value::Record(entries) = &mut value {
+                    for (name, entry) in entries {
+                        $(if name == stringify!($field) {
+                            *entry = self.$field.value();
+                        })+
+                    }
+                }
+                value
+            }
+        }
+    };
 }
+
+evidence_record!(designopt_core::StencilDerivativeResult);
 
 impl ToValue for rand_chacha::ChaCha8Rng {
     /// Copy a generator state in its serde form `{seed, stream, word_pos}`, the form of the SSO results.
@@ -399,37 +422,14 @@ impl ToValue for rand_chacha::ChaCha8Rng {
     }
 }
 
-impl ToValue for EvaluationCounts {
-    fn value(&self) -> Value {
-        Value::Record(
-            self.named_counts()
-                .map(|(name, count)| (name.into(), count.value()))
-                .collect(),
-        )
-    }
-}
+evidence_record!(EvaluationCounts);
 value_name!(
     designopt_point::OptimizationStatus,
     designopt_point::line_search::LineSearchPhase
 );
-value_record!(designopt_point::LineSearchIteration {
-    iteration,
-    phase,
-    step_size,
-    point,
-    objective_value,
-    working_interval
-});
-value_record!(designopt_point::LineSearchResult {
-    step_size,
-    converged,
-    n_trials,
-    iterations
-});
-value_record!(designopt_point::CurvaturePair {
-    step,
-    gradient_change
-});
+evidence_record!(designopt_point::LineSearchIteration);
+evidence_record!(designopt_point::LineSearchResult);
+evidence_record!(designopt_point::CurvaturePair);
 impl ToValue for designopt_point::ConvergenceState<'_> {
     /// Copy the state that a host convergence callback receives after one completed iteration.
     ///
@@ -451,19 +451,7 @@ impl ToValue for designopt_point::ConvergenceState<'_> {
         ])
     }
 }
-value_record!(designopt_point::merit::ObjectiveEvaluation {
-    point,
-    base_objectives,
-    unconstrained_objective,
-    objective,
-    constraints,
-    inequality_penalty,
-    equality_penalty,
-    barrier,
-    inequality_penalty_terms,
-    equality_penalty_terms,
-    barrier_terms
-});
+evidence_record!(designopt_point::merit::ObjectiveEvaluation, constraints);
 
 /// Read one named field. Missing required evidence is an input error.
 pub(super) fn field<'a>(value: &'a Value, name: &str) -> BridgeResult<&'a Value> {
@@ -865,9 +853,12 @@ const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
     "best_feasible_selected",
     "infeasible",
     "unbounded",
+    "dual_infeasible",
     "no_feasible_step",
     "no_representable_progress",
     "stalled",
+    "residual_stationary",
+    "pool_size_stable",
     "stopped",
     "numerical_error",
     "max_model_fits",
@@ -890,10 +881,13 @@ impl FromValue for designopt_point::OptimizationStatus {
             Some("final_feasibility_failed") => Ok(Self::FinalFeasibilityFailed),
             Some("best_feasible_selected") => Ok(Self::BestFeasibleSelected),
             Some("infeasible") => Ok(Self::Infeasible),
+            Some("dual_infeasible") => Ok(Self::DualInfeasible),
             Some("unbounded") => Ok(Self::Unbounded),
             Some("no_feasible_step") => Ok(Self::NoFeasibleStep),
             Some("no_representable_progress") => Ok(Self::NoRepresentableProgress),
             Some("stalled") => Ok(Self::Stalled),
+            Some("pool_size_stable") => Ok(Self::PoolSizeStable),
+            Some("residual_stationary") => Ok(Self::ResidualStationary),
             Some("stopped") => Ok(Self::Stopped),
             Some("numerical_error") => Ok(Self::NumericalError),
             Some("max_model_fits") => Ok(Self::MaxModelFits),

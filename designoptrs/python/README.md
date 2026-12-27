@@ -66,15 +66,47 @@ The box comes from finite samples. It does not certify that every design inside 
 
 | Task | Entry point | When to use it |
 | --- | --- | --- |
-| Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` selects one of four classic gradient methods by name. |
-| Any point solver by name | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
-| Derivative-free local search | `pattern_search`, `nelder_mead` | Nonsmooth or noisy objectives with few variables. |
-| Global search | `optimize_population`, `covariance_matrix_adaptation` | Multimodal objectives that are cheap to evaluate. |
-| Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. The penalty, barrier, augmented Lagrangian, sequential linear programming (SLP), sequential quadratic programming (SQP), and method of moving asymptotes (MMA) methods are available. |
-| Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Known linear or convex quadratic structure. The result keeps the optimality evidence. |
-| Least squares | `optimize_least_squares` | Fit a model to data through a residual vector. |
+| Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` supports Powell restarts and a choice of quasi-Newton updates. |
+| Extend a sample | `halton_sample`, `sobol_sample` | Add points to a finite box without moving previous points. |
+| Step selection | `strong_wolfe_search`, `approximate_wolfe_search`, `wolfe_conditions_svg` | Check decrease and directional derivatives. Plot both tests from the retained trials. |
+| Curvature models | `trust_region`, `dfp_inverse_update` | Learn curvature from trial gradients, solve a dense ball model with `more-sorensen`, or inspect an inverse Hessian update. |
+| Matrix-free curvature | `hessian_vector_product`, `trust_region` | Apply the Hessian to a direction. Select `gltr` to solve a reduced Lanczos model. |
+| Symmetric systems | `bunch_kaufman`, `trust_region_secular_equation` | Count eigenvalue signs or choose a shift for a trust-region step. |
+| Check a solver | `more_garbow_hillstrom`, `hock_schittkowski`, `maros_meszaros`, `pareto_reference_front` | Compare a solution with a known minimum or a trade-off front. |
+| Scalar workflow | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
+| Projected directions | `truncated_newton`, `spectral_projected_gradient` | Use Hessian products or choose a spectral step from successive gradients. |
+| Composite objectives | `proximal_gradient` | Minimize a smooth term plus a penalty with a known proximal operator. |
+| Finite sample averages | `stochastic_gradient` | Train on batches and verify stationarity on the full sample. |
+| Interpolation without derivatives | `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa` | Fit linear or quadratic models. Use `linear_constraints` for explicit affine rows in `lincoa` and `solve`. |
+| Derivative-free local search | `pattern_search`, `nelder_mead`, `subplex`, `implicit_filtering` | Compare mesh adaptive polls, simplex subspaces and shrinking stencils. |
+| Line minimization | `brent_search`, `powell_conjugate_directions` | Find a minimum along one direction or update a set of directions. |
+| Partition a box | `dividing_rectangles` | Select promising boxes. A global gap requires a valid Lipschitz constant. |
+| Grid search with local refinement | `simplicial_homology_global_optimization` | Compare neighboring vertices on a low-dimensional grid. A stable number of minima gives a heuristic stop. |
+| Model-based search | `radial_basis_optimization`, `tree_parzen_estimator`, `random_forest_optimization` | Rank trials by interpolation, density ratios or predicted improvement. The last two accept integer variables. |
+| Increasing resources | `successive_halving` | Compare designs at a low cost before promoting a subset. Hyperband runs several starting budgets. |
+| Expensive tradeoffs | `multiobjective_bayesian_optimization` | Use ParEGO or expected hypervolume improvement. Above two objectives, the latter requires a sample count. |
+| Subdivide a smooth domain | `stogo` | Rank boxes by sampled slopes and run local searches inside each box. The ranking gives no certificate. |
+| Evolve mixed-integer designs | `optimize_population_domain("esch", ...)` | Recombine parents and replace coordinates with bounded Cauchy draws. |
+| Explore basins | `simulated_annealing`, `basin_hopping`, `multistart` | Compare uphill moves, local endpoints or filtered starts under one evaluation budget. |
+| Global search | `optimize_population`, `covariance_matrix_adaptation` | Try adaptive differential evolution, mixed-integer operators or covariance adaptation with restarts. |
+| Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. Use feasible directions for inequalities, gradient projection for active constraints or conservative quadratic models for moving asymptotes. Penalty, barrier, augmented Lagrangian and sequential programming methods are also available. |
+| Smooth nonlinear steps | `optimize_constrained` | Choose `interior-point` for a log barrier, `trust-region-sqp` for split steps, or `filter-sqp` to compare cost with violation. |
+| Reduced-space steps | `optimize_constrained` | Use `reduced-hessian-sqp` for dense working sets or `generalized-reduced-gradient` for feasibility restoration. |
+| Nonlinear interpolation | `optimize_constrained("cobyqa", ...)` | Build quadratic constraint models without derivatives. |
+| Conic programs | `ConicProgram`, `solve_conic_program` | Combine nonnegative, second-order and positive semidefinite blocks. Check the returned gap or infeasibility certificate. |
+| Integer linear programs | `branch_and_bound` | Mark integer variables explicitly. Compare branching with optional Gomory cuts. |
+| Convex integer problems | `nonlinear_branch_and_bound`, `outer_approximation` | Supply exact derivatives and confirm convexity before using tangent bounds. |
+| Nonconvex boxes | `spatial_branch_and_bound`, `Interval` | Use interval Hessian bounds for certification. Sampled curvature gives only an estimate. |
+| Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Use `method="interior-point"` for either program. Quadratic programs also accept `method="admm"`. Check the certificate separately from the splitting residuals. |
+| Nonlinear least squares | `optimize_least_squares` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
+| Linear least squares | `nonnegative_least_squares`, `bounded_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |
+| Square equations | `powell_hybrid`, `broyden` | Find a root. A stationary residual above tolerance gives no success. |
 | Expensive objectives | `bayesian_optimization` | Few evaluations are affordable. A Gaussian-process surrogate selects each next design. |
-| Several objectives | `pareto_search` | You need the trade-off front, not one compromise. |
+| Search a finite domain | `optimize_population_domain` | Use controlled random search, stochastic ranking, natural evolution, artificial bee colony or ant colony. |
+| Several objectives | `pareto_search`, `pareto_search_domain` | Choose crowding, adaptive geometry, reference directions or aspiration points to guide survival. |
+| Select tradeoffs | `strength_pareto_evolution`, `hypervolume_evolution`, `decomposition_evolution` | Compare dominance and density, exclusive volume or neighborhood scores. |
+| Scalar subproblems | `scalarized_pareto_front`, `normal_boundary_intersection_problem`, `goal_attainment_problem`, `minimax_problem` | Estimate a front or study target values with a local solver. |
+| Pareto analysis | `reference_directions`, `normalize_by_intercepts`, `hypervolume_contributions` | Compare coverage and individual contributions on a trade-off front. |
 | Box solution space | `optimize_box`, `run_box_batch` | Independent ranges of good values for each variable. The batch runs and compares many cases. |
 | Component solution spaces | `optimize_components` | Coupled variables, where one region per group of variables keeps more good designs than a box. |
 | Product families | `optimize_product_family` | Decide which components several product variants share. |

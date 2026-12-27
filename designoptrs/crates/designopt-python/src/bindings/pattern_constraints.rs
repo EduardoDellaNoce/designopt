@@ -1,10 +1,10 @@
-//! Pattern search with nonlinear constraints and feasibility-first comparisons.
+//! Pattern search with nonlinear constraints and optional progressive barrier.
 
 use super::constrained::PyConstraintResiduals;
-use super::{PyDesignBox, RealArray1, callback_failure, counts_to_python, native_error};
+use super::point_records;
+use super::{PyDesignBox, RealArray1, callback_failure, native_error};
 use designopt_point::constrained::NonlinearConstraints;
 use designopt_point::*;
-use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -51,21 +51,16 @@ fn poll_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPollEvaluation,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", record.objective_value)?;
+    let item = point_records::record(py, record, &["constraints"])?;
     item.set_item(
         "constraints",
         record
             .constraints
             .as_ref()
-            .map(|residuals| PyConstraintResiduals {
-                inner: residuals.clone(),
+            .map(|inner| PyConstraintResiduals {
+                inner: inner.clone(),
             }),
     )?;
-    item.set_item("violation", record.violation)?;
-    item.set_item("feasible", record.feasible)?;
-    item.set_item("accepted", record.accepted)?;
     Ok(item)
 }
 
@@ -74,34 +69,19 @@ fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPatternSearchIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", record.iteration)?;
-    item.set_item(
-        "starting_point",
-        record.starting_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", record.objective_value)?;
+    let item = point_records::record(py, record, &["constraints", "poll_evaluations"])?;
+    item.del_item("n_reused_values")?;
     item.set_item(
         "constraints",
         PyConstraintResiduals {
             inner: record.constraints.clone(),
         },
     )?;
-    item.set_item("violation", record.violation)?;
-    item.set_item("feasible", record.feasible)?;
-    item.set_item("mesh_size", record.mesh_size)?;
-    item.set_item("next_mesh_size", record.next_mesh_size)?;
-    item.set_item("poll_complete", record.poll_complete)?;
-    item.set_item("n_poll_evaluations", record.n_poll_evaluations)?;
     let poll_evaluations = PyList::empty(py);
     for value in &record.poll_evaluations {
         poll_evaluations.append(poll_to_python(py, value)?)?;
     }
     item.set_item("poll_evaluations", poll_evaluations)?;
-    item.set_item("accepted", record.accepted)?;
-    item.set_item("counts", counts_to_python(py, &record.counts)?)?;
-    item.set_item("elapsed_seconds", record.elapsed_seconds)?;
     Ok(item)
 }
 
@@ -110,14 +90,11 @@ pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPatternSearchResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", record.objective_value)?;
-    item.set_item(
-        "initial_point",
-        record.initial_point.to_owned().into_pyarray(py),
+    let item = point_records::record(
+        py,
+        record,
+        &["initial_constraints", "final_constraints", "history"],
     )?;
-    item.set_item("initial_objective_value", record.initial_objective_value)?;
     item.set_item(
         "initial_constraints",
         record
@@ -136,31 +113,21 @@ pub(super) fn result_to_python<'py>(
                 inner: inner.clone(),
             }),
     )?;
-    item.set_item("violation", record.violation)?;
-    item.set_item("constraint_violation", record.constraint_violation)?;
-    item.set_item("status", record.status.as_str())?;
-    item.set_item("solver_status", record.solver_status.as_str())?;
-    item.set_item("success", record.success)?;
-    item.set_item("feasible", record.feasible)?;
-    item.set_item("message", &record.message)?;
-    item.set_item("n_iterations", record.n_iterations)?;
-    item.set_item("counts", counts_to_python(py, &record.counts)?)?;
-    item.set_item("rejected_evaluations", record.rejected_evaluations)?;
-    item.set_item("final_mesh_size", record.final_mesh_size)?;
-    item.set_item("elapsed_seconds", record.elapsed_seconds)?;
     let history = PyList::empty(py);
     for value in &record.history {
         history.append(iteration_to_python(py, value)?)?;
     }
     item.set_item("history", history)?;
-    Ok(item)
+    point_records::move_before(item, &["constraint_violation"], "status")
 }
 
 /// Minimize `objective` inside a finite box subject to `constraints`, by pattern search.
 ///
-/// A comparison prefers a feasible candidate, then a smaller objective. Among infeasible candidates, it
-/// prefers a smaller violation after the tolerances. Convergence of the mesh does not prove stationarity
-/// or global optimality.
+/// By default, `search["constraint_handling"]` is `current`. This favors feasibility, then lower
+/// objective among feasible designs or lower violation among infeasible designs. With
+/// `progressive-barrier`, polls also test an infeasible center within a decreasing violation limit.
+/// The barrier needs all constraint rows. Each record reports the limit `h_max` and the
+/// `infeasible_point` after the poll. The result favors the feasible design when available.
 ///
 /// Parameters:
 /// - `objective(point)`: receives a copy of a finite point and returns a real value; +inf rejects the design.

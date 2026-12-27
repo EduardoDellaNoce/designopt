@@ -105,7 +105,7 @@ impl Default for CoefficientProbeOptions {
 }
 
 /// Callback rows and calls of one recovery or one validation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct CoefficientEvaluationCounts {
     /// Design rows sent to the callback.
     pub rows: usize,
@@ -114,7 +114,7 @@ pub struct CoefficientEvaluationCounts {
 }
 
 /// Retained callback samples: the design rows, the grouped outputs, and the per-batch metadata.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct CoefficientEvaluation {
     /// Physical design rows in evaluation order.
     pub points: Array2<f64>,
@@ -216,7 +216,7 @@ impl QuadraticCoefficients {
 /// Evidence of one validation: a sampled consistency check at independent designs.
 ///
 /// A pass does not prove that the callback is affine or quadratic.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct CoefficientValidationEvidence {
     /// True only when all sampled levels and changes (which do not depend on the constant) meet
     /// the tolerance.

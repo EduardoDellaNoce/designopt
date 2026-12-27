@@ -1,0 +1,392 @@
+{
+  "description": "OptimizationProblem.from_bounds and truncated_newton on 0.5 x^T diag(diagonal) x in [-100, 100]^2, with exact gradients and products. One Armijo search tests the forcing rules, curvature exits, stationarity, budget and invalid limit. Absolute tolerance 2e-15 allows rounding in two-term dot products and cancellation at zero. Counts, choices and flags are exact.",
+  "cases": [
+    {
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "diagonal": [
+        2.0,
+        -2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 2,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "converged",
+        "success": true,
+        "point": [
+          0.0,
+          0.0
+        ],
+        "objective_value": 0.0,
+        "n_iterations": 0,
+        "projected_gradient_norm": 0.0,
+        "counts": {
+          "objective": 1,
+          "gradient": 1,
+          "subproblems": 0,
+          "hessian_vector_products": 0
+        },
+        "history": []
+      }
+    },
+    {
+      "initial_design": [
+        0.0,
+        1.0
+      ],
+      "diagonal": [
+        2.0,
+        -2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 2,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "max_iterations",
+        "success": false,
+        "point": [
+          0.0,
+          3.0
+        ],
+        "objective_value": -9.0,
+        "n_iterations": 1,
+        "projected_gradient_norm": 6.0,
+        "counts": {
+          "objective": 2,
+          "gradient": 2,
+          "subproblems": 1,
+          "hessian_vector_products": 1
+        },
+        "history": [
+          {
+            "inner_iterations": 1,
+            "inner_exit": "negative_curvature",
+            "hessian_vector_products": 1,
+            "descent_fallback": true,
+            "step_size": 1.0,
+            "search_direction": [
+              -0.0,
+              2.0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "initial_design": [
+        1.0,
+        0.5
+      ],
+      "diagonal": [
+        2.0,
+        -2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 2,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "max_iterations",
+        "success": false,
+        "point": [
+          -0.6666666666666667,
+          1.3333333333333335
+        ],
+        "objective_value": -1.3333333333333335,
+        "n_iterations": 1,
+        "projected_gradient_norm": 2.666666666666667,
+        "counts": {
+          "objective": 2,
+          "gradient": 2,
+          "subproblems": 1,
+          "hessian_vector_products": 2
+        },
+        "history": [
+          {
+            "inner_iterations": 2,
+            "inner_exit": "negative_curvature",
+            "hessian_vector_products": 2,
+            "descent_fallback": false,
+            "step_size": 1.0,
+            "search_direction": [
+              -1.6666666666666667,
+              0.8333333333333334
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "initial_design": [
+        1.0,
+        1.0
+      ],
+      "diagonal": [
+        2.0,
+        2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 2,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "converged",
+        "success": true,
+        "point": [
+          0.0,
+          0.0
+        ],
+        "objective_value": 0.0,
+        "n_iterations": 1,
+        "projected_gradient_norm": 0.0,
+        "counts": {
+          "objective": 2,
+          "gradient": 2,
+          "subproblems": 1,
+          "hessian_vector_products": 1
+        },
+        "history": [
+          {
+            "inner_iterations": 1,
+            "inner_exit": "residual",
+            "hessian_vector_products": 1,
+            "descent_fallback": false,
+            "step_size": 1.0,
+            "search_direction": [
+              -1.0,
+              -1.0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "initial_design": [
+        1.0,
+        1.0
+      ],
+      "diagonal": [
+        2.0,
+        2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 2,
+      "max_evaluations": 1,
+      "expected": {
+        "status": "max_evaluations",
+        "success": false,
+        "point": [
+          1.0,
+          1.0
+        ],
+        "objective_value": 2.0,
+        "n_iterations": 0,
+        "projected_gradient_norm": 2.0,
+        "counts": {
+          "objective": 1,
+          "gradient": 1,
+          "subproblems": 1,
+          "hessian_vector_products": 1
+        },
+        "history": []
+      }
+    },
+    {
+      "initial_design": [
+        0.12,
+        0.06
+      ],
+      "diagonal": [
+        1.0,
+        2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 1,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "max_iterations",
+        "success": false,
+        "point": [
+          0.04000000000000001,
+          -0.01999999999999999
+        ],
+        "objective_value": 0.0012,
+        "n_iterations": 1,
+        "projected_gradient_norm": 0.04000000000000001,
+        "counts": {
+          "objective": 2,
+          "gradient": 2,
+          "subproblems": 1,
+          "hessian_vector_products": 1
+        },
+        "history": [
+          {
+            "inner_iterations": 1,
+            "inner_exit": "residual",
+            "hessian_vector_products": 1,
+            "descent_fallback": false,
+            "step_size": 1.0,
+            "search_direction": [
+              -0.07999999999999999,
+              -0.07999999999999999
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "initial_design": [
+        0.12,
+        0.06
+      ],
+      "diagonal": [
+        1.0,
+        2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "quadratic",
+      "max_inner_iterations": 1,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "max_iterations",
+        "success": false,
+        "point": [
+          0.04000000000000001,
+          -0.01999999999999999
+        ],
+        "objective_value": 0.0012,
+        "n_iterations": 1,
+        "projected_gradient_norm": 0.04000000000000001,
+        "counts": {
+          "objective": 2,
+          "gradient": 2,
+          "subproblems": 1,
+          "hessian_vector_products": 1
+        },
+        "history": [
+          {
+            "inner_iterations": 1,
+            "inner_exit": "limit",
+            "hessian_vector_products": 1,
+            "descent_fallback": false,
+            "step_size": 1.0,
+            "search_direction": [
+              -0.07999999999999999,
+              -0.07999999999999999
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "initial_design": [
+        0.01,
+        0.005
+      ],
+      "diagonal": [
+        1.0,
+        2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 1,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "max_iterations",
+        "success": false,
+        "point": [
+          0.003333333333333334,
+          -0.0016666666666666661
+        ],
+        "objective_value": 8.333333333333334e-06,
+        "n_iterations": 1,
+        "projected_gradient_norm": 0.003333333333333334,
+        "counts": {
+          "objective": 2,
+          "gradient": 2,
+          "subproblems": 1,
+          "hessian_vector_products": 1
+        },
+        "history": [
+          {
+            "inner_iterations": 1,
+            "inner_exit": "limit",
+            "hessian_vector_products": 1,
+            "descent_fallback": false,
+            "step_size": 1.0,
+            "search_direction": [
+              -0.006666666666666666,
+              -0.006666666666666666
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "initial_design": [
+        0.01,
+        0.005
+      ],
+      "diagonal": [
+        1.0,
+        2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "constant",
+      "max_inner_iterations": 1,
+      "max_evaluations": 3,
+      "expected": {
+        "status": "max_iterations",
+        "success": false,
+        "point": [
+          0.003333333333333334,
+          -0.0016666666666666661
+        ],
+        "objective_value": 8.333333333333334e-06,
+        "n_iterations": 1,
+        "projected_gradient_norm": 0.003333333333333334,
+        "counts": {
+          "objective": 2,
+          "gradient": 2,
+          "subproblems": 1,
+          "hessian_vector_products": 1
+        },
+        "history": [
+          {
+            "inner_iterations": 1,
+            "inner_exit": "residual",
+            "hessian_vector_products": 1,
+            "descent_fallback": false,
+            "step_size": 1.0,
+            "search_direction": [
+              -0.006666666666666666,
+              -0.006666666666666666
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "initial_design": [
+        1.0,
+        1.0
+      ],
+      "diagonal": [
+        2.0,
+        2.0
+      ],
+      "max_iterations": 1,
+      "forcing": "superlinear",
+      "max_inner_iterations": 0,
+      "max_evaluations": 3,
+      "error": "ValueError"
+    }
+  ]
+}

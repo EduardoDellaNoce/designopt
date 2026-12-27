@@ -852,6 +852,7 @@ def _population_result(
         ),
         OptimizationStatus.STOPPED: "Stopped by callback.",
         OptimizationStatus.MAX_ITERATIONS: "Maximum iterations reached.",
+        OptimizationStatus.EVALUATIONS_COMPLETED: "Evaluated the only design in the box.",
         OptimizationStatus.MAX_EVALUATIONS: (
             "The evaluation budget denied the next callback batch; the result keeps the best "
             "evaluated design."

@@ -1,0 +1,152 @@
+{
+  "description": "designoptpy.point.covariance_matrix_adaptation and CovarianceMatrixAdaptationOptions. Every perturbation rounds away at 0.5. Zero steps isolate the covariance decay and rate cap independently of random draws. Compare status and counts exactly, positive floats to relative 1e-13 for log and exponential rounding, and zeros exactly.",
+  "cases": [
+    {
+      "problem": {
+        "lower": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "upper": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "initial_design": [
+          0.5,
+          0.5,
+          0.5
+        ]
+      },
+      "options": {
+        "covariance": "full",
+        "population_size": 6,
+        "max_iterations": 1,
+        "initial_step_size": 1e-30
+      },
+      "status": "converged",
+      "success": true,
+      "counts": {
+        "objective": 7
+      },
+      "starting_covariance": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "covariance": [
+        [
+          0.8639343781558813,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.8639343781558813,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.8639343781558813
+        ]
+      ],
+      "step_size": 7.508220684190049e-31
+    },
+    {
+      "problem": {
+        "lower": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "upper": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "initial_design": [
+          0.5,
+          0.5,
+          0.5
+        ]
+      },
+      "options": {
+        "covariance": "diagonal",
+        "population_size": 6,
+        "max_iterations": 1,
+        "initial_step_size": 1e-30
+      },
+      "status": "converged",
+      "success": true,
+      "counts": {
+        "objective": 7
+      },
+      "starting_covariance": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "covariance": [
+        0.7732239635931353,
+        0.7732239635931353,
+        0.7732239635931353
+      ],
+      "step_size": 7.508220684190049e-31
+    },
+    {
+      "problem": {
+        "lower": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "upper": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "initial_design": [
+          0.5,
+          0.5,
+          0.5
+        ]
+      },
+      "options": {
+        "covariance": "diagonal",
+        "population_size": 128,
+        "max_iterations": 1,
+        "initial_step_size": 1e-30
+      },
+      "status": "converged",
+      "success": true,
+      "counts": {
+        "objective": 129
+      },
+      "starting_covariance": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "covariance": [
+        1e-314,
+        1e-314,
+        1e-314
+      ],
+      "step_size": 8.58401913135984e-31
+    }
+  ]
+}

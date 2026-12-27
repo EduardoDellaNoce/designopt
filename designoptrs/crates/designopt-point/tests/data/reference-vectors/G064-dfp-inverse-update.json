@@ -1,0 +1,230 @@
+{
+  "description": "designoptpy.point.dfp_inverse_update for both forms, relative curvature, underflow, overflow and invalid inputs. Compare decisions exactly and matrix entries within 2e-15 absolute for roundoff in the two products.",
+  "cases": [
+    {
+      "inverse_hessian": [
+        [
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "step": [
+        1.0,
+        1.0
+      ],
+      "gradient_change": [
+        2.0,
+        1.0
+      ],
+      "curvature_tolerance": 1e-12,
+      "form": "product",
+      "matrix": [
+        [
+          0.5555555555555556,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          1.222222222222222
+        ]
+      ],
+      "applied": true
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1.0
+      ],
+      "gradient_change": [
+        1.0
+      ],
+      "curvature_tolerance": 1.0,
+      "form": "product",
+      "matrix": [
+        [
+          1.0
+        ]
+      ],
+      "applied": false
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1.0
+      ],
+      "gradient_change": [
+        -1.0
+      ],
+      "curvature_tolerance": 0.0,
+      "form": "product",
+      "matrix": [
+        [
+          1.0
+        ]
+      ],
+      "applied": false
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1.0
+      ],
+      "gradient_change": [
+        1e-200
+      ],
+      "curvature_tolerance": 1e-12,
+      "form": "product",
+      "matrix": [
+        [
+          1.0
+        ]
+      ],
+      "applied": false
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1e+150
+      ],
+      "gradient_change": [
+        1e-160
+      ],
+      "curvature_tolerance": 1e-12,
+      "form": "product",
+      "matrix": [
+        [
+          1.0
+        ]
+      ],
+      "applied": false
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1.0
+      ],
+      "gradient_change": [
+        1.0
+      ],
+      "curvature_tolerance": -1.0,
+      "form": "product",
+      "error": "ValueError"
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1.0
+      ],
+      "gradient_change": [
+        1.0,
+        2.0
+      ],
+      "curvature_tolerance": 1e-12,
+      "form": "product",
+      "error": "ValueError"
+    },
+    {
+      "inverse_hessian": [
+        [
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "step": [
+        1.0,
+        1.0
+      ],
+      "gradient_change": [
+        2.0,
+        1.0
+      ],
+      "curvature_tolerance": 1e-12,
+      "form": "rank-two",
+      "matrix": [
+        [
+          0.5555555555555556,
+          -0.1111111111111111
+        ],
+        [
+          -0.1111111111111111,
+          1.222222222222222
+        ]
+      ],
+      "applied": true
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1.0
+      ],
+      "gradient_change": [
+        1e-200
+      ],
+      "curvature_tolerance": 1e-12,
+      "form": "rank-two",
+      "matrix": [
+        [
+          1.0
+        ]
+      ],
+      "applied": false
+    },
+    {
+      "inverse_hessian": [
+        [
+          1.0
+        ]
+      ],
+      "step": [
+        1e+150
+      ],
+      "gradient_change": [
+        1e-160
+      ],
+      "curvature_tolerance": 1e-12,
+      "form": "rank-two",
+      "matrix": [
+        [
+          1.0
+        ]
+      ],
+      "applied": false
+    }
+  ]
+}

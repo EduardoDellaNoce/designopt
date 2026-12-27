@@ -4,6 +4,164 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- StoGO and ESCH are also available in DesignOptRs.
+
+- Added illustrated examples of StoGO box selection and ESCH mutation.
+
+- Added `stogo` with two random local starts per box. Its sampled slopes do not certify optimality.
+- Added `esch` with 40 parents, 60 offspring and bounded Cauchy mutation. Existing solver defaults are unchanged.
+
+- Recheck affine constraints from their coefficients when cancellation can hide a violation in `solve`.
+
+- Added six illustrated lessons on warm starts, conic constraints, integer cuts and relaxation bounds.
+
+- Prevent constraint backoff from extending verified bounds to a wider domain in sequential workflows.
+
+- Added dual simplex warm starts and reusable bases for changes to bounds and inequality rows.
+- Added `branch_and_bound` for mixed-integer linear programs.
+- Added optional Gomory cuts to `branch_and_bound`. Cuts are off by default.
+- Added `nonlinear_branch_and_bound` with checked convex relaxation bounds.
+- Added `outer_approximation` with a mixed-integer linear master and feasibility recovery.
+- Added `spatial_branch_and_bound` with interval or estimated curvature bounds.
+- Added `solve_conic_program` for linear, second-order cone and semidefinite constraints.
+
+- Added `Interval` arithmetic and Hessian eigenvalue bounds. Finite differences give estimates only.
+
+- Added `ConicProgram` with nonnegative, second-order and positive semidefinite cone blocks.
+- Added optional `LinearProgram.integer_variables`. Continuous solvers reject integer restrictions. Existing continuous programs are unchanged.
+
+- Preserved small expected improvements when a large prediction uncertainty offsets a tiny tail probability.
+- Reported numerical failure when every sampled hypervolume gain rounds to zero despite a positive total.
+- Aligned the six new search methods and resource accounting with DesignOptRs.
+- Added six examples of grid refinement, model-based trial selection and Hyperband promotions.
+- Added `simplicial_homology_global_optimization` with grid refinement and local Nelder–Mead searches by default.
+- Added `radial_basis_optimization` with global and local candidates by default.
+- Added `tree_parzen_estimator` with joint density kernels by default.
+- Added `random_forest_optimization` with a uniform draw every fifth iteration by default.
+- Added `successive_halving` with all Hyperband brackets by default.
+- Added `multiobjective_bayesian_optimization` with ParEGO by default and optional expected hypervolume improvement.
+- Added `MultiFidelityProblem` with an optional resource cap. Each promotion costs the full requested amount.
+- Added `POOL_SIZE_STABLE` for a stable count of candidate minima without a convergence claim.
+
+- Added eight examples that illustrate constrained steps, filter decisions, predictor corrections and polishing.
+- Added `cobyqa` for derivative-free quadratic modeling of nonlinear constraints, with a default initial radius of one.
+- Added `generalized_reduced_gradient` with Newton corrections and a default initial step of one.
+- Added `reduced_hessian_sqp` with dense basis solves and limited-memory curvature updates.
+- Added `interior_point` for nonlinear constraints with a monotone barrier update by default.
+- Added `trust_region_sqp` with separate normal and tangential steps and a default initial radius of one.
+- Added `filter_sqp` with a filter for objective and constraint improvements and a default initial radius of one.
+- Added `DUAL_INFEASIBLE` for a verified improving direction without a verified feasible point.
+- Added `interior-point` to `solve_quadratic_program` and `LPBackendOptions`. Active set and HiGHS remain the defaults.
+- Added `method="admm"` to `solve_quadratic_program`, with adaptive penalties and polishing enabled by default.
+- Added Hock–Schittkowski problems 71, 72, 76, 100 and 106 with reference designs and active constraints.
+
+- Fixed Moré–Sorensen steps when nearby eigenvalues mask a solution at the singular shift.
+- Added five examples that show how Powell’s derivative-free solvers use samples and respect constraints.
+- Added `cobyla` for constrained search with linear interpolation and a default initial radius of one.
+- Added `uobyqa` for unconstrained search with a full quadratic model.
+- Added `newuoa` for unconstrained search with a minimum-change quadratic model and 2n + 1 samples by default.
+- Added `bobyqa` for bounded quadratic interpolation with a default initial radius of one.
+- Added `lincoa` for derivative-free search from a feasible start under linear constraints.
+- Scalarized Pareto runs count interrupted transformed callbacks and flag incomplete local work.
+- Fixed best-feasible selection to ignore unavailable merits and preserve stops without a finite candidate.
+- Added `dividing_rectangles` with DIRECT by default, optional DIRECT-L and an optional Lipschitz gap certificate.
+- Added `simulated_annealing` with Gaussian visits and geometric cooling by default. Local search is optional.
+- Added `basin_hopping` with limited-memory BFGS by default and separate local results.
+- Added `multistart` with all starts by default and optional single-linkage and scatter-search filters.
+- Added `controlled_random_search` with simplex reflection and local mutation.
+- Added `stochastic_ranking_evolution_strategy` with the improved variant by default.
+- Added `natural_evolution_strategy` with full covariance by default and a separable option.
+- Added `artificial_bee_colony` with feasible-first selection by default.
+- Added `ant_colony` for continuous variables with rotated kernels by default.
+- Added adaptive geometry survival and its scores to `pareto_search`. Crowding remains the default.
+- Added `budget_exhausted` to multiobjective results.
+- Added `strength_pareto_evolution` with a fixed mating archive.
+- Added `hypervolume_evolution` with exact contributions by default.
+- Added `decomposition_evolution` with Tchebycheff scalarization and crossover by default.
+- Added `scalarized_pareto_front` with augmented Chebyshev subproblems by default, objective limits and achievement scalarization.
+- Added normal boundary intersection with archive dominance checks.
+- Added goal attainment, per-goal checks and smooth minimax transformations.
+- Added `SolverSpec.local` to identify scalar solvers that can start a local search from one design.
+- Extended `OPTIMAL` to verified global gap certificates within tolerance.
+- Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
+- Solver budget messages now distinguish one denied row from a batch of several rows.
+
+- Added examples of rectangle selection, annealing, basin hopping and multistart screening.
+- Added examples of population updates in controlled random search, evolution strategies and colony methods.
+- Added examples of Pareto survival, decomposition, scalarization, normal boundary intersection and goal attainment.
+- Optimization examples now close unretained figures even when you interrupt the display.
+
+- The Powell lesson distinguishes the direction test from the accepted line minimum.
+- The mesh adaptive search lesson compares two consecutive orthogonal polls.
+- The Subplex lesson shows how changes in the variables determine the next partition.
+- The implicit filtering lesson shows which samples change the stencil size and the center.
+- The proximal gradient lesson shows when a restart removes momentum.
+- The stochastic gradient lesson compares batch losses with the full loss at each epoch endpoint.
+- The Powell hybrid lesson compares the stopping evidence for a root and a stationary non-root.
+- The Broyden lesson compares direct and inverse updates after the same first step.
+- The truncated Newton lesson shows where negative curvature stops the inner iterations.
+- The spectral projected gradient lesson compares two reference windows in the same line search.
+- The Lanczos lesson compares the subspace solution with a full trust-region solution.
+- The reflective least-squares lesson compares a bound hit with a reflected step.
+- The Dogbox lesson follows both legs of a step through the intersection of two boxes.
+- The linear least-squares lesson compares clipping a coefficient with refitting the free one.
+- The feasible directions lesson compares the first steps of Topkis–Veinott and Zoutendijk.
+- The gradient projection lesson separates projection onto a face from the step to a corner.
+- The quadratic approximation lesson compares two conservative models at the same design.
+- `powell_hybrid` and `broyden` solve square systems. A stationary residual above tolerance gives `RESIDUAL_STATIONARY` and `success=False`.
+- `proximal_gradient` solves composite problems with optional acceleration and restarts.
+- `stochastic_gradient` trains on sample batches. Its final stationarity check uses all samples by default.
+- `solve` accepts named solvers for equation, composite and stochastic problems.
+- `powell_conjugate_directions` searches a finite box with `brent_search`. The search reports step acceptance and interval convergence separately.
+- `pattern_search` adds lower-triangular and orthogonal mesh-adaptive polls and an optional progressive barrier.
+- `subplex` applies Nelder–Mead to groups of variables chosen from recent motion.
+- `implicit_filtering` uses successively finer stencils to search a noisy objective.
+- `feasible_directions` starts from a feasible design and uses Topkis–Veinott by default.
+- `gradient_projection` projects onto active constraints and checks multipliers and feasible descent.
+- Conservative MMA can use `approximation="quadratic"`. The reciprocal model remains the default.
+- Constrained verification counts completed gradients when a later constraint probe exceeds the budget. It rejects infinite test thresholds.
+- Best-feasible selection clears stationarity evidence when it returns another design.
+- `TrustRegionOptions(subproblem="gltr")` uses Lanczos steps and reports convergence in the explored subspace.
+- `trust_region_reflective` keeps free variables inside the bounds and solves the scaled model by singular value decomposition by default.
+- `dogbox` fits residuals using a rectangular trust region. Both new nonlinear least-squares methods default to ordinary squared loss.
+- `nonnegative_least_squares` and `bounded_least_squares` check the optimality conditions of a linear fit.
+- `truncated_newton` uses Hessian-vector products and an Armijo line search by default.
+- `spectral_projected_gradient` uses the first Barzilai–Borwein step and a ten-value reference window by default.
+- `TrustRegionOptions(subproblem="more-sorensen")` solves the dense ball model and checks its optimality. Steihaug remains the default.
+- `EquationProblem` distinguishes a root from a stationary nonzero residual. Only a root succeeds.
+- `CompositeProblem` combines a smooth term with a proximal operator. Built-in operators cover the L1 norm, boxes, nonnegative coordinates and Euclidean balls.
+- `StochasticProblem` averages batches and charges each objective and gradient sample to the same budget.
+- Differential evolution plots show the selected SaDE strategy and how each trial uses its donor. Retained controls also show the strategy probability or the jDE control decision.
+- The symmetric rank-one lesson shows how a rejected step changes a trust-region model.
+- The robust fit lesson compares ordinary least squares and Huber loss on the same observations.
+- The Pareto survival lesson compares crowding, reference directions and aspiration points.
+- The mixed-integer lesson follows both children through crossover, mutation and randomized truncation.
+- The CMA-ES restart lesson compares how increasing and bi-population restarts spend an evaluation budget.
+- The covariance lesson compares full and diagonal CMA-ES sampling ellipses.
+- The conservative MMA lesson compares a rejected trial with the accepted retry.
+- The quasi-Newton lesson compares the contours and step predictions of DFP and BFGS.
+- The conjugate-gradient lesson shows when Powell’s test drops the previous direction.
+- The dogleg lesson shows the accepted step on the contours of a quadratic model.
+- `TrustRegionOptions.subproblem` adds `"dogleg"` with a Cauchy fallback on Cholesky failure. The default `"steihaug-cg"` keeps existing results.
+- `CovarianceMatrixAdaptationOptions.covariance` adds `"diagonal"` for separable problems. The default `"full"` keeps existing results.
+- `ParetoSearchOptions.survival` adds `"reference-directions"` for many objectives. The default `"crowding"` keeps existing results.
+- `ParetoSearchOptions.survival` adds `"reference-points"` to favor designs near aspiration points. Crowding remains the default.
+- `reference_directions`, `normalize_by_intercepts` and `hypervolume_contributions` support Pareto analysis. Contributions are exact unless you request Monte Carlo sampling.
+- `QuasiNewtonOptions.update` adds `"dfp"` and the public `dfp_inverse_update` function. The default `"bfgs"` keeps existing results.
+- `TrustRegionOptions.hessian` adds `"sr1"` and `"bfgs"` models. The default `"exact"` keeps the existing Hessian source.
+- `ConjugateGradientOptions` adds four coefficient formulas and optional Powell restarts. Fletcher–Reeves remains the default. Coefficient callbacks now receive the previous direction as a third argument.
+- `MmaOptions.globalization` adds `"conservative"` with `max_inner_iterations` retries. The default `"none"` keeps existing results.
+- `CovarianceMatrixAdaptationOptions.restarts` adds `"ipop"` and `"bipop"` with per-run summaries. The default `"none"` keeps the original single run.
+- `DifferentialEvolutionOptions.control` adds `"jde"` and `"sade"` for adaptive search. The default `"fixed"` keeps existing results.
+- `GeneticAlgorithmOptions` adds Laplace crossover and power mutation for mixed-integer designs. Heuristic crossover and uniform mutation remain the defaults.
+- `gauss_newton` and `levenberg_marquardt` add robust losses and report inlier and outlier counts. The default `"linear"` keeps the half sum of squared residuals.
+- `plot_wolfe_conditions` shows which trials meet the decrease and slope tests and which step the search accepts.
+- The sampling lesson shows how cell counts change when Halton and Sobol samples double.
+- `strong_wolfe_search` and `approximate_wolfe_search` add optional line searches. Custom smooth searches now receive a trial gradient callback and bounds.
+- `trust_region` accepts analytic Hessian-vector products or differences of gradients. The default still forms the Hessian.
+- `point.benchmarks` adds reference minima, active sets and Pareto fronts for solver tests.
+- `halton_sample` and `sobol_sample` generate repeatable sequences in a box. Scrambling is off by default.
+- `bunch_kaufman` factors symmetric matrices and reports inertia. Its solves and `trust_region_secular_equation` check for loss of small terms.
 - `designoptpy-core` keeps font credits in `plotting/_fonts` and limits `NOTICE` to three lines.
 - Tests and local checks must omit the subprocess `timeout` keyword or pass `None` directly.
 - Static checks warn about parameter names that differ between signatures and docstrings.

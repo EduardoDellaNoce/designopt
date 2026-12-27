@@ -13,13 +13,9 @@ use std::collections::BTreeMap;
 option_record!(CoefficientProbeOptions, "coefficient probe" { bounds, center, scale, batch_size, retain_probes,
     max_evaluations });
 option_record!(CallbackProgramOptions, "callback-program" { probes, validate_model, validation_tolerance });
-value_record!(CoefficientEvaluationCounts { rows, batches });
-value_record!(CoefficientEvaluation {
-    points,
-    values,
-    batch_metadata
-});
-value_record!(ProgramBounds { lower, upper });
+evidence_record!(CoefficientEvaluationCounts);
+evidence_record!(CoefficientEvaluation);
+evidence_record!(ProgramBounds);
 value_record!(CoefficientRecoveryEvidence {
     bounds,
     center,
@@ -30,28 +26,9 @@ value_record!(CoefficientRecoveryEvidence {
     evaluation,
     elapsed_seconds
 });
-value_record!(CoefficientValidationEvidence {
-    passed,
-    tolerance,
-    maximum_level_error,
-    maximum_variation_error,
-    counts,
-    evaluation,
-    predictions,
-    message,
-    elapsed_seconds
-});
-value_record!(ProgramValidationEvidence {
-    passed,
-    objective,
-    constraints
-});
-value_record!(CallbackProgramQualification {
-    inequality,
-    equality,
-    feasible,
-    counts
-});
+evidence_record!(CoefficientValidationEvidence);
+evidence_record!(ProgramValidationEvidence);
+evidence_record!(CallbackProgramQualification);
 
 impl FromValue for ProgramBounds {
     /// Read explicit lower and upper endpoint vectors. Delegate infinity and order checks to native code.

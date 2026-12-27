@@ -1,0 +1,63 @@
+{
+  "description": "Minimize x squared on [-2,2] from two identical parents x=1. One generation with three offspring and zero mutations. Stable ties and a partial generation are independent of the parent draws.",
+  "cases": [
+    {
+      "point": [
+        1.0
+      ],
+      "objective_value": 1.0,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "budget_exhausted": true,
+      "max_evaluations": 1,
+      "rows": 1,
+      "survivors": []
+    },
+    {
+      "point": [
+        1.0
+      ],
+      "objective_value": 1.0,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "budget_exhausted": true,
+      "max_evaluations": 2,
+      "rows": 2,
+      "survivors": []
+    },
+    {
+      "point": [
+        1.0
+      ],
+      "objective_value": 1.0,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 1,
+      "budget_exhausted": true,
+      "max_evaluations": 4,
+      "rows": 4,
+      "survivors": [
+        0,
+        1
+      ]
+    },
+    {
+      "point": [
+        1.0
+      ],
+      "objective_value": 1.0,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 1,
+      "budget_exhausted": true,
+      "max_evaluations": 5,
+      "rows": 5,
+      "survivors": [
+        0,
+        1
+      ]
+    }
+  ]
+}

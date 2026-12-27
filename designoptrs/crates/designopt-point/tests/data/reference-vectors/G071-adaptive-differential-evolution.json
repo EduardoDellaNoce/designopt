@@ -1,0 +1,177 @@
+{
+  "description": "DifferentialEvolutionOptions and differential_evolution with sphere. Identical initial rows make every trial a tie for any draws. Compare diagnostics, status and objective counts exactly. Invalid controls fail before sampling.",
+  "cases": [
+    {
+      "control": "jde",
+      "population_size": 6,
+      "max_iterations": 2,
+      "learning_period": 50,
+      "retain_adaptation": true,
+      "initial_design": [
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ]
+      ],
+      "lower": [
+        -2.0,
+        -2.0
+      ],
+      "upper": [
+        2.0,
+        2.0
+      ],
+      "objective_value": 1.25,
+      "status": "converged",
+      "counts": {
+        "objective": 6
+      },
+      "accepted": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "adaptation": {
+        "member_mutation_factors": [
+          0.8,
+          0.8,
+          0.8,
+          0.8,
+          0.8,
+          0.8
+        ],
+        "member_crossover_probabilities": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "control": "sade",
+      "population_size": 6,
+      "max_iterations": 2,
+      "learning_period": 1,
+      "retain_adaptation": true,
+      "initial_design": [
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ],
+        [
+          1.0,
+          -0.5
+        ]
+      ],
+      "lower": [
+        -2.0,
+        -2.0
+      ],
+      "upper": [
+        2.0,
+        2.0
+      ],
+      "objective_value": 1.25,
+      "status": "converged",
+      "counts": {
+        "objective": 6
+      },
+      "accepted": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "adaptation": {
+        "strategy_probabilities": [
+          0.25,
+          0.25,
+          0.25,
+          0.25
+        ],
+        "crossover_means": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "strategy_successes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "control": "sade",
+      "population_size": 5,
+      "error": "ValueError"
+    },
+    {
+      "control": "sade",
+      "mutation_factor": 0.7,
+      "error": "ValueError"
+    },
+    {
+      "control": "sade",
+      "crossover_probability": 0.2,
+      "error": "ValueError"
+    },
+    {
+      "control": "sade",
+      "learning_period": 0,
+      "error": "ValueError"
+    },
+    {
+      "control": "jde",
+      "learning_period": 2,
+      "error": "ValueError"
+    }
+  ]
+}

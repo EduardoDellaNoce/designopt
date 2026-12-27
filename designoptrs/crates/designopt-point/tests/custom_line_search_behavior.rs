@@ -6,12 +6,14 @@
 use designopt_core::Result;
 use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
-    conjugate_gradient_with_line_search, modified_newton_with_line_search,
-    quasi_newton_with_line_search, steepest_descent_with_line_search,
+    ConjugateGradientOptions, GradientCallbacks, GradientMethod, LocalOptions,
+    ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient_with_line_search,
+    modified_newton_with_line_search, quasi_newton_with_line_search,
+    steepest_descent_with_line_search,
 };
+use designopt_point::line_search::LineTrials;
 use designopt_point::line_search::{GoldenSectionOptions, LineSearchPhase, golden_section_search};
-use designopt_point::{LineSearchResult, Objective, OptimizationStatus};
+use designopt_point::{LineSearchResult, OptimizationStatus};
 use ndarray::{ArrayView1, array};
 
 /// All four methods reject an incomplete custom selection without committing its endpoint.
@@ -36,7 +38,7 @@ fn incomplete_custom_selection_keeps_the_accepted_design() -> Result<()> {
         let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
         let mut hessian = |_x: ArrayView1<'_, f64>| Ok(array![[2.0]]);
         let mut searches = 0;
-        let mut search = |_scalar: &mut dyn Objective,
+        let mut search = |_scalar: &mut dyn LineTrials,
                           point: ArrayView1<'_, f64>,
                           direction: ArrayView1<'_, f64>,
                           maximum: f64| {
@@ -48,6 +50,7 @@ fn incomplete_custom_selection_keeps_the_accepted_design() -> Result<()> {
                 converged: false,
                 n_trials: usize::MAX,
                 iterations: Vec::new(),
+                ..Default::default()
             })
         };
         let callbacks = GradientCallbacks {
@@ -68,7 +71,10 @@ fn incomplete_custom_selection_keeps_the_accepted_design() -> Result<()> {
                 &mut objective,
                 initial.view(),
                 &bounds,
-                &options,
+                &ConjugateGradientOptions {
+                    local: options.clone(),
+                    ..Default::default()
+                },
                 callbacks,
                 None,
                 &mut search,
@@ -124,7 +130,7 @@ fn custom_scalar_and_endpoint_checks_share_the_hard_objective_budget() -> Result
             Ok(x[0].powi(2))
         };
         let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
-        let mut search = |scalar: &mut dyn Objective,
+        let mut search = |scalar: &mut dyn LineTrials,
                           point: ArrayView1<'_, f64>,
                           _direction: ArrayView1<'_, f64>,
                           _maximum: f64| {
@@ -137,6 +143,7 @@ fn custom_scalar_and_endpoint_checks_share_the_hard_objective_budget() -> Result
                 converged: true,
                 n_trials: 0,
                 iterations: Vec::new(),
+                ..Default::default()
             })
         };
         let limit = if probe { 2 } else { 1 };
@@ -176,7 +183,7 @@ fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<(
                 Ok(x[0].powi(2))
             };
             let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
-            let mut search = |_scalar: &mut dyn Objective,
+            let mut search = |_scalar: &mut dyn LineTrials,
                               _point: ArrayView1<'_, f64>,
                               _direction: ArrayView1<'_, f64>,
                               _maximum: f64| {
@@ -185,6 +192,7 @@ fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<(
                     converged,
                     n_trials: 0,
                     iterations: Vec::new(),
+                    ..Default::default()
                 })
             };
             let result = steepest_descent_with_line_search(
@@ -219,7 +227,7 @@ fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<(
     let large_bounds = PointBounds::new(array![0.0], array![2e16])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
     let mut gradient = |_x: ArrayView1<'_, f64>| Ok(array![1.0]);
-    let mut search = |_scalar: &mut dyn Objective,
+    let mut search = |_scalar: &mut dyn LineTrials,
                       _point: ArrayView1<'_, f64>,
                       _direction: ArrayView1<'_, f64>,
                       _maximum: f64| {
@@ -228,6 +236,7 @@ fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<(
             converged: false,
             n_trials: 0,
             iterations: Vec::new(),
+            ..Default::default()
         })
     };
     let result = steepest_descent_with_line_search(
@@ -254,7 +263,7 @@ fn native_golden_section_can_be_reused_as_a_custom_search() -> Result<()> {
     let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
-    let mut search = |scalar: &mut dyn Objective,
+    let mut search = |scalar: &mut dyn LineTrials,
                       point: ArrayView1<'_, f64>,
                       direction: ArrayView1<'_, f64>,
                       maximum: f64| {
@@ -301,7 +310,7 @@ fn custom_trace_preserves_missing_scalar_and_reported_search_metadata() -> Resul
     let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
-    let mut search = |_scalar: &mut dyn Objective,
+    let mut search = |_scalar: &mut dyn LineTrials,
                       point: ArrayView1<'_, f64>,
                       direction: ArrayView1<'_, f64>,
                       _maximum: f64| {
@@ -316,7 +325,9 @@ fn custom_trace_preserves_missing_scalar_and_reported_search_metadata() -> Resul
                 point: &point + &(&direction * 0.25),
                 objective_value: None,
                 working_interval: (0.125, 0.5),
+                directional_derivative: None,
             }],
+            ..Default::default()
         })
     };
     let result = steepest_descent_with_line_search(

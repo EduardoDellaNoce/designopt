@@ -1,0 +1,152 @@
+{
+  "description": "DesignOptPy trust_region_sqp on f=(x-6)^2+y^2, equality y=3 as a nonlinear callback, unbounded from (0,0), exact derivatives. The first dogleg and tangent form a right triangle. A row cap can deny the second trial. Compare decisions exactly and floating-point values within 1e-12 for factorization rounding.",
+  "cases": [
+    {
+      "initial_radius": 5,
+      "max_evaluations": null,
+      "status": "converged",
+      "success": true,
+      "point": [
+        6.0,
+        3.0
+      ],
+      "objective": 9.0,
+      "radius": 10.0,
+      "counts": {
+        "objective": 3,
+        "constraints": 4,
+        "gradient": 3,
+        "hessian": 2,
+        "subproblems": 2
+      },
+      "history": [
+        {
+          "radius": 5.0,
+          "normal_step": [
+            0.0,
+            3.0
+          ],
+          "tangential_step": [
+            4.0,
+            0.0
+          ],
+          "predicted_reduction": 26.0,
+          "reduction_ratio": 1.0,
+          "accepted": true
+        },
+        {
+          "radius": 10.0,
+          "normal_step": [
+            0.0,
+            0.0
+          ],
+          "tangential_step": [
+            2.0,
+            0.0
+          ],
+          "predicted_reduction": 4.0,
+          "reduction_ratio": 1.0,
+          "accepted": true
+        }
+      ]
+    },
+    {
+      "initial_radius": 5,
+      "max_evaluations": 5,
+      "status": "max_evaluations",
+      "success": false,
+      "point": [
+        4.0,
+        3.0
+      ],
+      "objective": 13.0,
+      "radius": 10.0,
+      "counts": {
+        "objective": 3,
+        "constraints": 2,
+        "gradient": 2,
+        "hessian": 2,
+        "subproblems": 2
+      },
+      "history": [
+        {
+          "radius": 5.0,
+          "normal_step": [
+            0.0,
+            3.0
+          ],
+          "tangential_step": [
+            4.0,
+            0.0
+          ],
+          "predicted_reduction": 26.0,
+          "reduction_ratio": 1.0,
+          "accepted": true
+        }
+      ]
+    },
+    {
+      "initial_radius": 2,
+      "max_evaluations": null,
+      "status": "converged",
+      "success": true,
+      "point": [
+        6.0,
+        3.0
+      ],
+      "objective": 9.0,
+      "radius": 8.0,
+      "counts": {
+        "objective": 4,
+        "constraints": 5,
+        "gradient": 4,
+        "hessian": 3,
+        "subproblems": 3
+      },
+      "history": [
+        {
+          "radius": 2.0,
+          "normal_step": [
+            -0.0,
+            1.6
+          ],
+          "tangential_step": [
+            1.2000000000000002,
+            0.0
+          ],
+          "predicted_reduction": 12.000000000000002,
+          "reduction_ratio": 0.9999999999999997,
+          "accepted": true
+        },
+        {
+          "radius": 4.0,
+          "normal_step": [
+            0.0,
+            1.4
+          ],
+          "tangential_step": [
+            3.7469987990390394,
+            0.0
+          ],
+          "predicted_reduction": 16.891188470774775,
+          "reduction_ratio": 1.0,
+          "accepted": true
+        },
+        {
+          "radius": 8.0,
+          "normal_step": [
+            0.0,
+            0.0
+          ],
+          "tangential_step": [
+            1.05300120096096,
+            0.0
+          ],
+          "predicted_reduction": 1.1088115292252239,
+          "reduction_ratio": 1.0000000000000009,
+          "accepted": true
+        }
+      ]
+    }
+  ]
+}

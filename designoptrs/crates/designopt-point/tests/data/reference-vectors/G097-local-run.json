@@ -1,0 +1,41 @@
+{
+  "description": "solve and _run_local on f(x) = x**2 with x - 0.75 <= 0 in [0,1]. One outer objective row before and after the starts shares six rows with both solves. NelderMeadOptions(max_iterations=0, retain_evaluations=True). Compare all values exactly. _validate_local_solver rejects sampling.",
+  "cases": [
+    {
+      "start": [
+        0.25
+      ],
+      "solver": "nelder-mead",
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "counts": {
+        "objective": 2,
+        "constraints": 2,
+        "objective_batches": 1,
+        "constraint_batches": 1
+      }
+    },
+    {
+      "start": [
+        0.5
+      ],
+      "solver": "nelder-mead",
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": {
+        "state": "unavailable"
+      },
+      "counts": {
+        "objective": 0,
+        "constraints": 0,
+        "objective_batches": 0,
+        "constraint_batches": 0
+      }
+    },
+    {
+      "solver": "sampling",
+      "error": "local_solver"
+    }
+  ]
+}

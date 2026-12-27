@@ -221,6 +221,38 @@ pub(super) fn register(registry: &mut Registry) {
     );
     add_op(
         registry,
+        "dfp_inverse_update",
+        "Return [matrix, applied] for a Davidon-Fletcher-Powell inverse Hessian update. A failed curvature or finiteness guard returns a copy and false. The product form uses dense matrix products. The rank-two form reduces cubic work to quadratic work but is more sensitive to rounding.",
+        const {
+            &[
+                req("inverse_hessian", ParamKind::RealArray),
+                req("step", ParamKind::RealArray),
+                req("gradient_change", ParamKind::RealArray),
+                kw("curvature_tolerance", ParamKind::Real, "1e-12"),
+                kw("form", ParamKind::Text, "product"),
+            ]
+        },
+        |a, _| {
+            let name = text_or(a, "form", "product")?;
+            let form = d::InverseUpdateForm::from_name(name).ok_or_else(|| {
+                BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                    "form",
+                    name,
+                    &d::InverseUpdateForm::ALL.map(d::InverseUpdateForm::as_str),
+                ))
+            })?;
+            let (matrix, applied) = d::dfp_inverse_update(
+                &a2(a.required("inverse_hessian")?)?,
+                v1(a.required("step")?)?,
+                v1(a.required("gradient_change")?)?,
+                real_or(a, "curvature_tolerance", 1e-12)?,
+                form,
+            )?;
+            Ok(Value::List(vec![real(&matrix), Value::Bool(applied)]))
+        },
+    );
+    add_op(
+        registry,
         "bfgs_inverse_update_with_record",
         "Return [matrix, record] for the native BFGS inverse update. The record holds applied, skip_reason (None when applied; else no-change, curvature, or nonfinite), curvature s^T y, curvature_threshold, and first_term, second_term, third_term (None unless include_terms is true and the update arithmetic ran). The matrix equals that of bfgs_inverse_update.",
         const {
@@ -336,20 +368,75 @@ pub(super) fn register(registry: &mut Registry) {
             Ok(Value::List(vec![Value::Bool(b), Value::Real(n), real(&t)]))
         },
     );
+    const COEFFICIENT_INPUTS: &[Param] = &[
+        req("current_gradient", ParamKind::RealArray),
+        req("previous_gradient", ParamKind::RealArray),
+        req("previous_direction", ParamKind::RealArray),
+    ];
     add_op(
         registry,
         "fletcher_reeves_coefficient",
-        "Return the guarded native squared-gradient norm ratio. Inputs are matching finite nonempty gradients; a nonfinite ratio gives zero.",
-        const {
-            &[
-                req("current", ParamKind::RealArray),
-                req("previous", ParamKind::RealArray),
-            ]
-        },
+        "Return the Fletcher-Reeves coefficient (norm(g) / norm(p))^2 with g = current_gradient, p = previous_gradient. The direction is unused by this formula. A zero denominator or nonfinite result gives zero.",
+        COEFFICIENT_INPUTS,
         |a, _| {
             Ok(Value::Real(gradient_methods::fletcher_reeves_coefficient(
-                v1(a.required("current")?)?,
-                v1(a.required("previous")?)?,
+                v1(a.required("current_gradient")?)?,
+                v1(a.required("previous_gradient")?)?,
+                v1(a.required("previous_direction")?)?,
+            )?))
+        },
+    );
+    add_op(
+        registry,
+        "polak_ribiere_plus_coefficient",
+        "Return the Polak-Ribiere-Plus coefficient max(0, (g @ y) / (p @ p)) with g = current_gradient, p = previous_gradient, y = g - p. The direction is unused by this formula. A zero denominator or nonfinite result gives zero.",
+        COEFFICIENT_INPUTS,
+        |a, _| {
+            Ok(Value::Real(
+                gradient_methods::polak_ribiere_plus_coefficient(
+                    v1(a.required("current_gradient")?)?,
+                    v1(a.required("previous_gradient")?)?,
+                    v1(a.required("previous_direction")?)?,
+                )?,
+            ))
+        },
+    );
+    add_op(
+        registry,
+        "hestenes_stiefel_coefficient",
+        "Return the Hestenes-Stiefel coefficient (g @ y) / (d @ y) with g = current_gradient, p = previous_gradient, y = g - p, d = previous_direction before normalization. A zero denominator or nonfinite result gives zero.",
+        COEFFICIENT_INPUTS,
+        |a, _| {
+            Ok(Value::Real(gradient_methods::hestenes_stiefel_coefficient(
+                v1(a.required("current_gradient")?)?,
+                v1(a.required("previous_gradient")?)?,
+                v1(a.required("previous_direction")?)?,
+            )?))
+        },
+    );
+    add_op(
+        registry,
+        "dai_yuan_coefficient",
+        "Return the Dai-Yuan coefficient (g @ g) / (d @ y) with g = current_gradient, p = previous_gradient, y = g - p, d = previous_direction before normalization. A zero denominator or nonfinite result gives zero.",
+        COEFFICIENT_INPUTS,
+        |a, _| {
+            Ok(Value::Real(gradient_methods::dai_yuan_coefficient(
+                v1(a.required("current_gradient")?)?,
+                v1(a.required("previous_gradient")?)?,
+                v1(a.required("previous_direction")?)?,
+            )?))
+        },
+    );
+    add_op(
+        registry,
+        "hager_zhang_coefficient",
+        "Return the Hager-Zhang coefficient (y - 2*d*(y @ y)/(d @ y)) @ g / (d @ y) with g = current_gradient, p = previous_gradient, y = g - p, d = previous_direction before normalization. A zero denominator or nonfinite result gives zero.",
+        COEFFICIENT_INPUTS,
+        |a, _| {
+            Ok(Value::Real(gradient_methods::hager_zhang_coefficient(
+                v1(a.required("current_gradient")?)?,
+                v1(a.required("previous_gradient")?)?,
+                v1(a.required("previous_direction")?)?,
             )?))
         },
     );

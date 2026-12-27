@@ -869,6 +869,7 @@ pub(super) fn solve_unit_lp(
         linear,
         constant: 0.0,
         bounds: ProgramBounds::new(Array1::zeros(dimension), Array1::ones(dimension))?,
+        integer_variables: Vec::new(),
         constraints: LinearConstraints::new(
             matrix,
             rhs,

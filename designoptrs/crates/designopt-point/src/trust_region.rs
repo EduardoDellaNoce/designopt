@@ -1,7 +1,7 @@
-//! Minimize bounded scalars through truncated-conjugate-gradient quadratic model trials.
+//! Minimize bounded scalars with trust-region trials on a quadratic model.
 //!
 //! Behavior: each trial builds the quadratic model `m(p) = f + g^T p + p^T H p / 2` at the retained
-//! design, with an analytic or numerical Hessian. Fixed coordinates and active-bound coordinates
+//! design, with an analytic, numerical or quasi-Newton Hessian. Fixed and active-bound coordinates
 //! whose negative gradient points outward are held. Truncated conjugate gradients approximately
 //! minimize `m` inside a Euclidean ball of the current radius; the recurrence stops at nonpositive
 //! curvature, at the ball boundary, at its residual target, or after one step per free coordinate.
@@ -14,8 +14,43 @@
 //! Theory: the ball limits the step to the region where the quadratic model is trusted, so the
 //! method needs no positive-definite Hessian; truncated conjugate gradients exploit negative
 //! curvature up to the boundary. The Cauchy step guarantees a fraction of the possible model
-//! decrease when clipping spoils the conjugate-gradient step. A rejected trial keeps the design and
-//! its derivatives, so the next, smaller trial costs no new derivative.
+//! decrease when clipping spoils either step. A rejected trial keeps the design and
+//! its gradient. A matrix-free solve uses products instead of a stored Hessian.
+//! Conjugate gradients accumulate `H p` alongside `p`. The first product also gives the Cauchy
+//! curvature. Rounding or placing a coordinate on its bound can change the step. The solver
+//! then evaluates the product for the actual displacement. Gradient differences stay on
+//! free coordinates, so a held coordinate's motion to its bound enters the linear term only.
+//!
+//! Powell's dogleg path follows the projected negative gradient to its line minimum.
+//! It then turns toward the Newton point. A positive-definite free Hessian guarantees
+//! model decrease along both segments (Nocedal and Wright, §4.1). The step ends at the
+//! first intersection with the ball boundary or the Newton point if it fits. A failed
+//! Cholesky factorization restricts the step to the negative-gradient ray. Nonpositive
+//! curvature along that ray takes the step to the trust boundary.
+//!
+//! Moré–Sorensen minimizes the dense model over the ball on the free coordinates.
+//! A nonnegative shift λ makes the Hessian H + λI positive semidefinite. The solution
+//! of `(H + λI) p = -g` then minimizes the shifted model. If λ vanishes or p reaches
+//! the sphere, removing the shift preserves optimality over the ball. No other feasible
+//! step can lose a larger quadratic penalty. The certificate concerns the model alone.
+//! The solver checks the actual displacement again after enforcing bounds and rounding.
+//!
+//! The generalized Lanczos trust-region (GLTR) method builds an orthonormal basis for
+//! the Krylov subspace spanned by g, H g, H² g, and so on. Each expansion costs one
+//! Hessian-vector product. Moré–Sorensen solves the resulting tridiagonal model
+//! after each expansion, even beyond the first boundary hit. If H maps the subspace
+//! into itself, no new direction remains. This Lanczos breakdown ends the step.
+//! A small shifted residual indicates little first-order gain from further expansion.
+//! It can still miss a negative curvature direction orthogonal to the subspace.
+//!
+//! Quasi-Newton models start with the identity. Even a rejected trial supplies a displacement
+//! `s` and gradient change `y`. The symmetric rank-one (SR1) update adds
+//! `r r^T / (r^T s)` for `r = y - H s`. This satisfies `H_new s = y` and permits negative
+//! curvature. A zero residual already satisfies this equation. A residual nearly orthogonal
+//! to the step makes the division unreliable. Both cases leave the model unchanged.
+//! The Broyden-Fletcher-Goldfarb-Shanno (BFGS) alternative uses Powell damping to keep
+//! the model positive definite. See [`damped_bfgs_hessian_update`].
+//!
 //! [`trust_region_with_constraints`] minimizes the merit of an [`EvaluationOptions`] policy and
 //! then qualifies the returned design with its residuals, as
 //! [`gradient_method_with_constraints`](crate::gradient_methods::gradient_method_with_constraints)
@@ -25,23 +60,116 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+mod gltr;
+mod more_sorensen;
+
 use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::PointBounds;
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
+use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1};
 
 use crate::constrained::{CoreOutcome, NonlinearConstraints, minimize_merit};
 use crate::differentiation::{
     AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, DerivativeControls,
-    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, RecordedDerivative,
-    bounded_step_point, calculate_axial_stage, calculate_gradient, calculate_solver_hessian,
-    complete_axial_hessian, maximum_step, projected_gradient_norm, stable_norm, validate_domain,
-    validate_evaluation_batch_size, validate_first_derivative_points, validate_hessian_points,
+    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, HessianVectorDifference,
+    HessianVectorFunction, RecordedDerivative, bounded_step_point, calculate_axial_stage,
+    calculate_gradient, calculate_solver_hessian, complete_axial_hessian,
+    damped_bfgs_hessian_update, hessian_vector_product, maximum_step, projected_gradient_norm,
+    stable_norm, validate_domain, validate_evaluation_batch_size, validate_first_derivative_points,
+    validate_hessian_points,
 };
-use crate::evaluation::CountedObjective;
+use crate::evaluation::{CountedObjective, CountedScalar};
 use crate::{EvaluationCounts, EvaluationOptions, Gradient, Objective, OptimizationStatus};
+
+/// Return the verified displacement for a quadratic interpolation model on a ball.
+pub(crate) fn more_sorensen_step(
+    hessian: &Array2<f64>,
+    gradient: &Array1<f64>,
+    radius: f64,
+) -> Option<Array1<f64>> {
+    more_sorensen::more_sorensen_step(hessian, gradient, radius).map(|solution| solution.step)
+}
+
+/// Choose the source of trust-region curvature.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrustRegionHessian {
+    /// Use a Hessian or its products from callbacks or finite differences.
+    #[default]
+    Exact,
+    /// Update the model by symmetric rank-one corrections.
+    Sr1,
+    /// Update the model with Powell-damped BFGS.
+    Bfgs,
+}
+
+impl TrustRegionHessian {
+    /// All model choices in declaration order.
+    pub const ALL: [Self; 3] = [Self::Exact, Self::Sr1, Self::Bfgs];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Sr1 => "sr1",
+            Self::Bfgs => "bfgs",
+        }
+    }
+
+    /// Parse the shared option name, or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(TrustRegionHessian);
+
+/// Choose the solver for the trust-region model.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrustRegionSubproblem {
+    /// Truncate Steihaug conjugate gradients at the boundary or on nonpositive curvature.
+    #[default]
+    SteihaugCg,
+    /// Follow Powell's dogleg path on the free coordinates of a dense model.
+    Dogleg,
+    /// Solve the dense model on the free coordinates and check ball optimality.
+    MoreSorensen,
+    /// Solve the model in expanding Lanczos subspaces using Hessian-vector products.
+    Gltr,
+}
+
+impl TrustRegionSubproblem {
+    /// All subproblem choices in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::SteihaugCg,
+        Self::Dogleg,
+        Self::MoreSorensen,
+        Self::Gltr,
+    ];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SteihaugCg => "steihaug-cg",
+            Self::Dogleg => "dogleg",
+            Self::MoreSorensen => "more-sorensen",
+            Self::Gltr => "gltr",
+        }
+    }
+
+    /// Parse the shared option name, or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(TrustRegionSubproblem);
 
 /// Configure interval-bounded trust-region models, derivative work, and optional diagnostics.
 #[derive(Clone, Debug)]
@@ -56,6 +184,12 @@ pub struct TrustRegionOptions {
     /// Positive finite numerical gradient step: relative, or absolute when
     /// `use_relative_step_size` is false. Default: [`DEFAULT_GRADIENT_STEP`].
     pub gradient_step: CoordinateControl,
+    /// Model curvature source. Default: [`TrustRegionHessian::Exact`].
+    ///
+    /// Tradeoff: quasi-Newton updates avoid Hessian evaluations but use gradients even at
+    /// rejected trials. Approximate curvature can change steps and termination. Updates
+    /// exclude Hessian callbacks, product schemes and nondefault Hessian stencils.
+    pub hessian: TrustRegionHessian,
     /// Positive finite numerical Hessian step: relative, or absolute when
     /// `use_relative_step_size` is false. Default: [`DEFAULT_HESSIAN_STEP`].
     pub hessian_step: CoordinateControl,
@@ -104,6 +238,12 @@ pub struct TrustRegionOptions {
     /// rounding noise. `GradientDifferences` differences the gradient callback and requires one.
     /// Both alternatives can change the path, the counts, and the status.
     pub hessian_differences: HessianDifferences,
+    /// Difference gradient callbacks along each product direction. Default: `None`.
+    ///
+    /// A scheme requires a gradient callback and conflicts with a Hessian or product callback.
+    /// Tradeoff: one or two gradient probes per product avoid storing the Hessian. Differencing
+    /// errors can change the curvature test, iterates, and termination.
+    pub hessian_vector_difference: Option<HessianVectorDifference>,
     /// Positive finite initial Euclidean step radius, in design units. Default: `1.0`.
     pub initial_radius: f64,
     /// Positive finite maximum radius, at least the initial radius. Default: `100.0`.
@@ -113,8 +253,20 @@ pub struct TrustRegionOptions {
     /// Accept a trial whose actual/predicted reduction ratio exceeds this finite threshold in
     /// `(0, 0.25)`. Default: `0.1`.
     pub acceptance_threshold: f64,
+    /// Model solver. Default: [`TrustRegionSubproblem::SteihaugCg`].
+    ///
+    /// Dogleg factors the dense model to reach the Newton point directly.
+    /// Moré–Sorensen also checks ball optimality and can require a dense eigendecomposition.
+    /// Both exclude matrix-free products. They can cost more than truncated conjugate
+    /// gradients and change the steps and termination.
+    /// GLTR accepts dense models or products. It can improve on the first boundary step
+    /// but stores each Lanczos vector and product and factors each reduced model.
+    pub subproblem: TrustRegionSubproblem,
     /// Finite relative conjugate-gradient residual target in `(0, 1)`. Default: `0.1`.
     pub cg_tolerance: f64,
+    /// Relative GLTR shifted residual tolerance in `(0, 1)`. Default: `1e-6`.
+    /// Tradeoff: a larger tolerance can save products but miss useful curvature.
+    pub gltr_tolerance: f64,
     /// Retain the model/trial history, independently of progress callbacks. Default: `true`.
     pub retain_history: bool,
     /// Include owned gradients and Hessians in the trial records. Default: `true`.
@@ -134,6 +286,7 @@ impl Default for TrustRegionOptions {
             max_evaluations: None,
             gradient_tolerance: 1e-6,
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
+            hessian: TrustRegionHessian::Exact,
             hessian_step: DEFAULT_HESSIAN_STEP.into(),
             typical_x: 1.0.into(),
             gradient_stencil: FirstDerivativeStencil::Central,
@@ -143,11 +296,14 @@ impl Default for TrustRegionOptions {
             evaluation_batch_size: None,
             retain_derivative_records: false,
             hessian_differences: HessianDifferences::ObjectiveFourProbe,
+            hessian_vector_difference: None,
             initial_radius: 1.0,
             maximum_radius: 100.0,
             minimum_radius: 1e-12,
             acceptance_threshold: 0.1,
+            subproblem: TrustRegionSubproblem::SteihaugCg,
             cg_tolerance: 0.1,
+            gltr_tolerance: 1e-6,
             retain_history: true,
             retain_derivatives: true,
             history_stride: 1,
@@ -165,6 +321,30 @@ impl TrustRegionOptions {
     /// (`minimum_radius <= initial_radius <= maximum_radius` must hold), and for stencil offsets
     /// that do not suit their stencil or Hessian formula.
     pub fn validate(&self) -> Result<()> {
+        if !(0.0 < self.gltr_tolerance && self.gltr_tolerance < 1.0) {
+            return Err(DesignOptError::InvalidInput(
+                "gltr_tolerance must lie strictly between zero and one".into(),
+            ));
+        }
+        if matches!(
+            self.subproblem,
+            TrustRegionSubproblem::Dogleg | TrustRegionSubproblem::MoreSorensen
+        ) && self.hessian_vector_difference.is_some()
+        {
+            return Err(DesignOptError::InvalidInput(format!(
+                "subproblem={} conflicts with hessian_vector_difference",
+                self.subproblem.as_str()
+            )));
+        }
+        if self.hessian != TrustRegionHessian::Exact
+            && (self.hessian_vector_difference.is_some()
+                || self.hessian_relative_points.is_some()
+                || self.hessian_differences != HessianDifferences::ObjectiveFourProbe)
+        {
+            return Err(DesignOptError::InvalidInput(
+                "hessian_vector_difference, hessian_relative_points and nondefault hessian_differences require hessian=exact".into(),
+            ));
+        }
         validate_first_derivative_points(
             self.gradient_relative_points.as_ref(),
             "gradient_relative_points",
@@ -211,6 +391,8 @@ impl TrustRegionOptions {
 /// Explain why a truncated conjugate-gradient model solve stopped.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CgStopReason {
+    /// The selected solver used no conjugate-gradient iterations.
+    NotRun,
     /// The model residual meets its relative target.
     ResidualTolerance,
     /// Nonpositive resolved directional curvature sent the step to the trust boundary.
@@ -225,6 +407,7 @@ impl CgStopReason {
     /// Return the stable lowercase truncated-model stopping name.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::NotRun => "not_run",
             Self::ResidualTolerance => "residual_tolerance",
             Self::NegativeCurvature => "negative_curvature",
             Self::TrustBoundary => "trust_boundary",
@@ -233,8 +416,44 @@ impl CgStopReason {
     }
 }
 
+impl serde::Serialize for CgStopReason {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Explain why GLTR stopped expanding the Lanczos subspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GltrStopReason {
+    /// The selected solver used no Lanczos iterations.
+    NotRun,
+    /// The number of Lanczos vectors reached the number of free coordinates.
+    DimensionLimit,
+    /// No independent direction remained to expand the subspace.
+    Breakdown,
+    /// The shifted residual met its target before breakdown or full dimension.
+    ResidualTolerance,
+}
+
+impl GltrStopReason {
+    /// Return the shared diagnostic name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRun => "not_run",
+            Self::DimensionLimit => "dimension_limit",
+            Self::Breakdown => "breakdown",
+            Self::ResidualTolerance => "residual_tolerance",
+        }
+    }
+}
+
 /// Store one model proposal separately from the retained design after acceptance or rejection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct TrustRegionIteration {
     /// One-based attempted model trial.
     pub iteration: usize,
@@ -246,8 +465,17 @@ pub struct TrustRegionIteration {
     pub objective_value: f64,
     /// Starting gradient when derivative diagnostics are enabled.
     pub gradient: Option<Array1<f64>>,
-    /// Starting symmetric Hessian when derivative diagnostics are enabled.
+    /// Starting symmetric Hessian when derivative diagnostics are enabled. None in matrix-free mode.
     pub hessian: Option<Array2<f64>>,
+    /// `None` for exact curvature. True if the trial skipped the model update.
+    ///
+    /// A zero step, infinite merit or denied gradient prevents the update. SR1 also skips
+    /// a zero denominator or `|r^T s| < 1e-8 ||s|| ||r||`. For BFGS see [`damped_bfgs_hessian_update`].
+    pub hessian_update_skipped: Option<bool>,
+    /// Positive, negative and zero eigenvalue counts of the quasi-Newton model used for the trial.
+    /// Only retained derivatives incur the cubic factorization cost. Absent for exact curvature,
+    /// omitted derivatives or a factorization outside the floating-point range.
+    pub hessian_inertia: Option<(usize, usize, usize)>,
     /// Finite-difference record of the gradient computed for this trial, with `retain_derivative_records`.
     ///
     /// None without the switch, for an analytic gradient, and for a trial that reuses the gradient
@@ -284,9 +512,35 @@ pub struct TrustRegionIteration {
     pub step_accepted: bool,
     /// Iterations performed by the truncated conjugate-gradient model solve.
     pub cg_iterations: usize,
-    /// Mathematical model-solve stopping condition.
+    /// Conjugate-gradient stopping condition.
     pub cg_stop_reason: CgStopReason,
-    /// True when bounded negative-gradient motion had better predicted reduction.
+    /// Number of Lanczos vectors generated. Zero for other methods.
+    pub gltr_iterations: usize,
+    /// Lanczos stopping condition.
+    pub gltr_stop_reason: GltrStopReason,
+    /// True if the GLTR step satisfies `||g + H p + λ p|| <= gltr_tolerance * ||g||`
+    /// on the free coordinates before box truncation and the Cauchy comparison.
+    ///
+    /// This test uses the stored products and the reduced shift λ. It cannot certify
+    /// optimality over the full ball. None for other methods.
+    pub subspace_converged: Option<bool>,
+    /// Nonnegative Moré–Sorensen shift before box truncation. None for other methods.
+    pub lambda_: Option<f64>,
+    /// True if Moré–Sorensen added a null-space component at the singular shift.
+    /// None for other methods.
+    pub hard_case: Option<bool>,
+    /// Moré–Sorensen shift trials for the secular equation. Zero if none were needed.
+    pub secular_iterations: usize,
+    /// True when the actual step satisfies the Moré–Sorensen conditions on free coordinates.
+    ///
+    /// A positive shift requires a boundary step. The radius and scaled equation residual
+    /// use a relative tolerance of 128 machine epsilons per free coordinate.
+    /// Box truncation or motion of a held coordinate invalidates the check. None for other methods.
+    pub ball_optimal: Option<bool>,
+    /// True when Cholesky factorization failed and dogleg used the Cauchy step.
+    pub subproblem_fallback: bool,
+    /// True for a subproblem fallback or when the Cauchy step improved the clipped step.
+    /// A regular first segment of the dogleg path is neither.
     pub used_cauchy_step: bool,
     /// Stationarity norm at the retained design, absent after an incomplete accepted gradient.
     pub projected_gradient_norm: Option<f64>,
@@ -296,11 +550,12 @@ pub struct TrustRegionIteration {
     pub elapsed_seconds: f64,
 }
 
-/// Observe every attempted model trial and return true for a non-successful requested stop.
+/// Observe completed trials and return true for a non-successful requested stop.
+/// A denied quasi-Newton gradient preserves the trial in history but skips this callback.
 pub type TrustRegionProgressCallback<'a> = dyn FnMut(&TrustRegionIteration) -> bool + 'a;
 
 /// Return a bounded local endpoint with stable first-order and model-agreement evidence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct TrustRegionResult {
     /// Finite retained design inside the box.
     pub point: Array1<f64>,
@@ -330,16 +585,6 @@ pub struct TrustRegionResult {
     /// `trust_region` reports inclusive box feasibility and checks no general constraint.
     /// `trust_region_with_constraints` reports the box and the residual tolerances.
     pub feasible: Option<bool>,
-    /// Human-readable termination evidence.
-    pub message: String,
-    /// Completed evaluated model trials. Budget-denied trial proposals are excluded.
-    pub n_iterations: usize,
-    /// Invoked objective rows/batches, completed derivatives, and truncated model solves.
-    pub counts: EvaluationCounts,
-    /// Stationarity norm at the final retained design, when its gradient is available.
-    pub projected_gradient_norm: Option<f64>,
-    /// Radius after the last model-agreement test.
-    pub final_radius: f64,
     /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
     /// residual units, or `None` when `feasible` is `None`.
     ///
@@ -347,17 +592,27 @@ pub struct TrustRegionResult {
     /// `Some(0.0)` whenever `feasible` is `Some(true)`. `trust_region_with_constraints` reports the
     /// violation of the residuals that decided feasibility.
     pub constraint_violation: Option<f64>,
+    /// Human-readable termination evidence.
+    pub message: String,
+    /// Completed evaluated model trials. Budget-denied trial proposals are excluded.
+    pub n_iterations: usize,
+    /// Invoked objective rows/batches, completed derivatives, and attempted model solves.
+    pub counts: EvaluationCounts,
+    /// Stationarity norm at the final retained design, when its gradient is available.
+    pub projected_gradient_norm: Option<f64>,
+    /// Radius after the last model-agreement test.
+    pub final_radius: f64,
     /// Total wall-clock seconds, including user callbacks.
     pub elapsed_seconds: f64,
     /// Optional selected trial/model records.
     pub history: Vec<TrustRegionIteration>,
 }
 
-/// Minimize one bounded finite scalar with truncated-Newton trust-region trials.
+/// Minimize one bounded finite scalar with Newton or quasi-Newton trust-region trials.
 ///
 /// Inputs: a mutable objective, one finite design inside `bounds`, the options, optional analytic
 /// gradient and Hessian callbacks, and an optional progress callback that observes every
-/// attempted trial, independently of the retained history. Numerical derivatives keep every probe
+/// completed trial, independently of the retained history. Numerical derivatives keep every probe
 /// inside the box. Output: the retained endpoint, first-order evidence, actual work counts, radii,
 /// and the optional history. Budgets and limits of the model arithmetic end the run with a status,
 /// not an error.
@@ -367,8 +622,15 @@ pub struct TrustRegionResult {
 /// above `0.75` with a step of at least `0.9` times the radius doubles it, up to `maximum_radius`.
 /// The [module documentation](crate::trust_region) explains the trial model and the limits.
 ///
-/// With the central gradient stencil, equal gradient and Hessian steps, no general offsets, and no
+/// For dense Newton models with equal gradient and Hessian steps, a central gradient, no offsets and no
 /// derivative callbacks, the axial Hessian samples give the gradient. The mixed Hessian samples then run only after the stationarity test fails.
+///
+/// A `hessian_vector_function(point, vector)` supplies the product of a symmetric Hessian
+/// with the vector. The solver does not check symmetry. Without a product callback,
+/// [`TrustRegionOptions::hessian_vector_difference`] selects matrix-free gradient differences.
+/// Both modes conflict with dogleg, Moré–Sorensen, dense Hessian callbacks and nondefault dense stencils.
+/// Quasi-Newton models use neither Hessian callback. They evaluate the trial gradient before
+/// calling [`TrustRegionProgressCallback`]. Updates do not count as Hessian evaluations.
 ///
 /// # Errors
 ///
@@ -384,6 +646,7 @@ pub fn trust_region(
     options: &TrustRegionOptions,
     gradient_callback: Option<&mut dyn Gradient>,
     hessian_callback: Option<&mut dyn Hessian>,
+    hessian_vector_function: Option<&mut HessianVectorFunction<'_>>,
     progress: Option<&mut TrustRegionProgressCallback<'_>>,
 ) -> Result<TrustRegionResult> {
     let mut calls = CountedObjective::new(objective, options.max_evaluations);
@@ -394,6 +657,7 @@ pub fn trust_region(
         options,
         gradient_callback,
         hessian_callback,
+        hessian_vector_function,
         progress,
     )
 }
@@ -434,6 +698,7 @@ pub fn trust_region_with_constraints(
     evaluation: &EvaluationOptions,
     gradient_callback: Option<&mut dyn Gradient>,
     hessian_callback: Option<&mut dyn Hessian>,
+    hessian_vector_function: Option<&mut HessianVectorFunction<'_>>,
     progress: Option<&mut TrustRegionProgressCallback<'_>>,
 ) -> Result<TrustRegionResult> {
     let (mut result, qualified) = minimize_merit(
@@ -450,6 +715,7 @@ pub fn trust_region_with_constraints(
                 options,
                 gradient_callback,
                 hessian_callback,
+                hessian_vector_function,
                 progress,
             )
         },
@@ -476,6 +742,7 @@ pub fn trust_region_with_constraints(
 ///
 /// Inputs and output follow `trust_region`. The caller owns the row limit, so
 /// `options.max_evaluations` is unused here.
+#[allow(clippy::too_many_arguments)]
 fn trust_region_counted(
     calls: &mut CountedObjective<'_>,
     initial_point: ArrayView1<'_, f64>,
@@ -483,6 +750,7 @@ fn trust_region_counted(
     options: &TrustRegionOptions,
     mut gradient_callback: Option<&mut dyn Gradient>,
     mut hessian_callback: Option<&mut dyn Hessian>,
+    mut hessian_vector_function: Option<&mut HessianVectorFunction<'_>>,
     mut progress: Option<&mut TrustRegionProgressCallback<'_>>,
 ) -> Result<TrustRegionResult> {
     let start = Instant::now();
@@ -491,6 +759,40 @@ fn trust_region_counted(
     let mut current = initial_point.to_owned();
     calls.counts.analytic_gradient = gradient_callback.as_ref().map(|_| 0);
     calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
+    let quasi_newton = options.hessian != TrustRegionHessian::Exact;
+    if quasi_newton && (hessian_callback.is_some() || hessian_vector_function.is_some()) {
+        return Err(DesignOptError::InvalidInput(
+            "Hessian callbacks and hessian_vector_function require hessian=exact".into(),
+        ));
+    }
+    let matrix_free =
+        options.hessian_vector_difference.is_some() || hessian_vector_function.is_some();
+    if matches!(
+        options.subproblem,
+        TrustRegionSubproblem::Dogleg | TrustRegionSubproblem::MoreSorensen
+    ) && hessian_vector_function.is_some()
+    {
+        return Err(DesignOptError::InvalidInput(format!(
+            "subproblem={} conflicts with hessian_vector_function",
+            options.subproblem.as_str()
+        )));
+    }
+    if options.hessian_vector_difference.is_some()
+        && (gradient_callback.is_none() || hessian_vector_function.is_some())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "hessian_vector_difference requires a gradient and no hessian_vector_function".into(),
+        ));
+    }
+    if matrix_free
+        && (hessian_callback.is_some()
+            || options.hessian_relative_points.is_some()
+            || options.hessian_differences != HessianDifferences::ObjectiveFourProbe)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "Matrix-free products conflict with dense Hessian callbacks and stencils".into(),
+        ));
+    }
     if options.hessian_differences == HessianDifferences::GradientDifferences
         && hessian_callback.is_none()
         && gradient_callback.is_none()
@@ -504,7 +806,9 @@ fn trust_region_counted(
     // test; the mixed stage runs after it. General offsets compute the gradient and the Hessian
     // separately.
     let dimension = current.len();
-    let shared_stencil = gradient_callback.is_none()
+    let shared_stencil = !matrix_free
+        && !quasi_newton
+        && gradient_callback.is_none()
         && hessian_callback.is_none()
         && options.gradient_stencil == FirstDerivativeStencil::Central
         && options.gradient_relative_points.is_none()
@@ -573,6 +877,9 @@ fn trust_region_counted(
             });
         }
         let Some(g) = gradient.as_ref() else {
+            if (matrix_free || quasi_newton) && gradient_callback.is_some() {
+                calls.counts.gradient += 1;
+            }
             status = OptimizationStatus::MaxEvaluations;
             break;
         };
@@ -586,7 +893,10 @@ fn trust_region_counted(
         }
         // Only a newly computed Hessian has a record in this trial.
         let mut hessian_record = None;
-        if hessian.is_none() {
+        if hessian.is_none() && quasi_newton {
+            hessian = Some(Array2::eye(dimension));
+        }
+        if hessian.is_none() && !matrix_free {
             let computed = match axial.take() {
                 Some(stage) => complete_axial_hessian(
                     calls,
@@ -616,10 +926,11 @@ fn trust_region_counted(
                 gradient_record = hessian_record.clone();
             }
         }
-        let Some(h) = hessian.as_ref() else {
+        let h = hessian.as_ref();
+        if h.is_none() && !matrix_free {
             status = OptimizationStatus::MaxEvaluations;
             break;
-        };
+        }
         let free = free_coordinates(&current, g, bounds);
         let mut projected_negative = -g;
         for i in 0..current.len() {
@@ -633,32 +944,210 @@ fn trust_region_counted(
             break;
         }
         calls.counts.subproblems += 1;
-        let Some(cg) = truncated_cg(g, h, &free, radius, options.cg_tolerance) else {
-            status = OptimizationStatus::NumericalError;
-            message = "Conjugate-gradient model arithmetic left its supported finite range.";
-            break;
+        let mut apply = |vector: &Array1<f64>| -> Result<Option<Array1<f64>>> {
+            if let Some(matrix) = h {
+                return Ok(Some(matrix.dot(vector)));
+            }
+            let result = if let Some(difference) = options.hessian_vector_difference {
+                let callback = gradient_callback
+                    .as_deref_mut()
+                    .expect("validated gradient");
+                let mut scalar = CountedScalar::new(calls, current.len());
+                let mut probes = 0;
+                let mut probe = |x: ArrayView1<'_, f64>| {
+                    probes += 1;
+                    let value = callback.evaluate_with_objective(&mut scalar, x)?;
+                    // A callback may catch the budget error. Do not start another probe.
+                    if scalar.exhausted() {
+                        return Err(DesignOptError::Evaluation(
+                            "Gradient probe exceeded the budget".into(),
+                        ));
+                    }
+                    Ok(value)
+                };
+                let result = hessian_vector_product(
+                    current.view(),
+                    vector.view(),
+                    None,
+                    Some(&mut probe),
+                    Some(g.view()),
+                    Some(bounds),
+                    difference,
+                );
+                let exhausted = scalar.exhausted();
+                calls.counts.gradient += probes;
+                *calls.counts.analytic_gradient.get_or_insert(0) += probes;
+                if exhausted {
+                    return Ok(None);
+                }
+                result?
+            } else {
+                hessian_vector_product(
+                    current.view(),
+                    vector.view(),
+                    hessian_vector_function.as_deref_mut(),
+                    None,
+                    None,
+                    Some(bounds),
+                    HessianVectorDifference::OneSided,
+                )?
+            };
+            if vector.iter().any(|&value| value != 0.0) {
+                calls.counts.hessian_vector_products += 1;
+            }
+            Ok(Some(result))
         };
-        let fraction = maximum_step(&current, &cg.step, bounds).min(1.0);
-        let mut displacement = &cg.step * fraction;
-        let cauchy_norm = stable_norm(&projected_negative);
-        let mut cauchy_length =
-            (radius / cauchy_norm).min(maximum_step(&current, &projected_negative, bounds));
-        let cauchy_curvature = projected_negative.dot(&h.dot(&projected_negative));
-        if cauchy_curvature > 0.0 {
-            cauchy_length =
-                cauchy_length.min(projected_negative.dot(&projected_negative) / cauchy_curvature);
-        }
+        let gradient_norm = stable_norm(&projected_negative);
+        let mut cauchy_length;
+        let mut ball = None;
+        let mut gltr_iterations = 0;
+        let mut gltr_stop_reason = GltrStopReason::NotRun;
+        let mut subspace_converged = None;
+        let model = match options.subproblem {
+            TrustRegionSubproblem::Dogleg | TrustRegionSubproblem::MoreSorensen => {
+                let matrix = h.expect("validated dense model");
+                // A unit direction gives the line minimum in units of step length.
+                projected_negative /= gradient_norm;
+                let curvature = projected_negative.dot(&matrix.dot(&projected_negative));
+                if !gradient_norm.is_finite() || !curvature.is_finite() {
+                    status = OptimizationStatus::NumericalError;
+                    message = "Cauchy line minimization left its supported finite range.";
+                    break;
+                }
+                cauchy_length = if curvature > 0.0 {
+                    (gradient_norm / curvature).min(radius)
+                } else {
+                    radius
+                };
+                let (step, fallback) = if options.subproblem == TrustRegionSubproblem::MoreSorensen
+                {
+                    let indices: Vec<_> = (0..free.len()).filter(|&i| free[i]).collect();
+                    let n = indices.len();
+                    let reduced =
+                        Array2::from_shape_fn((n, n), |(i, j)| matrix[(indices[i], indices[j])]);
+                    let gradient = Array1::from_iter(indices.iter().map(|&i| g[i]));
+                    let Some(solution) =
+                        more_sorensen::more_sorensen_step(&reduced, &gradient, radius)
+                    else {
+                        status = OptimizationStatus::NumericalError;
+                        message = "Moré–Sorensen could not verify a finite ball solution.";
+                        break;
+                    };
+                    let mut step = Array1::zeros(g.len());
+                    for (&i, &v) in indices.iter().zip(&solution.step) {
+                        step[i] = v;
+                    }
+                    ball = Some((solution, reduced, gradient, indices));
+                    (step, false)
+                } else {
+                    let cauchy = &projected_negative * cauchy_length;
+                    let Some(proposal) =
+                        dogleg_step(matrix, g, &free, cauchy, cauchy_length, radius)
+                    else {
+                        status = OptimizationStatus::NumericalError;
+                        message = "Dogleg step arithmetic left its supported finite range.";
+                        break;
+                    };
+                    proposal
+                };
+                ModelStep {
+                    step,
+                    products: None,
+                    cg_iterations: 0,
+                    cg_stop_reason: CgStopReason::NotRun,
+                    subproblem_fallback: fallback,
+                }
+            }
+            TrustRegionSubproblem::Gltr => {
+                let lanczos = match gltr::gltr_step(
+                    &projected_negative,
+                    &mut apply,
+                    &free,
+                    radius,
+                    options.gltr_tolerance,
+                )? {
+                    KrylovOutcome::Solved(solution) => solution,
+                    KrylovOutcome::Budget => {
+                        status = OptimizationStatus::MaxEvaluations;
+                        break;
+                    }
+                    KrylovOutcome::Numerical => {
+                        status = OptimizationStatus::NumericalError;
+                        message = "GLTR could not verify a finite reduced solution.";
+                        break;
+                    }
+                };
+                projected_negative = lanczos.cauchy_direction;
+                cauchy_length = lanczos.cauchy_length;
+                gltr_iterations = lanczos.iterations;
+                gltr_stop_reason = lanczos.stop_reason;
+                subspace_converged = Some(lanczos.subspace_converged);
+                ModelStep {
+                    step: lanczos.step,
+                    products: Some(lanczos.products),
+                    cg_iterations: 0,
+                    cg_stop_reason: CgStopReason::NotRun,
+                    subproblem_fallback: false,
+                }
+            }
+            TrustRegionSubproblem::SteihaugCg => {
+                let cg = match truncated_cg(
+                    g,
+                    &mut apply,
+                    matrix_free,
+                    &free,
+                    radius,
+                    options.cg_tolerance,
+                )? {
+                    KrylovOutcome::Solved(cg) => cg,
+                    KrylovOutcome::Budget => {
+                        status = OptimizationStatus::MaxEvaluations;
+                        break;
+                    }
+                    KrylovOutcome::Numerical => {
+                        status = OptimizationStatus::NumericalError;
+                        message =
+                            "Conjugate-gradient model arithmetic left its supported finite range.";
+                        break;
+                    }
+                };
+                // The first CG direction is the projected negative gradient.
+                let curvature = match h {
+                    Some(matrix) => projected_negative.dot(&matrix.dot(&projected_negative)),
+                    None => {
+                        projected_negative.dot(&cg.products.as_ref().expect("CG products").first)
+                    }
+                };
+                cauchy_length = radius / gradient_norm;
+                if curvature > 0.0 {
+                    cauchy_length =
+                        cauchy_length.min(projected_negative.dot(&projected_negative) / curvature);
+                }
+                cg
+            }
+        };
+        let fraction = maximum_step(&current, &model.step, bounds).min(1.0);
+        let mut displacement = &model.step * fraction;
+        cauchy_length = cauchy_length.min(maximum_step(&current, &projected_negative, bounds));
         let cauchy = &projected_negative * cauchy_length;
-        let cg_reduction = model_reduction(g, h, &displacement);
-        let cauchy_reduction = model_reduction(g, h, &cauchy);
-        if !cg_reduction.is_finite() || !cauchy_reduction.is_finite() {
+        let (mut displacement_product, cauchy_product) = match h {
+            Some(matrix) => (matrix.dot(&displacement), matrix.dot(&cauchy)),
+            None => {
+                let products = model.products.expect("matrix-free step products");
+                (products.step * fraction, products.first * cauchy_length)
+            }
+        };
+        let reduction = model_reduction(g, &displacement_product, &displacement);
+        let cauchy_reduction = model_reduction(g, &cauchy_product, &cauchy);
+        if !reduction.is_finite() || !cauchy_reduction.is_finite() {
             status = OptimizationStatus::NumericalError;
             message = "Quadratic model reduction is not finite.";
             break;
         }
-        let used_cauchy = cauchy_reduction > cg_reduction;
+        let used_cauchy = model.subproblem_fallback || cauchy_reduction > reduction;
         if used_cauchy {
             displacement = cauchy;
+            displacement_product = cauchy_product;
         }
         let mut trial = bounded_step_point(&current, 1.0, &displacement, bounds);
         for i in 0..current.len() {
@@ -669,8 +1158,37 @@ fn trust_region_counted(
                 trial[i] = bounds.upper()[i];
             }
         }
-        displacement = &trial - &current;
-        let predicted = model_reduction(g, h, &displacement);
+        let actual_step = &trial - &current;
+        let ball_optimal = ball.as_ref().map(|(solution, matrix, gradient, indices)| {
+            fraction == 1.0
+                && actual_step
+                    .iter()
+                    .zip(&free)
+                    .all(|(&v, &active)| active || v == 0.0)
+                && solution.certifies(
+                    &Array1::from_iter(indices.iter().map(|&i| actual_step[i])),
+                    matrix,
+                    gradient,
+                    radius,
+                )
+        });
+        let solution = ball.map(|(solution, ..)| solution);
+        if actual_step != displacement {
+            let mut direction = actual_step.clone();
+            if options.hessian_vector_difference.is_some() {
+                project_free(&mut direction, &free);
+            }
+            let Some(product) = apply(&direction)? else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            displacement_product = product;
+            if options.hessian_vector_difference.is_some() {
+                project_free(&mut displacement_product, &free);
+            }
+        }
+        displacement = actual_step;
+        let predicted = model_reduction(g, &displacement_product, &displacement);
         let Some(scalar) = calls.evaluate(trial.view())? else {
             status = OptimizationStatus::MaxEvaluations;
             break;
@@ -726,6 +1244,60 @@ fn trust_region_counted(
         if accepted {
             norm = None;
         }
+        let mut hessian_inertia = None;
+        let mut hessian_update_skipped = None;
+        let mut updated_hessian = None;
+        let mut trial_gradient = None;
+        let mut denied_gradient = false;
+        if quasi_newton {
+            let model = h.expect("dense quasi-Newton model");
+            if diagnostics && options.retain_derivatives {
+                // Unavailable inertia must not affect the solver path.
+                hessian_inertia = crate::bunch_kaufman(model.view())
+                    .ok()
+                    .map(|factor| factor.inertia());
+            }
+            // Even a rejection measures curvature along the actual bounded step.
+            hessian_update_skipped = Some(true);
+            if scalar.is_finite() && displacement.iter().any(|&v| v != 0.0) {
+                trial_gradient = calculate_gradient(
+                    calls,
+                    &trial,
+                    scalar,
+                    bounds,
+                    &gradient_controls,
+                    options.gradient_stencil,
+                    &mut gradient_callback,
+                )?;
+                denied_gradient = trial_gradient.is_none();
+                if denied_gradient && gradient_callback.is_some() {
+                    calls.counts.gradient += 1;
+                }
+            }
+            if let Some(computed) = &trial_gradient {
+                let change = &computed.value - g;
+                if change.iter().any(|v| !v.is_finite()) {
+                    return Err(DesignOptError::Numerical(
+                        "Nonfinite gradient change".into(),
+                    ));
+                }
+                updated_hessian = if options.hessian == TrustRegionHessian::Sr1 {
+                    sr1_update(model, &displacement, &change)?
+                } else {
+                    let (updated, update) =
+                        damped_bfgs_hessian_update(model, displacement.view(), change.view())?;
+                    (!update.skipped).then_some(updated)
+                };
+                hessian_update_skipped = Some(updated_hessian.is_none());
+                if accepted {
+                    norm = Some(projected_gradient_norm(
+                        trial.view(),
+                        computed.value.view(),
+                        bounds,
+                    )?);
+                }
+            }
+        }
         n_iterations = iteration;
         let record = TrustRegionIteration {
             iteration,
@@ -733,7 +1305,11 @@ fn trust_region_counted(
             point: next_point.clone(),
             objective_value: next_value,
             gradient: (diagnostics && options.retain_derivatives).then(|| g.clone()),
-            hessian: (diagnostics && options.retain_derivatives).then(|| h.clone()),
+            hessian: h
+                .filter(|_| diagnostics && options.retain_derivatives)
+                .cloned(),
+            hessian_update_skipped,
+            hessian_inertia,
             gradient_record: gradient_record.take(),
             hessian_record,
             trial_point: trial,
@@ -745,22 +1321,42 @@ fn trust_region_counted(
             actual_reduction: actual,
             reduction_ratio: ratio,
             step_accepted: accepted,
-            cg_iterations: cg.iterations,
-            cg_stop_reason: cg.reason,
+            cg_iterations: model.cg_iterations,
+            cg_stop_reason: model.cg_stop_reason,
+            gltr_iterations,
+            gltr_stop_reason,
+            subspace_converged,
+            lambda_: solution.as_ref().map(|s| s.lambda_),
+            hard_case: solution.as_ref().map(|s| s.hard_case),
+            secular_iterations: solution.as_ref().map_or(0, |s| s.secular_iterations),
+            ball_optimal,
+            subproblem_fallback: model.subproblem_fallback,
             used_cauchy_step: used_cauchy,
             projected_gradient_norm: norm,
             counts: calls.counts,
             elapsed_seconds: start.elapsed().as_secs_f64(),
         };
-        let requested_stop = progress.as_mut().is_some_and(|callback| callback(&record));
+        let requested_stop =
+            !denied_gradient && progress.as_mut().is_some_and(|callback| callback(&record));
         if options.retain_history {
-            retain_record(&mut history, record, options);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
         }
         current = next_point;
         value = Some(next_value);
         radius = next_radius;
-        if accepted {
-            gradient = None;
+        if denied_gradient {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
+        }
+        if updated_hessian.is_some() {
+            hessian = updated_hessian;
+        } else if accepted && !quasi_newton {
             hessian = None;
         }
         if requested_stop {
@@ -777,7 +1373,13 @@ fn trust_region_counted(
             break;
         }
 
-        if accepted {
+        if accepted && quasi_newton {
+            gradient = trial_gradient.map(|computed| {
+                gradient_record = computed.record;
+                computed.value
+            });
+        }
+        if accepted && !quasi_newton {
             gradient = trust_gradient(
                 calls,
                 &current,
@@ -795,6 +1397,9 @@ fn trust_region_counted(
                 computed.value
             });
             let Some(new_gradient) = gradient.as_ref() else {
+                if matrix_free && gradient_callback.is_some() {
+                    calls.counts.gradient += 1;
+                }
                 status = OptimizationStatus::MaxEvaluations;
                 break;
             };
@@ -803,6 +1408,8 @@ fn trust_region_counted(
                 new_gradient.view(),
                 bounds,
             )?);
+        }
+        if accepted {
             let threshold =
                 options.gradient_tolerance * stationarity_scale.expect("initial gradient scale");
             if norm.is_some_and(|measure| measure <= threshold) {
@@ -839,6 +1446,41 @@ fn trust_region_counted(
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })
+}
+
+/// Return the symmetric rank-one correction to the model, or None for a skipped update.
+pub(crate) fn sr1_update(
+    model: &Array2<f64>,
+    step: &Array1<f64>,
+    change: &Array1<f64>,
+) -> Result<Option<Array2<f64>>> {
+    let mut residual = change - model.dot(step);
+    if residual.iter().any(|v| !v.is_finite()) {
+        return Err(DesignOptError::Numerical("Nonfinite SR1 residual".into()));
+    }
+    let scale = residual.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    if scale == 0.0 {
+        return Ok(None);
+    }
+    // Scale before squaring to avoid overflow. One power cancels in the denominator.
+    residual /= scale;
+    let denominator = residual.dot(step);
+    if !denominator.is_finite() {
+        return Err(DesignOptError::Numerical(
+            "Nonfinite SR1 denominator".into(),
+        ));
+    }
+    if denominator == 0.0 || denominator.abs() < 1e-8 * stable_norm(step) * stable_norm(&residual) {
+        return Ok(None);
+    }
+    let factor = scale / denominator;
+    let updated = Array2::from_shape_fn(model.dim(), |(i, j)| {
+        model[(i, j)] + factor * (residual[i] * residual[j])
+    });
+    if updated.iter().any(|v| !v.is_finite()) {
+        return Err(DesignOptError::Numerical("Nonfinite SR1 Hessian".into()));
+    }
+    Ok(Some(updated))
 }
 
 /// Calculate the gradient at a trust-region design. None indicates a denied objective row.
@@ -901,65 +1543,143 @@ fn free_coordinates(
         .collect()
 }
 
-/// Store a truncated conjugate-gradient displacement and its mathematical stopping evidence.
-struct CgSolution {
+/// Remove the components held by the box-constrained model.
+fn project_free(vector: &mut Array1<f64>, free: &[bool]) {
+    for (value, &active) in vector.iter_mut().zip(free) {
+        if !active {
+            *value = 0.0;
+        }
+    }
+}
+
+/// Keep the accumulated step product and the first product for the Cauchy comparison.
+struct StepProducts {
     step: Array1<f64>,
-    iterations: usize,
-    reason: CgStopReason,
+    first: Array1<f64>,
+}
+
+enum KrylovOutcome<T> {
+    Solved(T),
+    Budget,
+    Numerical,
+}
+
+/// Store the proposed step before box truncation, together with the solver diagnostics.
+struct ModelStep {
+    step: Array1<f64>,
+    products: Option<StepProducts>,
+    cg_iterations: usize,
+    cg_stop_reason: CgStopReason,
+    subproblem_fallback: bool,
+}
+
+/// Return the dogleg step and Cholesky failure flag, or None for a numerical failure.
+fn dogleg_step(
+    hessian: &Array2<f64>,
+    gradient: &Array1<f64>,
+    free: &[bool],
+    cauchy: Array1<f64>,
+    cauchy_length: f64,
+    radius: f64,
+) -> Option<(Array1<f64>, bool)> {
+    let indices: Vec<_> = (0..free.len()).filter(|&i| free[i]).collect();
+    let n = indices.len();
+    let reduced = DMatrix::from_fn(n, n, |i, j| hessian[(indices[i], indices[j])]);
+    let Some(factor) = reduced.cholesky() else {
+        return Some((cauchy, true));
+    };
+    if cauchy_length >= radius {
+        return Some((cauchy, false));
+    }
+
+    let rhs = DVector::from_iterator(n, indices.iter().map(|&i| -gradient[i]));
+    let solution = factor.solve(&rhs);
+    if !solution.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut newton = Array1::zeros(gradient.len());
+    for (j, &i) in indices.iter().enumerate() {
+        newton[i] = solution[j];
+    }
+    if stable_norm(&newton) <= radius {
+        return Some((newton, false));
+    }
+
+    // A tiny radius divided by the Newton step length can round to zero.
+    // Intersect the second leg with the unit sphere, then rescale the displacement.
+    let direction = &newton - &cauchy;
+    let norm = stable_norm(&direction);
+    if norm == 0.0 || !norm.is_finite() {
+        return None;
+    }
+    let unit = direction / norm;
+    let projection = (&cauchy / radius).dot(&unit).max(0.0);
+    let gap = ((radius - cauchy_length) / radius) * (1.0 + cauchy_length / radius);
+    let distance = gap / ((projection * projection + gap).sqrt() + projection);
+    Some((cauchy + unit * (radius * distance), false))
 }
 
 /// Approximately minimize a finite symmetric quadratic inside a trust ball on free coordinates.
 fn truncated_cg(
     gradient: &Array1<f64>,
-    hessian: &Array2<f64>,
+    apply: &mut impl FnMut(&Array1<f64>) -> Result<Option<Array1<f64>>>,
+    matrix_free: bool,
     free: &[bool],
     radius: f64,
     tolerance: f64,
-) -> Option<CgSolution> {
+) -> Result<KrylovOutcome<ModelStep>> {
     let mut residual = gradient.clone();
-    for i in 0..free.len() {
-        if !free[i] {
-            residual[i] = 0.0;
-        }
-    }
+    project_free(&mut residual, free);
     let mut squared = residual.dot(&residual);
     if !squared.is_finite() || squared <= 0.0 {
-        return None;
+        return Ok(KrylovOutcome::Numerical);
     }
     let target = tolerance * squared.sqrt();
     let mut direction = -&residual;
     let mut step = Array1::zeros(gradient.len());
+    let mut products = None;
     let mut reason = CgStopReason::DimensionLimit;
     let mut iterations = 0;
     for iteration in 1..=free.iter().filter(|&&active| active).count() {
         iterations = iteration;
-        let mut product = hessian.dot(&direction);
-        for i in 0..free.len() {
-            if !free[i] {
-                product[i] = 0.0;
-            }
+        let Some(mut product) = apply(&direction)? else {
+            return Ok(KrylovOutcome::Budget);
+        };
+        project_free(&mut product, free);
+        if matrix_free && iteration == 1 {
+            products = Some(StepProducts {
+                step: Array1::zeros(step.len()),
+                first: product.clone(),
+            });
         }
         let curvature = direction.dot(&product);
-        let boundary = boundary_length(&step, &direction, radius)?;
+        let Some(boundary) = boundary_length(&step, &direction, radius) else {
+            return Ok(KrylovOutcome::Numerical);
+        };
         if !curvature.is_finite() {
-            return None;
+            return Ok(KrylovOutcome::Numerical);
         }
-        if curvature <= 0.0 {
-            step += &(&direction * boundary);
-            reason = CgStopReason::NegativeCurvature;
-            break;
-        }
-        let length = squared / curvature;
-        if length >= boundary {
-            step += &(&direction * boundary);
-            reason = CgStopReason::TrustBoundary;
-            break;
-        }
+        let length = if curvature <= 0.0 {
+            boundary
+        } else {
+            (squared / curvature).min(boundary)
+        };
         step += &(&direction * length);
+        if let Some(products) = products.as_mut() {
+            products.step.scaled_add(length, &product);
+        }
+        if length == boundary {
+            reason = if curvature <= 0.0 {
+                CgStopReason::NegativeCurvature
+            } else {
+                CgStopReason::TrustBoundary
+            };
+            break;
+        }
         residual += &(&product * length);
         let next_squared = residual.dot(&residual);
         if !next_squared.is_finite() {
-            return None;
+            return Ok(KrylovOutcome::Numerical);
         }
         if next_squared.sqrt() <= target {
             reason = CgStopReason::ResidualTolerance;
@@ -969,13 +1689,15 @@ fn truncated_cg(
         squared = next_squared;
     }
     if step.iter().any(|x| !x.is_finite()) {
-        None
+        Ok(KrylovOutcome::Numerical)
     } else {
-        Some(CgSolution {
+        Ok(KrylovOutcome::Solved(ModelStep {
             step,
-            iterations,
-            reason,
-        })
+            products,
+            cg_iterations: iterations,
+            cg_stop_reason: reason,
+            subproblem_fallback: false,
+        }))
     }
 }
 
@@ -1004,29 +1726,6 @@ fn boundary_length(step: &Array1<f64>, direction: &Array1<f64>, radius: f64) -> 
 }
 
 /// Return predicted scalar decrease of a finite displacement in its quadratic Taylor model.
-fn model_reduction(gradient: &Array1<f64>, hessian: &Array2<f64>, step: &Array1<f64>) -> f64 {
-    -gradient.dot(step) - 0.5 * step.dot(&hessian.dot(step))
-}
-
-/// Keep first, stride-aligned, and latest model records, then apply the recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_record(
-    history: &mut VecDeque<TrustRegionIteration>,
-    record: TrustRegionIteration,
-    options: &TrustRegionOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
+fn model_reduction(gradient: &Array1<f64>, product: &Array1<f64>, step: &Array1<f64>) -> f64 {
+    -gradient.dot(step) - 0.5 * step.dot(product)
 }

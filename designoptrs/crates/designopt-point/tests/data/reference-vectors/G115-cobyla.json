@@ -1,0 +1,266 @@
+{
+  "description": "DesignOptPy cobyla on [0, 10] per coordinate with x - 2 <= 0. Minimize -10x in one dimension and y in two. Compare simplex and objective values at absolute tolerance 1e-12.",
+  "cases": [
+    {
+      "initial": [
+        5.0
+      ],
+      "initial_radius": 5.0,
+      "final_radius": 1.0,
+      "max_iterations": 8,
+      "status": "converged",
+      "success": true,
+      "feasible": true,
+      "point": [
+        2.0
+      ],
+      "objective_value": -20.0,
+      "counts": {
+        "objective": 4,
+        "constraints": 4,
+        "gradient": 0,
+        "hessian": 0,
+        "subproblems": 7,
+        "objective_batches": 4,
+        "constraint_batches": 4,
+        "hessian_vector_products": 0
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "step_type": "trust",
+          "radius": 5.0,
+          "penalty": 20.0,
+          "accepted": false,
+          "point": [
+            5.0
+          ],
+          "objective_value": -50.0,
+          "inequality": [
+            3.0
+          ],
+          "simplex": [
+            [
+              5.0
+            ],
+            [
+              10.0
+            ]
+          ]
+        },
+        {
+          "iteration": 2,
+          "step_type": "trust",
+          "radius": 5.0,
+          "penalty": 20.0,
+          "accepted": true,
+          "point": [
+            2.0
+          ],
+          "objective_value": -20.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0
+            ],
+            [
+              10.0
+            ]
+          ]
+        },
+        {
+          "iteration": 3,
+          "step_type": "trust",
+          "radius": 5.0,
+          "penalty": 20.0,
+          "accepted": false,
+          "point": [
+            2.0
+          ],
+          "objective_value": -20.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0
+            ],
+            [
+              10.0
+            ]
+          ]
+        },
+        {
+          "iteration": 4,
+          "step_type": "trust",
+          "radius": 2.5,
+          "penalty": 20.0,
+          "accepted": false,
+          "point": [
+            2.0
+          ],
+          "objective_value": -20.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0
+            ],
+            [
+              10.0
+            ]
+          ]
+        },
+        {
+          "iteration": 5,
+          "step_type": "geometry",
+          "radius": 2.5,
+          "penalty": 20.0,
+          "accepted": false,
+          "point": [
+            2.0
+          ],
+          "objective_value": -20.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0
+            ],
+            [
+              3.875
+            ]
+          ]
+        },
+        {
+          "iteration": 6,
+          "step_type": "trust",
+          "radius": 2.5,
+          "penalty": 20.0,
+          "accepted": false,
+          "point": [
+            2.0
+          ],
+          "objective_value": -20.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0
+            ],
+            [
+              3.875
+            ]
+          ]
+        },
+        {
+          "iteration": 7,
+          "step_type": "trust",
+          "radius": 1.25,
+          "penalty": 20.0,
+          "accepted": false,
+          "point": [
+            2.0
+          ],
+          "objective_value": -20.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0
+            ],
+            [
+              3.875
+            ]
+          ]
+        },
+        {
+          "iteration": 8,
+          "step_type": "trust",
+          "radius": 1.0,
+          "penalty": 20.0,
+          "accepted": false,
+          "point": [
+            2.0
+          ],
+          "objective_value": -20.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0
+            ],
+            [
+              3.875
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "initial": [
+        5.0,
+        5.0
+      ],
+      "initial_radius": 5.0,
+      "final_radius": 1.0,
+      "max_iterations": 1,
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "point": [
+        2.0,
+        1.0
+      ],
+      "objective_value": 1.0,
+      "counts": {
+        "objective": 4,
+        "constraints": 4,
+        "gradient": 0,
+        "hessian": 0,
+        "subproblems": 1,
+        "objective_batches": 4,
+        "constraint_batches": 4,
+        "hessian_vector_products": 0
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "step_type": "trust",
+          "radius": 5.0,
+          "penalty": 1.0,
+          "accepted": true,
+          "point": [
+            2.0,
+            1.0
+          ],
+          "objective_value": 1.0,
+          "inequality": [
+            0.0
+          ],
+          "simplex": [
+            [
+              2.0,
+              1.0
+            ],
+            [
+              10.0,
+              5.0
+            ],
+            [
+              5.0,
+              10.0
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

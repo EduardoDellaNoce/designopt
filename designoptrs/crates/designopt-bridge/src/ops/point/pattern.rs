@@ -1,14 +1,44 @@
-//! Native derivative-free coordinate polling over finite DesignBox bounds.
+//! Native coordinate and mesh adaptive direct search over finite DesignBox bounds.
 
 use super::support::*;
-use crate::{Args, BridgeResult, CallContext, ParamKind as K, Registry, Value};
+use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
 use designopt_point::*;
 use ndarray::Array1;
 
-option_record!(PatternSearchOptions, "pattern-search" { max_iterations, max_evaluations,
+value_name!(PatternSearchPoll, PatternSearchConstraintHandling);
+
+impl FromValue for PatternSearchPoll {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "poll",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+impl FromValue for PatternSearchConstraintHandling {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "constraint_handling",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+option_record!(PatternSearchOptions, "pattern-search" { poll, constraint_handling, max_iterations, max_evaluations,
     initial_mesh_size, mesh_expansion, mesh_contraction, mesh_tolerance, objective_tolerance,
     complete_poll, randomize_poll, random_seed, retain_history, history_stride, history_limit });
 value_record!(PatternSearchOptions {
+    poll,
+    constraint_handling,
     max_iterations,
     max_evaluations,
     initial_mesh_size,
@@ -23,17 +53,16 @@ value_record!(PatternSearchOptions {
     history_stride,
     history_limit
 });
-value_record!(PollEvaluation {
-    point,
-    objective_value,
-    accepted
-});
+evidence_record!(PollEvaluation);
 value_record!(PatternSearchIteration {
     iteration,
     starting_point,
     point,
     objective_value,
     mesh_size,
+    frame_size,
+    h_max,
+    infeasible_point,
     next_mesh_size,
     poll_complete,
     n_poll_evaluations,
@@ -42,22 +71,7 @@ value_record!(PatternSearchIteration {
     counts,
     elapsed_seconds
 });
-value_record!(PatternSearchResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    success,
-    feasible,
-    message,
-    n_iterations,
-    counts,
-    final_mesh_size,
-    elapsed_seconds,
-    history
-});
+evidence_record!(PatternSearchResult, history);
 
 /// Return native mesh, polling, budget, and history defaults.
 fn defaults(_: &Args, _: &mut CallContext) -> BridgeResult<Value> {
@@ -94,7 +108,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .value())
 }
 
-/// Register coordinate polling and its native defaults.
+/// Register bounded polling and its native defaults.
 pub(super) fn register(registry: &mut Registry) {
     add(
         registry,
@@ -116,7 +130,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Poll finite box coordinates without derivatives. Complete polling can cost more and change the solution path. Native status and unavailable initial evidence remain explicit. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; a complete poll then forms one call.",
+        "Poll a finite box without derivatives. Choose coordinate (default), ltmads or orthomads in options.poll. Adaptive bases require the default mesh factors. Complete polling can cost more and change the solution path. With vectorized=True the objective receives a matrix of design rows and returns one value per row. A complete poll then forms one call.",
         solve,
     );
 }

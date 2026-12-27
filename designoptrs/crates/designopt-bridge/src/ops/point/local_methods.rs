@@ -2,178 +2,130 @@
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
 use designopt_point::constrained::ConstraintResiduals;
-use designopt_point::differentiation::{Hessian, ObjectiveHessian};
+use designopt_point::differentiation::{
+    Hessian, HessianVectorDifference, HessianVectorFunction, ObjectiveHessian,
+    hessian_vector_product,
+};
+use designopt_point::dogbox::*;
 use designopt_point::least_squares::*;
 use designopt_point::nelder_mead::*;
 use designopt_point::trust_region::*;
+use designopt_point::trust_region_reflective::*;
 use designopt_point::{Gradient, Objective, ObjectiveGradient};
 use ndarray::{Array1, Array2, ArrayView1};
-value_record!(TrustRegionIteration {
-    iteration,
-    starting_point,
-    point,
-    objective_value,
-    gradient,
-    hessian,
-    gradient_record,
-    hessian_record,
-    trial_point,
-    trial_objective_value,
-    search_direction,
-    trust_radius,
-    next_trust_radius,
-    predicted_reduction,
-    actual_reduction,
-    reduction_ratio,
-    step_accepted,
-    cg_iterations,
-    cg_stop_reason,
-    used_cauchy_step,
-    projected_gradient_norm,
-    counts,
-    elapsed_seconds
-});
-value_record!(TrustRegionResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    projected_gradient_norm,
-    final_radius,
-    elapsed_seconds,
-    history
-});
-value_record!(LeastSquaresTrial {
-    point,
-    objective_value,
-    step_size
-});
-value_record!(LeastSquaresIteration {
-    iteration,
-    starting_point,
-    point,
-    objective_value,
-    residuals,
-    jacobian,
-    jacobian_record,
-    gradient,
-    search_direction,
-    step_size,
-    step_accepted,
-    descent_fallback,
-    jacobian_rank,
-    damping,
-    next_damping,
-    predicted_reduction,
-    actual_reduction,
-    agreement_ratio,
-    trials,
-    counts,
-    elapsed_seconds
-});
-value_record!(LeastSquaresResult {
-    point,
-    final_residuals,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    feasible,
-    success,
-    message,
-    n_iterations,
-    counts,
-    gradient_norm,
-    jacobian_rank,
-    final_damping,
-    elapsed_seconds,
-    history
-});
-value_record!(NelderMeadTrial {
-    point,
-    objective_value,
-    evaluation
-});
-value_record!(NelderMeadIteration {
-    iteration,
-    point,
-    objective_value,
-    evaluation,
-    starting_simplex,
-    simplex,
-    simplex_objectives,
-    trial_evaluations,
-    operation,
-    simplex_diameter,
-    objective_spread,
-    counts,
-    elapsed_seconds
-});
-value_record!(NelderMeadResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
+evidence_record!(TrustRegionIteration);
+evidence_record!(TrustRegionResult);
+evidence_record!(LeastSquaresTrial);
+evidence_record!(LeastSquaresIteration);
+evidence_record!(LeastSquaresResult);
+evidence_record!(DogboxIteration);
+evidence_record!(LeastSquaresResult<DogboxIteration>);
+evidence_record!(TrustRegionReflectiveIteration);
+evidence_record!(LeastSquaresResult<TrustRegionReflectiveIteration>);
+evidence_record!(NelderMeadTrial, evaluation);
+evidence_record!(NelderMeadIteration, evaluation, trial_evaluations);
+evidence_record!(
+    NelderMeadResult,
     final_constraints,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    free_coordinates,
-    simplex_diameter,
-    objective_spread,
-    simplex,
-    simplex_objectives,
-    initial_simplex,
-    initial_simplex_objectives,
     initial_simplex_evaluations,
-    elapsed_seconds,
     history
-});
+);
 value_name!(CgStopReason, NelderMeadOperation);
 
-option_record!(LeastSquaresOptions, "LeastSquaresOptions" { max_iterations, max_evaluations,
-    gradient_tolerance, step_tolerance, jacobian_step, rank_tolerance, retain_history, retain_derivatives,
-    history_stride, history_limit,
-    jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
+impl FromValue for TrustRegionHessian {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "hessian",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+impl FromValue for TrustRegionSubproblem {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "subproblem",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+impl FromValue for HessianVectorDifference {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "hessian_vector_difference",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+impl FromValue for LeastSquaresLoss {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "loss",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+named_enum!(ReflectiveSubproblem { "exact" => Exact, "two-dimensional" => TwoDimensional });
+option_alias_record!(LeastSquaresOptions, "LeastSquaresOptions" {
+    "loss" => loss, "loss_scale" => loss_scale, "max_iterations" => max_iterations,
+    "max_evaluations" => max_evaluations, "gradient_tolerance" => gradient_tolerance,
+    "step_tolerance" => step_tolerance, "jacobian_step" => jacobian_step,
+    "first_derivative_stencil" => jacobian_stencil, "rank_tolerance" => rank_tolerance,
+    "retain_history" => retain_history, "retain_derivatives" => retain_derivatives,
+    "history_stride" => history_stride, "history_limit" => history_limit,
+    "jacobian_relative_points" => jacobian_relative_points, "typical_x" => typical_x,
+    "use_relative_step_size" => use_relative_step_size, "evaluation_batch_size" => evaluation_batch_size,
+    "retain_derivative_records" => retain_derivative_records });
+option_record!(DogboxOptions, "dogbox" { common, initial_radius, maximum_radius, acceptance_threshold });
+option_record!(TrustRegionReflectiveOptions, "trust-region-reflective" { common, initial_radius, maximum_radius, acceptance_threshold, subproblem });
 option_record!(GaussNewtonOptions, "gauss-newton" { common, max_backtracks, sufficient_decrease_fraction, step_contraction_factor });
 option_record!(LevenbergMarquardtOptions, "levenberg-marquardt" { common, initial_damping,
     minimum_damping, maximum_damping, damping_increase, damping_decrease, acceptance_threshold });
 option_record!(TrustRegionOptions, "TrustRegionOptions" { max_iterations, max_evaluations,
-    gradient_tolerance, gradient_step, hessian_step, typical_x, initial_radius, maximum_radius,
-    minimum_radius, acceptance_threshold, cg_tolerance, retain_history, retain_derivatives,
+    gradient_tolerance, gradient_step, hessian, hessian_step, typical_x, initial_radius, maximum_radius,
+    minimum_radius, acceptance_threshold, subproblem, cg_tolerance, gltr_tolerance, retain_history, retain_derivatives,
     history_stride, history_limit,
-    gradient_relative_points, hessian_relative_points, hessian_differences, use_relative_step_size,
+    gradient_relative_points, hessian_relative_points, hessian_differences, hessian_vector_difference, use_relative_step_size,
     evaluation_batch_size, retain_derivative_records });
 option_record!(NelderMeadOptions, "NelderMeadOptions" { max_iterations, max_evaluations,
     initial_step, point_tolerance, objective_tolerance, reflection, expansion, contraction,
     shrink, retain_history, retain_simplex, retain_trials, history_stride, history_limit,
     retain_evaluations });
 
-/// Minimize half the squared residual norm with native Gauss-Newton or Levenberg-Marquardt.
+/// Minimize a residual cost with a native nonlinear least-squares method.
 /// Optional Jacobians are residual-by-variable matrices. Return stationarity, counts, and history.
 fn least(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
-    let method =
-        designopt_core::choice!(method, ["gauss-newton", "levenberg-marquardt"]).unwrap_or(method);
-    if !matches!(method, "gauss-newton" | "levenberg-marquardt") {
-        return Err(BridgeError::invalid(
-            "method must be gauss-newton or levenberg-marquardt",
-        ));
-    }
+    const METHODS: &[&str] = &[
+        "gauss-newton",
+        "levenberg-marquardt",
+        "dogbox",
+        "trust-region-reflective",
+    ];
+    let method = designopt_core::choice!(method, METHODS).ok_or_else(|| {
+        BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+            "method", method, METHODS,
+        ))
+    })?;
     let domain = args.optional("bounds").map(bounds).transpose()?;
     let initial = Array1::read(args.required("initial_point")?)?;
     let function = args.callback("residuals")?;
@@ -196,35 +148,103 @@ fn least(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             None,
         )
     };
-    let mut observer = |record: &LeastSquaresIteration| {
-        callbacks.observe(progress.expect("supplied progress"), record.value())
-    };
     let derivative = jacobian.map(|_| &mut derivative as &mut dyn Jacobian);
-    let observer = progress.map(|_| &mut observer as &mut LeastSquaresProgressCallback<'_>);
-    let result = if method == "gauss-newton" {
-        gauss_newton(
-            &mut residual,
-            initial.view(),
-            domain.as_ref(),
-            &options::<GaussNewtonOptions>(args)?,
-            derivative,
-            observer,
-        )
-    } else {
-        levenberg_marquardt(
-            &mut residual,
-            initial.view(),
-            domain.as_ref(),
-            &options::<LevenbergMarquardtOptions>(args)?,
-            derivative,
-            observer,
-        )
+    // A partial common record must preserve the method's own probe batch default.
+    let common = args
+        .optional("options")
+        .map(|v| v.field("common"))
+        .transpose()?
+        .flatten();
+    macro_rules! run {
+        ($solve:ident, $options:ty, $iteration:ty) => {{
+            let mut controls = options::<$options>(args)?;
+            if let Some(fields) = common
+                && fields.field("evaluation_batch_size")?.is_none()
+            {
+                controls.common.evaluation_batch_size =
+                    <$options>::default().common.evaluation_batch_size;
+            }
+            let mut observer = |record: &$iteration| {
+                callbacks.observe(progress.expect("supplied progress"), record.value())
+            };
+            let observer = progress.map(|_| &mut observer as &mut dyn FnMut(&$iteration) -> bool);
+            callbacks
+                .finish($solve(
+                    &mut residual,
+                    initial.view(),
+                    domain.as_ref(),
+                    &controls,
+                    derivative,
+                    observer,
+                ))?
+                .value()
+        }};
+    }
+    let result = match method {
+        "gauss-newton" => run!(gauss_newton, GaussNewtonOptions, LeastSquaresIteration),
+        "levenberg-marquardt" => run!(
+            levenberg_marquardt,
+            LevenbergMarquardtOptions,
+            LeastSquaresIteration
+        ),
+        "dogbox" => run!(dogbox, DogboxOptions, DogboxIteration),
+        "trust-region-reflective" => run!(
+            trust_region_reflective,
+            TrustRegionReflectiveOptions,
+            TrustRegionReflectiveIteration
+        ),
+        _ => unreachable!("checked least-squares method"),
     };
-    let Value::Record(mut record) = callbacks.finish(result)?.value() else {
+    let Value::Record(mut record) = result else {
         unreachable!("result record")
     };
     record.push(("method".into(), method.value()));
     Ok(Value::Record(record))
+}
+
+/// Apply an analytic Hessian product or difference the supplied gradient along a vector.
+fn product(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let point = Array1::read(args.required("point")?)?;
+    let vector = Array1::read(args.required("vector")?)?;
+    let domain = args.optional("bounds").map(bounds).transpose()?;
+    let base = args
+        .optional("gradient_at_point")
+        .map(Array1::read)
+        .transpose()?;
+    let difference = args
+        .optional("difference")
+        .map(HessianVectorDifference::read)
+        .transpose()?
+        .unwrap_or_default();
+    let analytic = args
+        .optional("hessian_vector_function")
+        .map(Value::as_callback)
+        .transpose()?;
+    let gradient = args
+        .optional("gradient")
+        .map(Value::as_callback)
+        .transpose()?;
+    let callbacks = Callbacks::new(context);
+    let mut apply = |x: ArrayView1<'_, f64>, v: ArrayView1<'_, f64>| {
+        callbacks.call(
+            analytic.expect("supplied product"),
+            vec![x.value(), v.value()],
+            None,
+        )
+    };
+    let mut probe = |x: ArrayView1<'_, f64>| {
+        callbacks.call(gradient.expect("supplied gradient"), vec![x.value()], None)
+    };
+    let result = hessian_vector_product(
+        point.view(),
+        vector.view(),
+        analytic.map(|_| &mut apply as &mut HessianVectorFunction<'_>),
+        gradient.map(|_| &mut probe as &mut dyn Gradient),
+        base.as_ref().map(|x| x.view()),
+        domain.as_ref(),
+        difference,
+    );
+    Ok(callbacks.finish(result)?.value())
 }
 
 /// Minimize a finite scalar with the native truncated conjugate-gradient trust model.
@@ -246,6 +266,10 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .transpose()?;
     let hessian = args
         .optional("hessian")
+        .map(Value::as_callback)
+        .transpose()?;
+    let product = args
+        .optional("hessian_vector_function")
         .map(Value::as_callback)
         .transpose()?;
     let progress = args
@@ -296,6 +320,14 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     };
     let gradient_hook = gradient.map(|_| &mut derivative as &mut dyn Gradient);
     let hessian_hook = hessian.map(|_| &mut second as &mut dyn Hessian);
+    let mut apply = |x: ArrayView1<'_, f64>, v: ArrayView1<'_, f64>| {
+        callbacks.call(
+            product.expect("supplied product"),
+            vec![x.value(), v.value()],
+            None,
+        )
+    };
+    let product_hook = product.map(|_| &mut apply as &mut HessianVectorFunction<'_>);
     let progress_hook = progress.map(|_| &mut observer as &mut TrustRegionProgressCallback<'_>);
     // With constraints, the native method minimizes the merit of the evaluation policy and qualifies the design.
     let result = match nonlinear.as_mut() {
@@ -308,6 +340,7 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &policy,
             gradient_hook,
             hessian_hook,
+            product_hook,
             progress_hook,
         ),
         None => trust_region(
@@ -317,6 +350,7 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &settings,
             gradient_hook,
             hessian_hook,
+            product_hook,
             progress_hook,
         ),
     };
@@ -385,8 +419,25 @@ pub(super) fn register(registry: &mut Registry) {
                 k("progress", K::Any, "None"),
             ]
         },
-        "Minimize half the squared finite residual norm. Select gauss-newton or levenberg-marquardt. Only verified projected J.T*r stationarity gives success. Return counts and optional diagnostics.",
+        "Minimize a residual cost with gauss-newton, levenberg-marquardt, dogbox or trust-region-reflective. In common, loss is linear (default), huber, soft-l1, cauchy or arctan. Positive finite loss_scale defaults to 1. The reflective method tests a scaled gradient inside the bounds. Other methods test the projected gradient. Dogbox and reflective trials take initial_radius, maximum_radius and acceptance_threshold. Reflective subproblem is exact (default) or two-dimensional.",
         least,
+    );
+    add(
+        registry,
+        "hessian_vector_product",
+        const {
+            &[
+                p("point", K::RealArray),
+                p("vector", K::RealArray),
+                k("hessian_vector_function", K::Any, "None"),
+                k("gradient", K::Any, "None"),
+                k("gradient_at_point", K::Any, "None"),
+                k("bounds", K::Any, "None"),
+                k("difference", K::Text, "one-sided"),
+            ]
+        },
+        "Apply the Hessian to a finite vector. Supply either hessian_vector_function(point, vector) or gradient(point). Gradient differences use one-sided or central probes inside bounds. A cached gradient_at_point saves a call.",
+        product,
     );
     add(
         registry,
@@ -399,6 +450,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
                 k("gradient", K::Any, "None"),
                 k("hessian", K::Any, "None"),
+                k("hessian_vector_function", K::Any, "None"),
                 k("progress", K::Any, "None"),
                 k("constraints", K::Any, "None"),
                 k("inequality_tolerances", K::Any, "None"),
@@ -406,7 +458,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Native truncated-CG trust-region optimization. Derivative scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history. Options include gradient_relative_points, hessian_relative_points, hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences), use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals. options.evaluation and tolerances without constraints fail.",
+        "Trust-region optimization. options.subproblem selects steihaug-cg (default), dogleg, more-sorensen or gltr. Dogleg and more-sorensen need a dense model. Dogleg reports subproblem_fallback when Cholesky fails. For more-sorensen, ball_optimal checks the actual step. For gltr, gltr_tolerance controls the Lanczos residual test and subspace_converged refers only to the reduced problem. Supply hessian_vector_function(point, vector) or set options.hessian_vector_difference to one-sided or central with a gradient callback for matrix-free trials. Gradient and dense Hessian scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history. Options include gradient_relative_points, hessian_relative_points, hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences), use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals. options.evaluation and tolerances without constraints fail.",
         trust,
     );
     add(

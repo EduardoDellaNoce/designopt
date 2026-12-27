@@ -6,8 +6,8 @@
 use designopt_core::Result;
 use designopt_point::differentiation::Hessian;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient,
-    modified_newton, quasi_newton, steepest_descent,
+    ConjugateGradientOptions, GradientCallbacks, LocalOptions, ModifiedNewtonOptions,
+    QuasiNewtonOptions, conjugate_gradient, modified_newton, quasi_newton, steepest_descent,
 };
 use designopt_point::trust_region::{TrustRegionOptions, trust_region};
 use designopt_point::{Gradient, LimitedMemoryBfgsOptions, PointBounds, limited_memory_bfgs};
@@ -62,6 +62,7 @@ fn supplied_analytic_callbacks_report_zero_attempts_before_the_first_derivative(
                         Some(&mut gradient as &mut dyn Gradient),
                         Some(&mut hessian as &mut dyn Hessian),
                         None,
+                        None,
                     )?
                     .counts
                 }
@@ -91,7 +92,10 @@ fn supplied_analytic_callbacks_report_zero_attempts_before_the_first_derivative(
                                 &mut objective,
                                 array![1.0].view(),
                                 &bounds,
-                                &options,
+                                &ConjugateGradientOptions {
+                                    local: options,
+                                    ..Default::default()
+                                },
                                 callbacks,
                                 None,
                             )?

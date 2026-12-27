@@ -3,13 +3,15 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::cell::Cell;
+
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use super::{ModelCalls, NonlinearConstraints};
 use crate::accounting::{EvaluationBudget, EvaluationLedger};
 use crate::evaluation::{CountedObjective, validate_point};
-use crate::merit::{EvaluationOptions, merit_record};
+use crate::merit::{EvaluationOptions, ObjectiveEvaluation, merit_record};
 use crate::results::{ObservationWitness, QualificationEvidence, qualify_result};
 use crate::{EvaluationCounts, Objective, OptimizationStatus, PointBounds};
 
@@ -107,6 +109,52 @@ pub(crate) fn minimize_merit<R>(
     core: impl FnOnce(&mut CountedObjective<'_>) -> Result<R>,
     outcome: impl FnOnce(&R) -> CoreOutcome,
 ) -> Result<(R, MeritQualification)> {
+    minimize_merit_with_records(
+        objective,
+        bounds,
+        constraints,
+        max_evaluations,
+        evaluation,
+        None,
+        core,
+        outcome,
+    )
+}
+
+/// Preserve a trial observation while a gradient callback or a difference sweep evaluates probes.
+#[derive(Default)]
+pub(crate) struct MeritRecords {
+    latest: Cell<Option<ObjectiveEvaluation>>,
+    probing: Cell<bool>,
+}
+
+impl MeritRecords {
+    /// Suppress decomposition during probes. Disabled penalty policies then stay inactive.
+    pub(crate) fn skip_probes(&self, probing: bool) {
+        self.probing.set(probing);
+    }
+
+    /// Take the latest trial record once.
+    pub(crate) fn take(&self) -> Option<ObjectiveEvaluation> {
+        self.latest.take()
+    }
+}
+
+/// Run [`minimize_merit`] and optionally expose the last evaluated trial to the core.
+///
+/// With `records`, each trial includes the penalty and barrier decomposition. Take
+/// the record before the next trial. Retention costs no extra model rows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn minimize_merit_with_records<R>(
+    objective: &mut dyn Objective,
+    bounds: &PointBounds,
+    constraints: &mut NonlinearConstraints<'_>,
+    max_evaluations: Option<usize>,
+    evaluation: &EvaluationOptions,
+    records: Option<&MeritRecords>,
+    core: impl FnOnce(&mut CountedObjective<'_>) -> Result<R>,
+    outcome: impl FnOnce(&R) -> CoreOutcome,
+) -> Result<(R, MeritQualification)> {
     evaluation.validate()?;
     constraints.tolerances.validate()?;
     if constraints.rows_known()
@@ -143,6 +191,7 @@ pub(crate) fn minimize_merit<R>(
                 return Ok(None);
             };
             let mut merits = Array1::zeros(values.len());
+            let capture = records.filter(|records| !records.probing.get());
             for (row, (value, residuals)) in values.iter().enumerate() {
                 let point = points.row(row);
                 let record = merit_record(
@@ -150,7 +199,7 @@ pub(crate) fn minimize_merit<R>(
                     ArrayView1::from(std::slice::from_ref(value)),
                     Some(residuals),
                     evaluation,
-                    false,
+                    capture.is_some(),
                 )?;
                 merits[row] = record.objective;
                 // `validate_point` has checked the box, so the residuals decide the verdict.
@@ -163,6 +212,9 @@ pub(crate) fn minimize_merit<R>(
                         residuals.feasible(&calls.constraints.tolerances)?,
                         Some(residuals.violation()),
                     )?);
+                }
+                if let Some(records) = capture {
+                    records.latest.set(Some(record));
                 }
             }
             Ok(Some(merits))

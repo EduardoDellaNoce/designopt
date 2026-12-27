@@ -1,0 +1,136 @@
+{
+  "description": "DesignOptPy laplace_crossover for equal parents and power_mutation at upper and fixed bounds with a single allowed integer. Outputs and validation failures are exact for any random draws.",
+  "cases": [
+    {
+      "operator": "laplace_crossover",
+      "parent_one": [
+        [
+          1.25,
+          -2.0
+        ],
+        [
+          -4.25,
+          1.0
+        ]
+      ],
+      "parent_two": [
+        [
+          1.25,
+          -2.0
+        ],
+        [
+          -4.25,
+          1.0
+        ]
+      ],
+      "integer_variables": [
+        1
+      ],
+      "scale": 0.15,
+      "child_one": [
+        [
+          1.25,
+          -2.0
+        ],
+        [
+          -4.25,
+          1.0
+        ]
+      ],
+      "child_two": [
+        [
+          1.25,
+          -2.0
+        ],
+        [
+          -4.25,
+          1.0
+        ]
+      ]
+    },
+    {
+      "operator": "laplace_crossover",
+      "parent_one": [
+        [
+          1.25,
+          -2.0
+        ],
+        [
+          -4.25,
+          1.0
+        ]
+      ],
+      "parent_two": [
+        [
+          1.25,
+          -2.0
+        ],
+        [
+          -4.25,
+          1.0
+        ]
+      ],
+      "integer_variables": [
+        1
+      ],
+      "scale": 0.0,
+      "error": "ValueError"
+    },
+    {
+      "operator": "power_mutation",
+      "parents": [
+        [
+          2.0,
+          -0.75,
+          3.0
+        ]
+      ],
+      "lower": [
+        0.0,
+        -1.25,
+        3.0
+      ],
+      "upper": [
+        2.0,
+        -0.75,
+        3.0
+      ],
+      "integer_variables": [
+        1
+      ],
+      "integer_exponent": 4.0,
+      "children": [
+        [
+          2.0,
+          -1.0,
+          3.0
+        ]
+      ]
+    },
+    {
+      "operator": "power_mutation",
+      "parents": [
+        [
+          2.0,
+          -0.75,
+          3.0
+        ]
+      ],
+      "lower": [
+        0.0,
+        -1.25,
+        3.0
+      ],
+      "upper": [
+        2.0,
+        -0.75,
+        3.0
+      ],
+      "integer_variables": [
+        1
+      ],
+      "integer_exponent": -0.5,
+      "error": "ValueError"
+    }
+  ]
+}

@@ -8,19 +8,19 @@ use crate::{
 use designopt_point::programming::*;
 use ndarray::{Array1, Array2};
 
-option_record!(SimplexOptions, "simplex" { pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history,
+evidence_record!(SimplexBasis);
+read_record!(SimplexBasis {
+    columns,
+    at_upper,
+    inequality_count
+});
+option_record!(SimplexOptions, "simplex" { warm_start, pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history,
     retain_tableau, history_limit });
 option_record!(ActiveSetOptions, "active-set" { max_iterations, feasibility_max_iterations,
     feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history,
     lagrange_tolerance });
 named_enum!(TangentBasis { "gram-schmidt" => GramSchmidt, "householder" => Householder });
-value_record!(InfeasibilityCandidate {
-    separation,
-    inequality_multipliers,
-    equality_multipliers,
-    contradiction,
-    stationarity_residual
-});
+evidence_record!(InfeasibilityCandidate);
 read_record!(InfeasibilityCandidate {
     separation,
     inequality_multipliers,
@@ -29,6 +29,7 @@ read_record!(InfeasibilityCandidate {
     stationarity_residual
 });
 value_record!(SimplexOptions {
+    warm_start,
     max_iterations,
     pivot_rule,
     feasibility_tolerance,
@@ -47,20 +48,8 @@ value_record!(ActiveSetOptions {
     lagrange_tolerance,
     retain_history
 });
-value_record!(LinearConstraints {
-    inequality_matrix,
-    inequality_rhs,
-    equality_matrix,
-    equality_rhs
-});
-value_record!(KktEvidence {
-    primal_residual,
-    stationarity_residual,
-    dual_residual,
-    complementarity_residual,
-    dual_lower_bound,
-    duality_gap
-});
+evidence_record!(LinearConstraints);
+evidence_record!(KktEvidence);
 read_record!(KktEvidence {
     primal_residual,
     stationarity_residual,
@@ -69,16 +58,37 @@ read_record!(KktEvidence {
     dual_lower_bound,
     duality_gap
 });
-value_record!(ProgramIteration {
-    iteration,
-    phase,
-    point,
-    objective_value,
-    active_inequalities,
-    basis,
-    step_size,
-    tableau
+option_record!(QuadraticInteriorPointOptions, "interior-point" { max_iterations, tolerance, step_fraction, history_stride, history_limit, retain_history, print_progress });
+option_record!(AdmmOptions, "admm" { max_iterations, rho, adaptive_rho, sigma, relaxation, absolute_tolerance, relative_tolerance, polish, tolerance, retain_history, history_stride, history_limit, print_progress });
+read_record!(QuadraticInteriorPointIteration {
+    primal_residual,
+    dual_residual,
+    tau,
+    kappa,
+    complementarity,
+    centering,
+    step_length,
+    subproblems,
+    elapsed_seconds
 });
+read_record!(AdmmIteration {
+    rho,
+    primal_residual,
+    dual_residual,
+    primal_limit,
+    dual_limit,
+    subproblems,
+    elapsed_seconds
+});
+read_record!(QuadraticOptimalityCertificate {
+    primal_feasible,
+    minimum_change_bound,
+    duality_gap,
+    dual_lower_bound,
+    certified
+});
+evidence_record!(QuadraticOptimalityCertificate);
+evidence_record!(ProgramIteration);
 impl FromValue for ProgramIteration {
     /// Read the listed keys of a host pivot record exactly as `read_record!` does.
     ///
@@ -86,12 +96,27 @@ impl FromValue for ProgramIteration {
     /// so a forwarded native record keeps its tableau. Native code does not interpret a host tableau.
     fn read(value: &Value) -> BridgeResult<Self> {
         Ok(Self {
+            interior_point: value
+                .field("interior_point")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
+            admm: value
+                .field("admm")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
             iteration: FromValue::read(field(value, "iteration")?)?,
             phase: FromValue::read(field(value, "phase")?)?,
             point: FromValue::read(field(value, "point")?)?,
             objective_value: FromValue::read(field(value, "objective_value")?)?,
             active_inequalities: FromValue::read(field(value, "active_inequalities")?)?,
             basis: FromValue::read(field(value, "basis")?)?,
+            at_upper: value
+                .field("at_upper")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
             step_size: FromValue::read(field(value, "step_size")?)?,
             tableau: value
                 .field("tableau")?
@@ -101,11 +126,7 @@ impl FromValue for ProgramIteration {
         })
     }
 }
-value_record!(InfeasibilityCertificate {
-    inequality_multipliers,
-    equality_multipliers,
-    contradiction
-});
+evidence_record!(InfeasibilityCertificate);
 read_record!(InfeasibilityCertificate {
     inequality_multipliers,
     equality_multipliers,
@@ -120,6 +141,16 @@ impl FromValue for ProgramResult {
     fn read(value: &Value) -> BridgeResult<Self> {
         Ok(Self {
             point: FromValue::read(field(value, "point")?)?,
+            basis: value
+                .field("basis")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
+            tableau: value
+                .field("tableau")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
             initial_point: FromValue::read(field(value, "initial_point")?)?,
             preparation_result: FromValue::read(field(value, "preparation_result")?)?,
             preparation_program: FromValue::read(field(value, "preparation_program")?)?,
@@ -137,6 +168,31 @@ impl FromValue for ProgramResult {
             upper_bound_multipliers: FromValue::read(field(value, "upper_bound_multipliers")?)?,
             active_inequalities: FromValue::read(field(value, "active_inequalities")?)?,
             evidence: FromValue::read(field(value, "evidence")?)?,
+            subproblems: value
+                .field("subproblems")?
+                .map(usize::read)
+                .transpose()?
+                .unwrap_or_default(),
+            primal_residual: value
+                .field("primal_residual")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
+            dual_residual: value
+                .field("dual_residual")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
+            dual_infeasibility_ray: value
+                .field("dual_infeasibility_ray")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
+            optimality_certificate: value
+                .field("optimality_certificate")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
             unbounded_ray: FromValue::read(field(value, "unbounded_ray")?)?,
             infeasibility_certificate: FromValue::read(field(value, "infeasibility_certificate")?)?,
             minimum_scaled_eigenvalue: FromValue::read(field(value, "minimum_scaled_eigenvalue")?)?,
@@ -204,6 +260,8 @@ impl ToValue for ProgramResult {
             initial_point,
             preparation_program,
             preparation_result,
+            basis,
+            tableau,
             objective_value,
             status,
             success,
@@ -218,6 +276,11 @@ impl ToValue for ProgramResult {
             upper_bound_multipliers,
             active_inequalities,
             evidence,
+            subproblems,
+            primal_residual,
+            dual_residual,
+            dual_infeasibility_ray,
+            optimality_certificate,
             unbounded_ray,
             infeasibility_certificate,
             infeasibility_candidates,
@@ -273,6 +336,7 @@ fn linear_new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     )?;
     program.constraints = constraints;
     program.constant = optional::<f64>(args, "constant")?.unwrap_or(0.0);
+    program.integer_variables = optional(args, "integer_variables")?.unwrap_or_default();
     program.validate()?;
     Ok(program.value())
 }
@@ -299,6 +363,7 @@ object_getter!(linear_lower, LinearProgram, bounds.lower);
 object_getter!(linear_upper, LinearProgram, bounds.upper);
 object_getter!(linear_constant, LinearProgram, constant);
 object_getter!(linear_constraints, LinearProgram, constraints);
+object_getter!(linear_integers, LinearProgram, integer_variables);
 object_getter!(quadratic_coefficients, QuadraticProgram, quadratic);
 object_getter!(quadratic_linear, QuadraticProgram, linear);
 object_getter!(quadratic_lower, QuadraticProgram, bounds.lower);
@@ -306,21 +371,83 @@ object_getter!(quadratic_upper, QuadraticProgram, bounds.upper);
 object_getter!(quadratic_constant, QuadraticProgram, constant);
 object_getter!(quadratic_constraints, QuadraticProgram, constraints);
 
-/// Solve an owned dense linear program through native two-phase simplex.
-fn linear_solve(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+/// Select simplex or solve the linear model with zero curvature.
+fn linear_solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let program = LinearProgram::read(args.required("program")?)?;
-    Ok(solve_linear_program(&program, &options::<SimplexOptions>(args)?)?.value())
+    let method = optional::<String>(args, "method")?;
+    let progress = args
+        .optional("progress")
+        .map(Value::as_callback)
+        .transpose()?;
+    let callbacks = Callbacks::new(context);
+    let mut observer = |step: &ProgramIteration| {
+        progress.is_some_and(|host| callbacks.observe(host, step.value()))
+    };
+    let result = match designopt_core::choice!(
+        method.as_deref().unwrap_or("simplex"),
+        ["simplex", "interior-point"]
+    ) {
+        Some("simplex") if progress.is_some() => {
+            return Err(BridgeError::invalid(
+                "linear program progress requires method='interior-point'",
+            ));
+        }
+        Some("simplex") => solve_linear_program(&program, &options::<SimplexOptions>(args)?),
+        Some("interior-point") => solve_linear_interior_point_with_progress(
+            &program,
+            &options::<QuadraticInteriorPointOptions>(args)?,
+            &mut observer,
+        ),
+        _ => {
+            return Err(BridgeError::invalid(
+                "method must be simplex or interior-point",
+            ));
+        }
+    };
+    Ok(callbacks.finish(result)?.value())
 }
-/// Solve an owned convex quadratic model with native active-set and feasibility-repair steps.
-fn quadratic_solve(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+/// Select a convex program solver and return the evidence in original units.
+fn quadratic_solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let program = QuadraticProgram::read(args.required("program")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
-    Ok(solve_quadratic_program(
-        &program,
-        initial.view(),
-        &options::<ActiveSetOptions>(args)?,
-    )?
-    .value())
+    let method = optional::<String>(args, "method")?;
+    let progress = args
+        .optional("progress")
+        .map(Value::as_callback)
+        .transpose()?;
+    let callbacks = Callbacks::new(context);
+    let mut observer = |step: &ProgramIteration| {
+        progress.is_some_and(|host| callbacks.observe(host, step.value()))
+    };
+    let result = match designopt_core::choice!(
+        method.as_deref().unwrap_or("active-set"),
+        ["active-set", "interior-point", "admm"]
+    ) {
+        Some("active-set") => solve_quadratic_program_with_progress(
+            &program,
+            initial.view(),
+            &options::<ActiveSetOptions>(args)?,
+            &mut observer,
+        ),
+        Some("interior-point") => solve_quadratic_program_with_progress(
+            &program,
+            initial.view(),
+            &options::<QuadraticInteriorPointOptions>(args)?,
+            &mut observer,
+        ),
+        Some("admm") => solve_quadratic_program_with_progress(
+            &program,
+            initial.view(),
+            &options::<AdmmOptions>(args)?,
+            &mut observer,
+        ),
+        _ => {
+            return Err(BridgeError::invalid(
+                "method must be active-set, interior-point or admm",
+            ));
+        }
+    };
+    Ok(callbacks.finish(result)?.value())
 }
 
 /// Evaluate the native parameterized Ackley function on finite sample-major rows.
@@ -374,7 +501,7 @@ pub(super) fn register(registry: &mut Registry) {
             constructor: Some(Operation {
                 name: "LinearProgram",
                 family: "point",
-                doc: "Own finite coefficients and outward-infinite ordered bounds.",
+                doc: "Own coefficients and bounds. integer_variables lists distinct zero-based integer coordinates.",
                 params: const {
                     &[
                         p("linear", K::RealArray),
@@ -382,6 +509,7 @@ pub(super) fn register(registry: &mut Registry) {
                         p("upper", K::RealArray),
                         k("constraints", K::Any, "None"),
                         k("constant", K::Real, "0.0"),
+                        k("integer_variables", K::Any, "None"),
                     ]
                 },
                 run: linear_new,
@@ -413,6 +541,11 @@ pub(super) fn register(registry: &mut Registry) {
                     doc: "Original affine matrices and right sides.",
                     get: linear_constraints,
                 },
+                Getter {
+                    name: "integer_variables",
+                    doc: "Zero-based indices of integer variables.",
+                    get: linear_integers,
+                },
             ],
         })
         .expect("unique LinearProgram");
@@ -430,8 +563,15 @@ pub(super) fn register(registry: &mut Registry) {
     add(
         registry,
         "solve_linear_program",
-        const { &[p("program", K::Object), k("options", K::Any, "None")] },
-        "Native two-phase simplex. Return numerical primal/dual evidence, preparation, infeasibility certificate or unbounded ray, time, and history.",
+        const {
+            &[
+                p("program", K::Object),
+                k("options", K::Any, "None"),
+                k("method", K::Text, "simplex"),
+                k("progress", K::Any, "None"),
+            ]
+        },
+        "Use method=simplex (default) or interior-point with a zero Hessian. For interior-point, progress(record) observes all steps and returns true to stop. Return numerical primal/dual evidence, preparation, infeasibility certificate or unbounded ray, time, and history.",
         linear_solve,
     );
     add(
@@ -442,9 +582,11 @@ pub(super) fn register(registry: &mut Registry) {
                 p("program", K::Object),
                 p("initial_point", K::RealArray),
                 k("options", K::Any, "None"),
+                k("method", K::Text, "active-set"),
+                k("progress", K::Any, "None"),
             ]
         },
-        "Native convex active-set solve with optional simplex preparation. Return original-model Karush-Kuhn-Tucker evidence. Feasibility alone is not success.",
+        "Use method=active-set (default), interior-point or admm. progress(record) observes all quadratic steps and returns true to stop. ADMM residual convergence alone does not certify optimality. Return original-model Karush-Kuhn-Tucker evidence. Feasibility alone is not success.",
         quadratic_solve,
     );
     add(

@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from designoptrs import (
     ConstraintResiduals, DesignBox, LinearProgram, brute_force_sampling, find_feasible_start, nelder_mead,
     optimize_constrained, optimize_gradient, optimize_least_squares, optimize_population, solve_linear_program,
-    trust_region,
+    hessian_vector_product, trust_region,
 )
 from designoptrs.contracts import (
     ConstrainedCommonOptions, LocalOptions, ModifiedNewtonOptions, SqpOptions, TrustRegionOptions,
@@ -58,6 +58,35 @@ class PointDerivativeControls(unittest.TestCase):
             optimize_gradient("quasi-newton", bowl, [0.0, 0.0], bounds, options=newton)
         with self.assertRaisesRegex(ValueError, "curvature_tolerance requires method=quasi-newton"):
             optimize_gradient("steepest-descent", bowl, [0.0, 0.0], bounds, options={"curvature_tolerance": 1e-10})
+
+    def test_matrix_free_product_and_trust_region_counts(self) -> None:
+        """The native product and trust-region callbacks receive separate point and vector arguments."""
+        bounds = DesignBox([-2.0], [2.0])
+
+        def gradient(x: FloatArray) -> FloatArray:
+            """Return the derivative of the squared norm."""
+            return 2.0 * x
+
+        def product(x: FloatArray, v: FloatArray) -> FloatArray:
+            """Apply the constant Hessian to the supplied direction."""
+            self.assertEqual(x.shape, v.shape)
+            return 2.0 * v
+
+        np.testing.assert_array_equal(
+            hessian_vector_product([1.0], [3.0], hessian_vector_function=product), [6.0]
+        )
+        np.testing.assert_allclose(
+            hessian_vector_product([1.0], [3.0], gradient=gradient, bounds=bounds), [6.0]
+        )
+        for callback, options in ((product, {}), (None, {"hessian_vector_difference": "central"})):
+            result = trust_region(
+                lambda x: float(x @ x), [1.0], bounds, gradient=gradient,
+                hessian_vector_function=callback, options=options,
+            )
+            self.assertTrue(result["success"])
+            self.assertEqual(result["counts"]["hessian_vector_products"], 1)
+            self.assertEqual(result["counts"]["gradient"], 2 if callback else 4)
+            self.assertIsNone(result["history"][0]["hessian"])
 
     def test_hessian_differences_reaches_modified_newton_and_trust_region(self) -> None:
         """The two-probe Hessian choice evaluates fewer objective rows; a wrong name or method raises ValueError."""

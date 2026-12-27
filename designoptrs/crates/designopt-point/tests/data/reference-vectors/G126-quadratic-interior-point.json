@@ -1,0 +1,81 @@
+{
+  "description": "DesignOptPy homogeneous interior-point solver for (x - 2)^2 subject to x <= 1, starting at zero with default options. The upper bound is the only inequality.",
+  "status": "optimal",
+  "success": true,
+  "feasible": true,
+  "point": [
+    0.9999999991420536
+  ],
+  "objective_value": 1.0000000017158928,
+  "subproblems": 5,
+  "upper_multiplier": 2.0000000017158928,
+  "duality_gap": 1.7158927626836788e-09,
+  "dual_lower_bound": 1.0,
+  "history": [
+    {
+      "point": [
+        0.8109432234432236
+      ],
+      "objective_value": 1.4138560178755917,
+      "tau": 1.0,
+      "kappa": 0.0050000000000000044,
+      "centering": 0.0013717421124828536,
+      "step_length": 0.9963667582417582,
+      "complementarity": 0.05869981032970384,
+      "primal_residual": 0.0,
+      "dual_residual": 0.0
+    },
+    {
+      "point": [
+        0.9932481130707129
+      ],
+      "objective_value": 1.01354936183568,
+      "tau": 1.0000000000000009,
+      "kappa": 8.542906521930536e-05,
+      "centering": 0.0014553550469664335,
+      "step_length": 1.0,
+      "complementarity": 0.0017420832592079001,
+      "primal_residual": 0.0,
+      "dual_residual": 4.440892098500626e-16
+    },
+    {
+      "point": [
+        0.9999656821623852
+      ],
+      "objective_value": 1.0000686368529434,
+      "tau": 1.0000000000000577,
+      "kappa": 4.271453260965355e-07,
+      "centering": 2.689965816270084e-07,
+      "step_length": 0.9950054580244264,
+      "complementarity": 8.793326495222236e-06,
+      "primal_residual": 0.0,
+      "dual_residual": 4.440892098500626e-16
+    },
+    {
+      "point": [
+        0.9999998284107315
+      ],
+      "objective_value": 1.0000003431785665,
+      "tau": 1.0000000000096687,
+      "kappa": 2.1357266304826732e-09,
+      "centering": 3.753103139967652e-14,
+      "step_length": 0.9949999999959633,
+      "complementarity": 4.396518779249819e-08,
+      "primal_residual": 0.0,
+      "dual_residual": 0.0
+    },
+    {
+      "point": [
+        0.9999999991420536
+      ],
+      "objective_value": 1.0000000017158928,
+      "tau": 1.0000000010173993,
+      "kappa": 1.0678633152413548e-11,
+      "centering": 4.692815921638087e-21,
+      "step_length": 0.9949999994961348,
+      "complementarity": 2.19825902566942e-10,
+      "primal_residual": 0.0,
+      "dual_residual": 0.0
+    }
+  ]
+}

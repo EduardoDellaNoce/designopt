@@ -224,8 +224,10 @@ fn method_hooks_must_match_the_method() {
         matches!(result, Err(DesignOptError::InvalidInput(ref message)) if message.contains("modified-newton"))
     );
     assert_eq!((objective_calls, constraint_calls), (0, 0));
-    let mut coefficient =
-        |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| -> Result<f64> { Ok(0.0) };
+    let mut coefficient = |_: ArrayView1<'_, f64>,
+                           _: ArrayView1<'_, f64>,
+                           _: ArrayView1<'_, f64>|
+     -> Result<f64> { Ok(0.0) };
     let (result, objective_calls, _) = run_merit(
         GradientMethodOptions::QuasiNewton(QuasiNewtonOptions::default()),
         1.0,
@@ -310,6 +312,7 @@ fn trust_region_rejects_infinite_trial_merits_at_any_objective_magnitude() -> Re
         Some(&mut gradient),
         Some(&mut hessian),
         None,
+        None,
     )?;
     assert_eq!(result.point, array![0.46875], "{result:?}");
     assert_eq!(
@@ -368,6 +371,7 @@ fn trust_region_rejects_infinite_trial_merits_at_any_objective_magnitude() -> Re
         Some(&mut gradient),
         Some(&mut hessian),
         None,
+        None,
     )?;
     assert_eq!(result.initial_objective_value, Some(f64::INFINITY));
     assert_eq!(result.status, OptimizationStatus::Converged, "{result:?}");
@@ -398,6 +402,7 @@ fn family_entry_points_report_the_infeasible_merit_minimum() -> Result<()> {
                 &mut constraints,
                 &TrustRegionOptions::default(),
                 &penalty(),
+                None,
                 None,
                 None,
                 None,

@@ -1,12 +1,21 @@
 """Protect native line evidence and the safe owned-point custom-search generator protocol."""
 
 from collections.abc import Generator
-from typing import TypedDict
+from typing import Literal, TypedDict
 import unittest
 
 import numpy as np
 
-from designoptrs import ConstraintResiduals, DesignBox, backtracking_search, golden_section_search, optimize_gradient
+from designoptrs import (
+    ConstraintResiduals,
+    DesignBox,
+    approximate_wolfe_search,
+    backtracking_search,
+    golden_section_search,
+    limited_memory_bfgs,
+    optimize_gradient,
+    strong_wolfe_search,
+)
 from designoptrs.contracts import CustomLineSearchSelection, FloatArray
 
 
@@ -19,6 +28,61 @@ class Selection(TypedDict):
 
 class NativeLineSearchBehavior(unittest.TestCase):
     """Check actual work, selected endpoints, optional values, and original callback failures."""
+
+    def test_wolfe_evidence_and_gradient_errors_reach_the_caller(self) -> None:
+        """A known initial slope saves a callback. Retention does not change the acceptance evidence."""
+        def scalar(point: FloatArray) -> float:
+            return float(point[0] ** 2)
+
+        def gradient(point: FloatArray) -> FloatArray:
+            return np.array([2.0 * point[0]])
+
+        for search, reason in ((strong_wolfe_search, "strong-wolfe"), (approximate_wolfe_search, "wolfe")):
+            result = search(scalar, [1.0], [-1.0], 2.0, trial_gradient=gradient,
+                directional_derivative=-2.0, options={"retain_history": False})
+            self.assertEqual(result["acceptance_condition"], reason)
+            self.assertEqual(result["n_gradient_evaluations"], 1)
+            self.assertEqual(result["history"], [])
+            settings = result["wolfe_options"]
+            trial = result["accepted_trial"]
+            assert settings is not None and trial is not None
+            self.assertFalse(settings["retain_history"])
+            self.assertEqual(trial["directional_derivative"], 0.0)
+
+        sentinel = LookupError("trial gradient failed")
+
+        def fail(point: FloatArray) -> FloatArray:
+            raise sentinel
+
+        with self.assertRaises(LookupError) as caught:
+            strong_wolfe_search(scalar, [1.0], [-1.0], 2.0, trial_gradient=fail)
+        self.assertIs(caught.exception, sentinel)
+
+        result_bfgs = limited_memory_bfgs(scalar, [1.0], DesignBox([-2.0], [2.0]), gradient=gradient,
+            options={"line_search": {"kind": "approximate-wolfe-search"}})
+        self.assertTrue(result_bfgs["success"])
+        self.assertEqual(result_bfgs["history"][0]["line_search"]["acceptance_condition"], "wolfe")
+
+    def test_custom_gradient_probe_reuses_the_accepted_derivative(self) -> None:
+        """The custom generator can inspect the derivative without exposing the solver's gradient buffer."""
+        def search(point: FloatArray, direction: FloatArray, maximum_step: float) -> Generator[
+            FloatArray | tuple[Literal["trial_gradient"], FloatArray], float | FloatArray, Selection
+        ]:
+            trial = point + 0.5 * direction
+            yield trial
+            derivative = yield ("trial_gradient", trial)
+            assert isinstance(derivative, np.ndarray)
+            np.testing.assert_array_equal(derivative, [0.0])
+            derivative[:] = 99.0
+            return {"step_size": 0.5, "converged": True}
+
+        result = optimize_gradient("quasi-newton", lambda x: float(x[0] ** 2), [1.0],
+            DesignBox([-2.0], [2.0]), gradient=lambda x: np.array([2.0 * x[0]]), line_search=search)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["counts"]["gradient"], 2)
+        line = result["history"][0]["line_search"]
+        assert line is not None
+        self.assertEqual(line["n_gradient_evaluations"], 1)
 
     def test_standalone_search_evaluates_its_final_selection_and_counts_actual_work(self) -> None:
         """The final interpolation scalar provides selection evidence in both result and trace."""
@@ -139,6 +203,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
         self.assertEqual(record["phase"], "fixture_proposal")
         self.assertEqual(record["iteration"], 7)
         self.assertIsNone(record["objective_value"])
+        self.assertIsInstance(record["working_interval"], tuple)
         self.assertEqual(record["working_interval"][0], 0.0)
 
         def incorrect_count(point: FloatArray, direction: FloatArray, maximum_step: float) -> CustomLineSearchSelection:

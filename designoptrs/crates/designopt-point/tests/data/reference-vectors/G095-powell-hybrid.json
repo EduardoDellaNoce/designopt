@@ -1,0 +1,348 @@
+{
+  "description": "EquationProblem, PowellHybridOptions and powell_hybrid. Analytic slopes for 1 + x**2 check rejection, restart and ties. Numerical slopes for x - 1 test bounded checks. Compare counts, order, flags, text and zero exactly. Allow 1e-12 relative error for floating-point arithmetic.",
+  "cases": [
+    {
+      "initial_design": [
+        0.25
+      ],
+      "initial_radius": 1.0,
+      "max_evaluations": 4,
+      "max_iterations": 3,
+      "restart_after": 2,
+      "evaluation_batch_size": 1,
+      "residual": "1 + x**2",
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 3,
+      "counts": {
+        "objective": 4,
+        "objective_batches": 4,
+        "gradient": 2,
+        "subproblems": 3
+      },
+      "point": [
+        0.125
+      ],
+      "final_residuals": [
+        1.015625
+      ],
+      "residual_norm": 1.015625,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.25
+          ],
+          "jacobian": [
+            [
+              0.5
+            ]
+          ],
+          "jacobian_refreshed": true,
+          "scale": [
+            0.5
+          ],
+          "trust_radius": 1.0,
+          "next_trust_radius": 0.25,
+          "trial_point": [
+            -1.75
+          ],
+          "trial_residuals": [
+            4.0625
+          ],
+          "agreement_ratio": -13.666666666666664,
+          "trial_gradient_norm": {
+            "state": "unavailable"
+          },
+          "step_accepted": false
+        },
+        {
+          "iteration": 2,
+          "point": [
+            0.25
+          ],
+          "jacobian": [
+            [
+              -1.5
+            ]
+          ],
+          "jacobian_refreshed": false,
+          "scale": [
+            0.5
+          ],
+          "trust_radius": 0.25,
+          "next_trust_radius": 0.0625,
+          "trial_point": [
+            0.75
+          ],
+          "trial_residuals": [
+            1.5625
+          ],
+          "agreement_ratio": -1.2727272727272725,
+          "trial_gradient_norm": {
+            "state": "unavailable"
+          },
+          "step_accepted": false
+        },
+        {
+          "iteration": 3,
+          "point": [
+            0.125
+          ],
+          "jacobian": [
+            [
+              0.5
+            ]
+          ],
+          "jacobian_refreshed": true,
+          "scale": [
+            0.5
+          ],
+          "trust_radius": 0.0625,
+          "next_trust_radius": 0.125,
+          "trial_point": [
+            0.125
+          ],
+          "trial_residuals": [
+            1.015625
+          ],
+          "agreement_ratio": 0.7556818181818175,
+          "trial_gradient_norm": {
+            "state": "unavailable"
+          },
+          "step_accepted": true
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        7.450580596923828e-09
+      ],
+      "initial_radius": 1.1102230246251565e-16,
+      "max_evaluations": 2,
+      "max_iterations": 3,
+      "restart_after": 2,
+      "evaluation_batch_size": 1,
+      "residual": "1 + x**2",
+      "status": "residual_stationary",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 2,
+        "gradient": 2,
+        "subproblems": 1
+      },
+      "point": [
+        0.0
+      ],
+      "final_residuals": [
+        1.0
+      ],
+      "residual_norm": 1.0,
+      "gradient_norm": 0.0,
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.0
+          ],
+          "jacobian": [
+            [
+              1.4901161193847656e-08
+            ]
+          ],
+          "jacobian_refreshed": true,
+          "scale": [
+            1.4901161193847656e-08
+          ],
+          "trust_radius": 1.1102230246251565e-16,
+          "next_trust_radius": 1.1102230246251565e-16,
+          "trial_point": [
+            0.0
+          ],
+          "trial_residuals": [
+            1.0
+          ],
+          "agreement_ratio": 0.0,
+          "trial_gradient_norm": 0.0,
+          "step_accepted": true
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "initial_radius": 1.0,
+      "max_evaluations": 4,
+      "max_iterations": 3,
+      "restart_after": 2,
+      "evaluation_batch_size": 1,
+      "residual": "x - 1",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        0.25
+      ],
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 4,
+        "objective_batches": 4,
+        "gradient": 2,
+        "subproblems": 1
+      },
+      "point": [
+        0.25
+      ],
+      "final_residuals": [
+        -0.75
+      ],
+      "residual_norm": 0.75,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.25
+          ],
+          "jacobian": [
+            [
+              1.000000000014387
+            ]
+          ],
+          "jacobian_refreshed": true,
+          "scale": [
+            1.000000000014387
+          ],
+          "trust_radius": 1.0,
+          "next_trust_radius": 1.0,
+          "trial_point": [
+            0.25
+          ],
+          "trial_residuals": [
+            -0.75
+          ],
+          "agreement_ratio": 0.9999999999876683,
+          "trial_gradient_norm": {
+            "state": "unavailable"
+          },
+          "step_accepted": true
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "initial_radius": 1.0,
+      "max_evaluations": 6,
+      "max_iterations": 3,
+      "restart_after": 2,
+      "evaluation_batch_size": 1,
+      "residual": "x - 1",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        0.25
+      ],
+      "status": "residual_stationary",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 6,
+        "objective_batches": 6,
+        "gradient": 2,
+        "subproblems": 1
+      },
+      "point": [
+        0.25
+      ],
+      "final_residuals": [
+        -0.75
+      ],
+      "residual_norm": 0.75,
+      "gradient_norm": 0.0,
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.25
+          ],
+          "jacobian": [
+            [
+              1.000000000014387
+            ]
+          ],
+          "jacobian_refreshed": true,
+          "scale": [
+            1.000000000014387
+          ],
+          "trust_radius": 1.0,
+          "next_trust_radius": 1.0,
+          "trial_point": [
+            0.25
+          ],
+          "trial_residuals": [
+            -0.75
+          ],
+          "agreement_ratio": 0.9999999999876683,
+          "trial_gradient_norm": {
+            "state": "unavailable"
+          },
+          "step_accepted": true
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.25
+      ],
+      "initial_radius": 1.0,
+      "max_evaluations": 1,
+      "max_iterations": 3,
+      "restart_after": 2,
+      "evaluation_batch_size": 1,
+      "residual": "1 + x**2",
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "objective_batches": 1,
+        "gradient": 1,
+        "subproblems": 1
+      },
+      "point": [
+        0.25
+      ],
+      "final_residuals": [
+        1.0625
+      ],
+      "residual_norm": 1.0625,
+      "gradient_norm": 0.53125,
+      "history": []
+    },
+    {
+      "initial_design": [
+        0.25
+      ],
+      "initial_radius": 1.0,
+      "max_evaluations": 1,
+      "max_iterations": 3,
+      "restart_after": 0,
+      "evaluation_batch_size": 1,
+      "residual": "1 + x**2",
+      "error": "restart_after"
+    }
+  ]
+}

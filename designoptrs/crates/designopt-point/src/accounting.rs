@@ -21,10 +21,11 @@ use designopt_core::{DesignOptError, Result};
 
 use crate::EvaluationCounts;
 
-/// Limit on the objective and nonlinear constraint callback rows together.
+/// Limit on the total number of callback rows charged to a solve.
 ///
-/// Finite-difference probes of a user callback consume rows. Analytic derivative callbacks and
-/// coefficient arithmetic do not.
+/// Scalar solvers charge objective and constraint rows, including finite-difference probes.
+/// They exclude analytic derivatives and coefficient arithmetic. A stochastic solver charges
+/// one row per sample for each loss and gradient evaluation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EvaluationBudget {
     /// Maximum number of invoked rows. `None` sets no limit; `Some(0)` denies all nonempty work.

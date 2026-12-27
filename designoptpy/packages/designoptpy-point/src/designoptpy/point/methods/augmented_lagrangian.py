@@ -382,6 +382,7 @@ def augmented_lagrangian(
     message = "Maximum outer iterations reached."
     gradient_evaluations: int | None = 0
     hessian_evaluations: int | None = 0
+    hessian_vector_products = 0
     completed_iterations = 0
     inner_solves = 0
     stationarity_threshold = controls.stationarity_tolerance
@@ -441,6 +442,7 @@ def augmented_lagrangian(
                 raise TypeError("inner_optimizer must return OptimizationResult.")
             # Count the inner work at once, so an interrupted outer iteration reports it too.
             inner_solves += 1
+            hessian_vector_products += inner_result.counts.hessian_vector_products
             gradient_evaluations = (
                 None
                 if gradient_evaluations is None or inner_result.counts.gradient is None
@@ -576,6 +578,7 @@ def augmented_lagrangian(
         counts=EvaluationCounts(
             gradient=gradient_evaluations,
             hessian=hessian_evaluations,
+            hessian_vector_products=hessian_vector_products,
             subproblems=inner_solves,
         ),
         inequality_multipliers=inequality_multipliers,

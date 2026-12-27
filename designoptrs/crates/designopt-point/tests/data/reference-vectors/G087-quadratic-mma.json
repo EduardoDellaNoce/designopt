@@ -1,0 +1,116 @@
+{
+  "description": "MmaOptions and method_of_moving_asymptotes for -3.8 x - 3.2 y with x <= 0.265 and x+y <= 0.565. The two active quadratic rows share a dual solve. Absolute tolerance 1e-12 allows rounding of the dense Newton solve and cancellation in the residual near zero. Compare flags, messages and counts exactly.",
+  "cases": [
+    {
+      "initial_design": [
+        0,
+        0
+      ],
+      "lower": [
+        -0.5,
+        -0.5
+      ],
+      "upper": [
+        0.5,
+        0.5
+      ],
+      "options": {
+        "approximation": "quadratic",
+        "globalization": "conservative",
+        "raa0": 1.0,
+        "max_iterations": 1,
+        "subproblem_max_iterations": 200
+      },
+      "point": [
+        0.20000000717457986,
+        0.29999999896102275
+      ],
+      "objective_value": -1.7200000239386761,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "subproblems": 1,
+        "objective": 2,
+        "gradient": 1
+      },
+      "history": [
+        {
+          "feasible": true,
+          "inner_iterations": 0,
+          "rho": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "constant": [
+            0.0,
+            -0.265,
+            -0.565
+          ],
+          "monotonicity_verified": false,
+          "subproblem": {
+            "success": true,
+            "objective_value": -1.6550000228154533,
+            "multipliers": [
+              0.9999999647542446,
+              2.000000011330489
+            ],
+            "artificial_variables": [
+              0.0,
+              0.0
+            ],
+            "iterations": 7,
+            "residual_norm": 1.4517650941493098e-08,
+            "barrier_parameter": {
+              "state": "unavailable"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0,
+        0
+      ],
+      "lower": [
+        -0.5,
+        -0.5
+      ],
+      "upper": [
+        0.5,
+        0.5
+      ],
+      "options": {
+        "approximation": "quadratic",
+        "globalization": "conservative",
+        "raa0": 1.0,
+        "max_iterations": 1,
+        "subproblem_max_iterations": 1
+      },
+      "point": [
+        0.0,
+        0.0
+      ],
+      "objective_value": 0.0,
+      "status": "numerical_error",
+      "success": false,
+      "n_iterations": 0,
+      "counts": {
+        "subproblems": 1,
+        "objective": 1,
+        "gradient": 1
+      },
+      "history": []
+    },
+    {
+      "options": {
+        "approximation": "quadratic"
+      },
+      "error": "approximation='quadratic' requires globalization='conservative'."
+    }
+  ]
+}

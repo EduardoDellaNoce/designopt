@@ -3,17 +3,32 @@
 
 """Residual least-squares problems, their solver options, and their result.
 
-A least-squares problem minimizes ``F(x) = 0.5 * r(x).T @ r(x)``, half the squared norm of a
-residual vector r. Its gradient is ``J.T @ r``, where the Jacobian J has one row per residual and
-one column per design variable. Gauss-Newton and Levenberg-Marquardt use J to build a local
-linear model of r. They therefore keep the residual structure instead of treating the residuals
-as separate objectives.
+A residual model gives a vector r and a Jacobian J with one row per residual.
+The cost is ``F(x) = 0.5 * sum(rho(r_i²))``. Ordinary least squares uses ``rho(s) = s``.
+Robust losses reduce the influence of large residuals. For a scale C in residual units,
+``rho(s) = C² L(s / C²)``. The functions L are
 
-Stationarity. A minimum can have nonzero residuals, so the solvers test the gradient, not the
-residuals. A design is stationary when no first-order decrease of F remains. With bounds, an
+- linear, ``L(z) = z``
+- Huber, ``L(z) = z`` up to one and ``2 sqrt(z) - 1`` above one
+- soft L1, ``L(z) = 2 (sqrt(1 + z) - 1)``
+- Cauchy, ``L(z) = log(1 + z)``
+- arctan, ``L(z) = arctan(z)``.
+
+The residual solvers use iteratively reweighted least squares.
+At each linearization, they multiply residual i and row i of J by ``sqrt(w_i)``,
+where ``w_i = rho'(r_i²)``. The model has the exact cost gradient ``J.T @ (w * r)``.
+It omits the Triggs radial curvature correction ``2 rho''(r_i²) r_i² J_i.T @ J_i`` per row.
+This term is negative semidefinite wherever it exists. Omitting it keeps the model
+curvature positive semidefinite. Trial acceptance uses F with the selected loss.
+Cauchy and arctan can give several local minima even for affine residuals.
+
+Stationarity. A minimum can have nonzero residuals, so the solvers test the cost gradient.
+A design is stationary when no first-order decrease of F remains. With bounds, an
 active bound can block the descent of a gradient component. The projected gradient ``pg`` sets
-each blocked component to zero; without active bounds it equals ``J.T @ r``. A run converges
-when ``pg`` is small; a small step alone does not prove stationarity.
+each blocked component to zero. The reflective method instead scales each free component
+by the distance to the bound in its descent direction, or by one without such a bound.
+The scaled and projected gradients can differ greatly near a bound.
+A small step alone does not prove stationarity.
 
 Jacobian. An analytic Jacobian comes from a formula in a callback. Otherwise the solvers
 estimate J by finite differences: residual evaluations at probe designs near x. The probes stay
@@ -30,12 +45,19 @@ Examples
 >>> problem = LeastSquaresProblem(lambda x: x - np.array([1.0, 2.0]), initial_design=[0.0, 0.0])
 >>> problem.objective(np.array([[0.0, 0.0]]))
 array([2.5])
+>>> from designoptpy.point import GaussNewtonOptions, gauss_newton
+>>> fit = LeastSquaresProblem(lambda x: x - np.array([0., 0., 8.]), np.array([0.]))
+>>> result = gauss_newton(fit, options=GaussNewtonOptions(loss="huber"))
+>>> np.allclose(result.point, [0.5]) and result.outlier_count == 1
+True
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -57,6 +79,7 @@ from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
     OptimizationProblem,
+    _as_real_scalar,
     _normalize_real_fields,
     as_points,
 )
@@ -69,6 +92,17 @@ from designoptpy.point.results import (
 
 type ResidualFunction = Callable[[FloatArray], FloatArray]
 type JacobianFunction = Callable[[FloatArray], FloatArray]
+type _Loss = Literal["linear", "huber", "soft-l1", "cauchy", "arctan"]
+
+
+def _validated_loss(loss: _Loss, loss_scale: float) -> tuple[_Loss, float]:
+    """Normalize the loss name and check the positive scale in residual units."""
+    choices: tuple[_Loss, ...] = ("linear", "huber", "soft-l1", "cauchy", "arctan")
+    name = parse_choice(loss, choices, name="loss")
+    loss_scale = _as_real_scalar(loss_scale, name="loss_scale")
+    if not np.isfinite(loss_scale) or loss_scale <= 0.0:
+        raise ValueError("loss_scale must be finite and positive.")
+    return name, loss_scale
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -184,44 +218,70 @@ class LeastSquaresProblem(ImmutableArrayRecord):
             raise ValueError("residual must contain only finite values.")
         return values.copy()
 
-    def objective(self, points: FloatArray) -> FloatArray:
-        """Return ``0.5 * sum(residual**2)`` for each design row.
+    def objective(
+        self, points: FloatArray, *, loss: _Loss = "linear", loss_scale: float = 1.0
+    ) -> FloatArray:
+        """Return the residual cost of each design row.
 
         Parameters
         ----------
         points : FloatArray
             Finite designs, one per row.
+        loss : str, default="linear"
+            Loss name from :class:`LeastSquaresOptions`.
+        loss_scale : float, default=1.0
+            Positive finite scale in residual units.
 
         Returns
         -------
         FloatArray
-            Half the squared residual norm of each design, shape (n_samples,).
+            Cost of each design, shape (n_samples,).
 
         Raises
         ------
-        ValueError
-            The residuals violate their contract, or a cost overflows to infinity.
+        TypeError, ValueError
+            A loss setting is invalid, the residuals violate their contract, or a cost overflows.
         """
+        loss, loss_scale = _validated_loss(loss, loss_scale)
         residuals = self.evaluate_residuals(points)
-        with np.errstate(over="ignore"):
-            values = 0.5 * np.sum(residuals**2, axis=1)
+        with np.errstate(over="ignore", under="ignore"):
+            if loss == "linear":
+                values = 0.5 * np.sum(residuals**2, axis=1)
+            else:
+                values = np.sum(_robust_costs(residuals, loss, loss_scale), axis=1)
         if not np.all(np.isfinite(values)):
             raise ValueError("residual cost must be finite.")
         return np.asarray(values, dtype=np.float64)
 
-    def to_optimization_problem(self) -> OptimizationProblem:
+    def to_optimization_problem(
+        self, *, loss: _Loss = "linear", loss_scale: float = 1.0
+    ) -> OptimizationProblem:
         """Return the equivalent scalar problem with the same start, name, bounds, and budget.
 
-        The scalar problem uses :meth:`objective` and :attr:`design_bounds`. It supports the common
-        result inspection; the residual solvers keep the residual structure.
+        The solvers set ``result.problem`` to this adapter with the loss settings of the run.
+
+        Parameters
+        ----------
+        loss : str, default="linear"
+            Loss name from :class:`LeastSquaresOptions`.
+        loss_scale : float, default=1.0
+            Positive finite scale in residual units.
 
         Returns
         -------
         OptimizationProblem
             Scalar problem whose objective is the residual cost.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A loss setting is invalid.
         """
+        loss, loss_scale = _validated_loss(loss, loss_scale)
         return OptimizationProblem(
-            self.objective,
+            self.objective
+            if loss == "linear"
+            else partial(self.objective, loss=loss, loss_scale=loss_scale),
             self.initial_design,
             self.design_bounds,
             name=self.name,
@@ -231,21 +291,28 @@ class LeastSquaresProblem(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LeastSquaresOptions(ImmutableArrayRecord):
-    """Options of the residual solvers: Gauss-Newton and Levenberg-Marquardt.
+    """Shared options of the nonlinear least-squares solvers.
 
     The module docstring defines the projected gradient ``pg`` and stationarity. Here eps is the
     float64 machine epsilon, and ``||.||_inf`` is the largest absolute component.
 
     Attributes
     ----------
+    loss : {"linear", "huber", "soft-l1", "cauchy", "arctan"}, default="linear"
+        ``"linear"`` minimizes half the squared residual norm. The other losses reduce
+        the influence of outliers. The module docstring defines each function.
+    loss_scale : float, default=1.0
+        Positive finite scale in residual units. It sets the transition to lower weights
+        and the threshold for the inlier count. For ``"linear"``, only the counts use it.
     max_iterations : int, default=100
         Largest number of attempted steps, rejected steps included, at least 0. After the last
         permitted step the run ends with ``MAX_ITERATIONS`` without a new Jacobian, unless the step
         tolerance requested the stationarity test.
     gradient_tolerance : float, default=1e-8
         Stationarity tolerance, finite and at least 0. A run converges when
-        ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``, where ``pg0`` is the projected
-        gradient at the initial design. This is the only success criterion, and the solvers test it
+        ``norm <= gradient_tolerance * max(1, initial_norm)``. Both norms use the largest absolute
+        component of the projected gradient, or the scaled gradient for the reflective method.
+        This is the only success criterion. The solvers test it
         before every attempted step. Below an initial gradient norm of one, the threshold is
         absolute. The relative threshold keeps the test reachable at large residual scales, where
         finite-difference noise exceeds an absolute ``1e-8``. Tradeoff: above an initial norm of
@@ -262,7 +329,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
         Nominal finite-difference stencil. ``"two-point"`` uses one one-sided probe per free
         coordinate instead of two. Tradeoff: the truncation error grows from ``O(h**2)`` to
         ``O(h)``; set ``jacobian_step`` to ``sqrt(eps)`` for a relative error near ``1e-8``. The
-        stationarity test then uses the less accurate ``J.T @ r``, so a run near the tolerance can
+        stationarity test then uses a less accurate gradient, so a run near the tolerance can
         end with another status.
     jacobian_relative_points : tuple[int, ...] | None, default=None
         None uses the nominal stencil. At least two distinct integer offsets select a general
@@ -293,16 +360,15 @@ class LeastSquaresOptions(ImmutableArrayRecord):
         count; and a callback whose batch arithmetic differs at rounding level gives other last
         bits. A callback that accepts only one design per call needs 1.
     retain_derivatives : bool, default=True
-        True keeps the Jacobian, the gradient ``J.T @ r``, and the step in each record. False
+        True keeps the raw Jacobian, the cost gradient, and the step in each record. False
         stores empty arrays, so the history grows with the residual and design sizes instead of
-        ``n_residuals * n_variables`` per attempt, and a rejected Levenberg-Marquardt trial does
-        not copy the Jacobian. Results, counts, and statuses do not change.
+        ``n_residuals * n_variables`` per attempt. Results, counts, and statuses do not change.
     retain_derivative_records : bool, default=False
         True stores the :class:`~designoptpy.core.numdiff.DerivativeResult` of each
         finite-difference Jacobian in the ``jacobian_record`` of its iteration: the probe designs,
         their residuals, the stencil offsets, the steps, and the row count. The record is None for
-        an analytic Jacobian and for a rejected Levenberg-Marquardt trial, which reuses the
-        Jacobian of its unchanged design. Independent of ``retain_derivatives`` and of history
+        an analytic Jacobian and when a retry reuses the previous Jacobian at the unchanged
+        design. Independent of ``retain_derivatives`` and of history
         thinning. Tradeoff: memory, about ``2 n`` designs and ``2 n`` residual rows per Jacobian
         for n variables. Iterates, counts, and statuses do not change.
     history_stride : int, default=1
@@ -318,12 +384,15 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     TypeError
         A count or ``evaluation_batch_size`` is a bool or not an integer, a switch is not a bool,
         an offset of ``jacobian_relative_points`` is not an integer, or ``stop_callback`` is not
-        callable.
+        callable, or a loss setting has an invalid type.
     ValueError
-        A count, tolerance, step, or ``typical_x`` is outside its domain, the stencil is not a
-        listed name, the offsets repeat or are fewer than two, or offsets meet ``"two-point"``.
+        A count, tolerance, step, ``loss_scale``, or ``typical_x`` is outside its domain.
+        The loss or stencil is unknown. The offsets repeat, are fewer than two, or
+        conflict with ``"two-point"``.
     """
 
+    loss: _Loss = field(default="linear", kw_only=True)
+    loss_scale: float = field(default=1.0, kw_only=True)
     max_iterations: int = 100
     gradient_tolerance: float = 1e-8
     step_tolerance: float = 1e-12
@@ -342,6 +411,8 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
+        loss, _ = _validated_loss(self.loss, self.loss_scale)
+        object.__setattr__(self, "loss", loss)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
@@ -393,17 +464,24 @@ class LeastSquaresResult(OptimizationResult):
 
     ``problem`` is the scalar adapter of the residual problem. ``counts.objective`` counts residual
     rows, finite-difference probes included, and ``counts.gradient`` counts Jacobian evaluations,
-    analytic or numerical. :class:`~designoptpy.point.OptimizationStatus` defines each status.
+    analytic or numerical. Dogbox and the reflective method count trust-region solves in
+    ``counts.subproblems``. :class:`~designoptpy.point.OptimizationStatus` defines each status.
 
     Attributes
     ----------
     least_squares_problem : LeastSquaresProblem
         The original residual problem with its callbacks.
     final_residuals : FloatArray | None
-        Residual vector at ``point``, shape (n_residuals,). None when the budget denied the initial
-        evaluation; ``point`` is then the initial design and ``objective_value`` is NaN.
+        Raw residual vector at ``point``, shape (n_residuals,). None when the budget denied
+        the initial evaluation or the reflective method found no interior start.
+        Then ``objective_value`` is NaN.
+    inlier_count : int | None
+        Number of final residuals with magnitude at most ``loss_scale``. None without residuals.
+    outlier_count : int | None
+        Number of final residuals with magnitude above ``loss_scale``. None without residuals.
     gradient_norm : float | None
-        ``||pg||_inf`` at ``point``: the quantity of the stationarity test. None when the solver
+        Stationarity norm at ``point`` as defined by ``LeastSquaresOptions.gradient_tolerance``.
+        None when the solver
         did not compute a finite gradient at exactly that design: after an accepted step without a
         new Jacobian (``MAX_ITERATIONS`` or ``STOPPED`` after an accepted step, or a budget denial
         of the new Jacobian), after a denied initial evaluation, with ``max_iterations=0``, and
@@ -413,6 +491,8 @@ class LeastSquaresResult(OptimizationResult):
 
     least_squares_problem: LeastSquaresProblem
     final_residuals: FloatArray | None
+    inlier_count: int | None = None
+    outlier_count: int | None = None
     gradient_norm: float | None = None
 
 
@@ -503,7 +583,13 @@ class _LeastSquaresEvaluator:
         return values
 
     def jacobian(
-        self, point: FloatArray, residuals: FloatArray, *, retain_record: bool = False
+        self,
+        point: FloatArray,
+        residuals: FloatArray,
+        *,
+        retain_record: bool = False,
+        force_numerical: bool = False,
+        probe_bounds: Bounds | None = None,
     ) -> tuple[FloatArray, DerivativeResult | None]:
         """Evaluate the analytic Jacobian, or estimate it by finite differences inside the bounds.
 
@@ -521,6 +607,11 @@ class _LeastSquaresEvaluator:
             Residual vector already evaluated at ``point``, shape (n_residuals,).
         retain_record : bool
             True also returns the finite-difference record of a numerical Jacobian.
+        force_numerical : bool
+            True requests a finite-difference restart even with an analytic callback.
+        probe_bounds : Bounds | None
+            Restrict numerical probes to a smaller box for strictly interior iterations.
+            None uses the problem bounds.
 
         Returns
         -------
@@ -541,7 +632,8 @@ class _LeastSquaresEvaluator:
         self.jacobian_evaluations += 1
         options = self.options
         record: DerivativeResult | None = None
-        if self.problem.jacobian is not None:
+        bounds = self.problem.bounds if probe_bounds is None else probe_bounds
+        if self.problem.jacobian is not None and not force_numerical:
             value = as_float_array(self.problem.jacobian(point.copy()), name="jacobian")
         elif options.jacobian_relative_points is not None:
             result = _general_stencil_derivative(
@@ -552,7 +644,7 @@ class _LeastSquaresEvaluator:
                 base_step=options.jacobian_step,
                 typical_x=options.typical_x,
                 use_relative_step_size=options.use_relative_step_size,
-                bounds=self.problem.bounds,
+                bounds=bounds,
                 value_at_point=residuals,
                 output_width=residuals.size,
                 evaluation_batch_size=options.evaluation_batch_size,
@@ -569,7 +661,7 @@ class _LeastSquaresEvaluator:
                 point,
                 base_step=options.jacobian_step,
                 typical_x=options.typical_x,
-                bounds=self.problem.bounds,
+                bounds=bounds,
                 value_at_point=residuals,
                 batched=batched,
                 stencil=options.first_derivative_stencil,
@@ -579,6 +671,51 @@ class _LeastSquaresEvaluator:
         if value.shape != (self.residual_count, point.size) or not np.all(np.isfinite(value)):
             raise ValueError("jacobian must be finite with shape (n_residuals, n_variables).")
         return value.copy(), record
+
+    def cost(self, residuals: FloatArray) -> float:
+        """Return the true cost of a residual vector, rejecting overflow."""
+        loss = self.options.loss
+        with np.errstate(over="ignore", under="ignore"):
+            if loss == "linear":
+                cost = 0.5 * float(residuals @ residuals)
+            else:
+                cost = float(np.sum(_robust_costs(residuals, loss, self.options.loss_scale)))
+        if not np.isfinite(cost):
+            raise ValueError("residual cost must be finite.")
+        return cost
+
+    def weighted_model(
+        self, residuals: FloatArray, jacobian: FloatArray
+    ) -> tuple[FloatArray, FloatArray]:
+        """Scale both parts of the local model by the square root of the loss derivative."""
+        loss = self.options.loss
+        if loss == "linear":
+            return residuals, jacobian
+
+        scale = self.options.loss_scale
+        magnitude = np.abs(residuals)
+        larger = np.maximum(magnitude, scale)
+        # The ratio never exceeds one, even for a residual whose square overflows.
+        with np.errstate(under="ignore"):
+            ratio = np.minimum(magnitude, scale) / larger
+            if loss == "huber":
+                root_weight = np.sqrt(scale) / np.sqrt(larger)
+            elif loss == "soft-l1":
+                root_weight = np.sqrt(scale) / np.sqrt(larger) / np.sqrt(np.hypot(1.0, ratio))
+            elif loss == "cauchy":
+                root_weight = (scale / larger) / np.hypot(1.0, ratio)
+            else:
+                root_weight = (scale / larger) ** 2 / np.hypot(1.0, ratio**2)
+            if np.any(root_weight == 0.0):
+                raise ValueError("Robust row weights underflowed. Rescale the residual model.")
+            return root_weight * residuals, root_weight[:, None] * jacobian
+
+    def residual_counts(self, residuals: FloatArray | None) -> tuple[int | None, int | None]:
+        """Count inliers and outliers at the retained design without a new evaluation."""
+        if residuals is None:
+            return None, None
+        inliers = int(np.count_nonzero(np.abs(residuals) <= self.options.loss_scale))
+        return inliers, residuals.size - inliers
 
     def counts(self) -> EvaluationCounts:
         """Return the work counts under the common result convention.
@@ -600,26 +737,35 @@ class _LeastSquaresEvaluator:
         )
 
 
-def _residual_cost(residual: FloatArray) -> float:
-    """Return ``0.5 * residual @ residual``, rejecting overflow.
+def _robust_costs(residuals: FloatArray, loss: _Loss, scale: float) -> FloatArray:
+    """Evaluate half the nonlinear loss per entry of a residual vector or batch.
 
-    Parameters
-    ----------
-    residual : FloatArray
-        Finite residual vector, shape (n_residuals,).
-
-    Returns
-    -------
-    float
-        Finite nonnegative cost.
-
-    Raises
-    ------
-    ValueError
-        The squared norm overflows the float64 range.
+    Factor out the smaller of the residual magnitude and scale before squaring.
+    This avoids overflow in the normalized residual and cancellation near zero.
     """
-    with np.errstate(over="ignore"):
-        cost = 0.5 * float(residual @ residual)
-    if not np.isfinite(cost):
-        raise ValueError("residual cost must be finite.")
-    return cost
+    magnitude = np.abs(residuals)
+    smaller = np.minimum(magnitude, scale)
+    if loss == "huber":
+        return smaller * (magnitude - 0.5 * smaller)
+    larger = np.maximum(magnitude, scale)
+    ratio = smaller / larger
+    if loss == "soft-l1":
+        # Rationalize sqrt(1 + z) - 1 before evaluating it.
+        return smaller * (magnitude / (np.hypot(1.0, ratio) + scale / larger))
+
+    z = ratio**2
+    if loss == "cauchy":
+        core = np.log1p(z)
+        # Outside the scale, log(1 + 1/z) = log(1 + z) - log(z).
+        # Keep small changes near the scale. Separate the logs only for overflow.
+        log_ratio = np.log1p((larger - scale) / scale)
+        overflow = np.isinf(log_ratio)
+        log_ratio[overflow] = np.log(larger[overflow]) - np.log(scale)
+        outer = core + 2.0 * log_ratio
+    else:
+        core = np.arctan(z)
+        outer = np.pi / 2.0 - core
+    # Inside the scale, L(z) / z tends to one as z tends to zero.
+    inner = np.divide(core, z, out=np.ones_like(z), where=z > 0.0)
+    factor = np.where(magnitude <= scale, inner, outer)
+    return smaller * (smaller * (0.5 * factor))

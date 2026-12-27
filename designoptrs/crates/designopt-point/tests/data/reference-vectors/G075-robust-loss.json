@@ -1,0 +1,237 @@
+{
+  "description": "gauss_newton and levenberg_marquardt on residuals [x, x, x-6] with an exact Jacobian at x=2. Check robust cost, stationarity evidence, one weighted step, budgets and errors. Tolerance 1e-13 times max(1, abs(expected)) for library rounding, cancellation and different linear solvers. A denied initial cost is NaN in Python and unavailable in Rust.",
+  "cases": [
+    {
+      "method": "gauss-newton",
+      "loss": "linear",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 1
+      },
+      "status": "converged",
+      "point": [
+        2.0
+      ],
+      "success": true,
+      "counts": {
+        "objective": 1,
+        "gradient": 1
+      },
+      "initial_objective_value": 12.0,
+      "objective_value": 12.0,
+      "inlier_count": 2,
+      "outlier_count": 1,
+      "gradient_norm": 0.0
+    },
+    {
+      "method": "gauss-newton",
+      "loss": "huber",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 1
+      },
+      "status": "max_evaluations",
+      "point": [
+        2.0
+      ],
+      "success": false,
+      "counts": {
+        "objective": 1,
+        "gradient": 1
+      },
+      "initial_objective_value": 10.0,
+      "objective_value": 10.0,
+      "inlier_count": 2,
+      "outlier_count": 1,
+      "gradient_norm": 1.9999999999999996
+    },
+    {
+      "method": "gauss-newton",
+      "loss": "soft-l1",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 1
+      },
+      "status": "max_evaluations",
+      "point": [
+        2.0
+      ],
+      "success": false,
+      "counts": {
+        "objective": 1,
+        "gradient": 1
+      },
+      "initial_objective_value": 8.257980408983919,
+      "objective_value": 8.257980408983919,
+      "inlier_count": 2,
+      "outlier_count": 1,
+      "gradient_norm": 1.0395727427463586
+    },
+    {
+      "method": "gauss-newton",
+      "loss": "cauchy",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 1
+      },
+      "status": "max_evaluations",
+      "point": [
+        2.0
+      ],
+      "success": false,
+      "counts": {
+        "objective": 1,
+        "gradient": 1
+      },
+      "initial_objective_value": 5.991464547107982,
+      "objective_value": 5.991464547107982,
+      "inlier_count": 2,
+      "outlier_count": 1,
+      "gradient_norm": 1.1999999999999997
+    },
+    {
+      "method": "gauss-newton",
+      "loss": "arctan",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 1
+      },
+      "status": "max_evaluations",
+      "point": [
+        2.0
+      ],
+      "success": false,
+      "counts": {
+        "objective": 1,
+        "gradient": 1
+      },
+      "initial_objective_value": 5.793227980925858,
+      "objective_value": 5.793227980925858,
+      "inlier_count": 2,
+      "outlier_count": 1,
+      "gradient_norm": 1.7647058823529407
+    },
+    {
+      "method": "gauss-newton",
+      "loss": "huber",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 2
+      },
+      "status": "max_iterations",
+      "point": [
+        1.1999999999999997
+      ],
+      "success": false,
+      "counts": {
+        "objective": 2,
+        "gradient": 1
+      },
+      "initial_objective_value": 10.0,
+      "objective_value": 9.040000000000001,
+      "inlier_count": 2,
+      "outlier_count": 1,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "gradient": [
+        1.9999999999999996
+      ],
+      "step_accepted": true
+    },
+    {
+      "method": "levenberg-marquardt",
+      "loss": "huber",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 2
+      },
+      "initial_damping": 1.5,
+      "status": "max_iterations",
+      "point": [
+        1.5
+      ],
+      "success": false,
+      "counts": {
+        "objective": 2,
+        "gradient": 1
+      },
+      "initial_objective_value": 10.0,
+      "objective_value": 9.25,
+      "inlier_count": 2,
+      "outlier_count": 1,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "gradient": [
+        1.9999999999999996
+      ],
+      "step_accepted": true,
+      "actual_reduction": 0.75,
+      "predicted_reduction": 0.6874999999999998
+    },
+    {
+      "method": "levenberg-marquardt",
+      "loss": "soft-l1",
+      "loss_scale": 2.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 0
+      },
+      "initial_damping": 1.5,
+      "status": "max_evaluations",
+      "point": [
+        2.0
+      ],
+      "success": false,
+      "counts": {
+        "objective": 0,
+        "gradient": 0
+      },
+      "initial_objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "inlier_count": {
+        "state": "unavailable"
+      },
+      "outlier_count": {
+        "state": "unavailable"
+      },
+      "gradient_norm": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "method": "gauss-newton",
+      "loss": "arctan",
+      "loss_scale": 1e-200,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 2
+      },
+      "error": "Robust row weights underflowed. Rescale the residual model."
+    },
+    {
+      "method": "gauss-newton",
+      "loss": "linear",
+      "loss_scale": 0.0,
+      "max_iterations": 1,
+      "evaluation_budget": {
+        "total": 2
+      },
+      "error": "loss_scale must be finite and positive."
+    }
+  ]
+}

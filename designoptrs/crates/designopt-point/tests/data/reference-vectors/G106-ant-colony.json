@@ -1,0 +1,167 @@
+{
+  "description": "DesignOptPy ant_colony on sphere. A short archive, coincident centers and a fixed box isolate deterministic outputs. Rank probabilities have 1e-14 absolute tolerance for exp rounding. Other fields match exactly.",
+  "cases": [
+    {
+      "problem": {
+        "initial_design": [
+          [
+            1.0
+          ],
+          [
+            -0.5
+          ],
+          [
+            0.25
+          ]
+        ],
+        "lower": [
+          -1.0
+        ],
+        "upper": [
+          1.0
+        ]
+      },
+      "options": {
+        "archive_size": 3,
+        "ants": 2,
+        "q": 0.5,
+        "max_evaluations": 2
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 2
+      },
+      "final_population": [
+        [
+          -0.5
+        ],
+        [
+          1.0
+        ]
+      ],
+      "n_iterations": 0
+    },
+    {
+      "problem": {
+        "initial_design": [
+          [
+            0.5
+          ],
+          [
+            0.5
+          ],
+          [
+            0.5
+          ]
+        ],
+        "lower": [
+          -1.0
+        ],
+        "upper": [
+          1.0
+        ]
+      },
+      "options": {
+        "archive_size": 3,
+        "ants": 2,
+        "q": 0.5,
+        "max_evaluations": 5
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 5
+      },
+      "final_population": [
+        [
+          0.5
+        ],
+        [
+          0.5
+        ],
+        [
+          0.5
+        ]
+      ],
+      "n_iterations": 1,
+      "rank_probabilities": [
+        0.452110287137991,
+        0.3620216171548473,
+        0.1858680957071617
+      ],
+      "standard_deviations": [
+        [
+          0.0
+        ],
+        [
+          0.0
+        ]
+      ]
+    },
+    {
+      "problem": {
+        "initial_design": [
+          [
+            1.0
+          ]
+        ],
+        "lower": [
+          1.0
+        ],
+        "upper": [
+          1.0
+        ]
+      },
+      "options": {
+        "archive_size": 3,
+        "ants": 2,
+        "q": 0.5,
+        "max_evaluations": 1
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 1
+      },
+      "final_population": [
+        [
+          1.0
+        ]
+      ],
+      "n_iterations": 0
+    },
+    {
+      "problem": {
+        "initial_design": [
+          [
+            1.0
+          ]
+        ],
+        "lower": [
+          1.0
+        ],
+        "upper": [
+          1.0
+        ]
+      },
+      "options": {
+        "archive_size": 3,
+        "ants": 2,
+        "q": 0.5,
+        "max_evaluations": 2
+      },
+      "status": "evaluations_completed",
+      "success": false,
+      "counts": {
+        "objective": 1
+      },
+      "final_population": [
+        [
+          1.0
+        ]
+      ],
+      "n_iterations": 0
+    }
+  ]
+}

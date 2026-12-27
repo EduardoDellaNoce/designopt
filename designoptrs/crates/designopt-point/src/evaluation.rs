@@ -43,6 +43,14 @@ pub trait Objective {
     /// Evaluate `point`, with one finite coordinate per design dimension, and return its scalar.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64>;
 
+    /// Tell [`crate::ObjectiveEvaluator`] whether positive infinity marks a domain exclusion.
+    ///
+    /// The default is false for raw objectives. Return true only for validated values such
+    /// as the sum from [`crate::CompositeProblem`]. NaN and negative infinity remain errors.
+    fn allows_positive_infinity(&self) -> bool {
+        false
+    }
+
     /// Report whether solvers send complete batches of independent designs to `evaluate_rows`.
     ///
     /// The default `false` keeps one `evaluate` call and one counted objective batch per design.

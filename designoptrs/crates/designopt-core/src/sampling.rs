@@ -131,7 +131,7 @@ pub struct SamplingResult {
 }
 
 /// Reject a matrix shape whose byte count exceeds `isize::MAX`, before allocation.
-fn validate_size(rows: usize, columns: usize) -> Result<()> {
+pub(crate) fn validate_size(rows: usize, columns: usize) -> Result<()> {
     if rows
         .checked_mul(columns)
         .and_then(|count| count.checked_mul(std::mem::size_of::<f64>()))

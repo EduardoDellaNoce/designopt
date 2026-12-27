@@ -198,6 +198,7 @@ fn rejected_sqp_search_keeps_its_endpoint_and_row_weight() -> Result<()> {
             converged: false,
             n_trials: 0,
             iterations: Vec::new(),
+            ..Default::default()
         })
     };
     let result = sequential_quadratic_programming_with_callbacks(

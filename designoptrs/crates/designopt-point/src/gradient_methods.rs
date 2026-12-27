@@ -7,8 +7,11 @@
 //! - Conjugate gradients use `d = -pg + beta * previous_direction`, with the Fletcher-Reeves
 //!   `beta = |pg_k|^2 / |pg_(k-1)|^2` by default. The first step, a changed set of blocked
 //!   coordinates, and a non-descent recurrence restart with `beta = 0`.
-//! - Quasi-Newton keeps a dense inverse-Hessian approximation `H`, updated by the inverse
-//!   Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula when the secant pair has positive curvature.
+//! - Quasi-Newton keeps a dense inverse-Hessian approximation `H`. The Broyden-Fletcher-Goldfarb-Shanno
+//!   (BFGS) and Davidon-Fletcher-Powell (DFP) updates fit the latest step `s` and gradient change
+//!   `y` by imposing `H_new y = s`. Both project the old matrix and add `s s^T / (y^T s)`.
+//!   BFGS projects with `I - s y^T / (y^T s)`. DFP uses `H y` in place of `s` in the projection.
+//!   BFGS is the default because DFP can be slow to correct a poor curvature estimate.
 //! - Modified Newton solves the Hessian system of the free coordinates after the smallest identity
 //!   shift that lets a Cholesky factorization succeed (start `1e-3 - min(diagonal)`, then double).
 //!
@@ -25,6 +28,14 @@
 //! guard keeps `H` positive definite. The Newton shift makes the local model convex, so its step is
 //! a descent step. A small objective change shows stagnation, not stationarity, so `Converged`
 //! always needs the stationarity test `|pg|_inf <= gradient_tolerance * max(1, |pg_0|_inf)`.
+//!
+//! With exact line searches on a strictly convex quadratic without active bounds, all built-in
+//! conjugate-gradient formulas agree. Each direction preserves the line minima along earlier
+//! directions. In exact arithmetic at most one step per variable is needed. On other objectives,
+//! Fletcher-Reeves, Polak-Ribière+ and Hestenes-Stiefel assume strong Wolfe steps. The usual
+//! Fletcher-Reeves descent argument requires a curvature fraction below one half. Dai-Yuan
+//! assumes standard Wolfe steps. Hager-Zhang pairs its descent formula with an approximate
+//! Wolfe search. Other combinations are allowed. A bound can truncate the step.
 //!
 //! Limits: dense `H` and Hessians need quadratic storage; [`crate::limited_memory_bfgs()`] avoids
 //! it. The golden-section search assumes a locally unimodal line. No result certifies a global
@@ -44,12 +55,12 @@ use ndarray::{Array1, Array2, ArrayView1, Axis};
 use crate::constrained::{CoreOutcome, NonlinearConstraints, minimize_merit};
 use crate::differentiation::{
     AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, DerivativeControls,
-    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, RecordedDerivative,
-    bfgs_inverse_update, bounded_step_point, calculate_axial_stage, calculate_gradient,
-    calculate_solver_hessian, complete_axial_hessian, general_objective_derivative, is_descent,
-    maximum_step, normalize_direction, project_direction, projected_gradient, stable_norm,
-    validate_domain, validate_evaluation_batch_size, validate_first_derivative_points,
-    validate_hessian_points,
+    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, InverseUpdateForm,
+    RecordedDerivative, bfgs_inverse_update, bfgs_product_update, bounded_step_point,
+    calculate_axial_stage, calculate_gradient, calculate_solver_hessian, complete_axial_hessian,
+    dfp_inverse_update, general_objective_derivative, is_descent, maximum_step,
+    normalize_direction, project_direction, projected_gradient, stable_norm, validate_domain,
+    validate_evaluation_batch_size, validate_first_derivative_points, validate_hessian_points,
 };
 use crate::evaluation::CountedObjective;
 use crate::line_search::{
@@ -130,16 +141,16 @@ pub struct LocalOptions {
     /// Normalize only the line-search direction, preserving conjugate recurrence scale.
     /// Default: `false`.
     pub normalize_direction: bool,
-    /// Golden-section or Armijo search controls. Default: [`LineSearchOptions::default`] (golden
+    /// Golden-section, Armijo or Wolfe search controls. Default: [`LineSearchOptions::default`] (golden
     /// section).
     pub line_search: LineSearchOptions,
-    /// Start each native line search from the previous decrease. Default: `false`.
+    /// Start golden section or Armijo from the previous decrease. Default: `false`.
     ///
     /// After the first iteration, the first trial becomes 1.01 * 2 (f_k - f_(k-1)) / (g_k^T d_k)
     /// instead of `initial_step`. A golden-section search whose accepted steps are near 1e-4
     /// then needs about 13 fewer bracketing rows per search. Quasi-Newton and Newton directions
     /// keep at most `initial_step`. The sample positions, the path, the counts, and the status
-    /// can change, and the gain depends on the problem scaling. Custom searches ignore this choice.
+    /// can change, and the gain depends on the problem scaling. Wolfe and custom searches set their own first step.
     pub adaptive_initial_step: bool,
     /// Retain iteration records in the result. Progress callbacks observe records either way.
     /// Default: `true`.
@@ -218,14 +229,152 @@ impl LocalOptions {
     }
 }
 
-/// Configure quasi-Newton: the shared [`LocalOptions`] and the guard of the inverse BFGS update.
+/// Select the weight formula for the previous search direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConjugateGradientBeta {
+    /// Squared gradient norm ratio.
+    #[default]
+    FletcherReeves,
+    /// Nonnegative Polak-Ribière coefficient.
+    PolakRibierePlus,
+    /// Hestenes-Stiefel gradient-change formula.
+    HestenesStiefel,
+    /// Dai-Yuan curvature ratio.
+    DaiYuan,
+    /// Hager-Zhang descent correction.
+    HagerZhang,
+}
+
+impl ConjugateGradientBeta {
+    /// All choices in declaration order.
+    pub const ALL: [Self; 5] = [
+        Self::FletcherReeves,
+        Self::PolakRibierePlus,
+        Self::HestenesStiefel,
+        Self::DaiYuan,
+        Self::HagerZhang,
+    ];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FletcherReeves => "fletcher-reeves",
+            Self::PolakRibierePlus => "polak-ribiere-plus",
+            Self::HestenesStiefel => "hestenes-stiefel",
+            Self::DaiYuan => "dai-yuan",
+            Self::HagerZhang => "hager-zhang",
+        }
+    }
+
+    /// Parse a choice name or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(ConjugateGradientBeta);
+
+/// Select an optional restart test for [`conjugate_gradient`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConjugateGradientRestart {
+    /// Apply only the built-in safeguards.
+    #[default]
+    None,
+    /// Restart if `|g_k^T g_(k-1)| >= 0.2 * (g_k^T g_k)` for projected gradients.
+    Powell,
+}
+
+impl ConjugateGradientRestart {
+    /// All choices in declaration order.
+    pub const ALL: [Self; 2] = [Self::None, Self::Powell];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Powell => "powell",
+        }
+    }
+
+    /// Parse a choice name or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(ConjugateGradientRestart);
+
+/// Configure the shared controls and the conjugate-gradient recurrence.
+#[derive(Clone, Debug, Default)]
+pub struct ConjugateGradientOptions {
+    /// Controls shared by all four methods. Defaults to [`LocalOptions::default`].
+    pub local: LocalOptions,
+    /// Coefficient formula. Defaults to [`ConjugateGradientBeta::FletcherReeves`].
+    pub beta: ConjugateGradientBeta,
+    /// Additional restart test. Defaults to [`ConjugateGradientRestart::None`].
+    pub restart: ConjugateGradientRestart,
+}
+
+impl ConjugateGradientOptions {
+    /// Check the shared controls.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`LocalOptions::validate`].
+    pub fn validate(&self) -> Result<()> {
+        self.local.validate()
+    }
+}
+
+/// Select the inverse Hessian update used by [`quasi_newton`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuasiNewtonUpdate {
+    /// Broyden-Fletcher-Goldfarb-Shanno.
+    #[default]
+    Bfgs,
+    /// Davidon-Fletcher-Powell.
+    Dfp,
+}
+
+impl QuasiNewtonUpdate {
+    /// All update choices in declaration order.
+    pub const ALL: [Self; 2] = [Self::Bfgs, Self::Dfp];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bfgs => "bfgs",
+            Self::Dfp => "dfp",
+        }
+    }
+
+    /// Parse a choice name or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(QuasiNewtonUpdate);
+
+/// Configure the shared [`LocalOptions`] and the quasi-Newton inverse Hessian update.
 #[derive(Clone, Debug)]
 pub struct QuasiNewtonOptions {
     /// Controls shared by the four gradient methods. Default: [`LocalOptions::default`].
     pub local: LocalOptions,
-    /// Finite nonnegative relative positive-curvature guard for dense inverse BFGS updates (see
-    /// [`crate::differentiation::bfgs_inverse_update_with_record`]). Default: `1e-12`.
+    /// Finite nonnegative relative curvature threshold. Defaults to `1e-12`.
     pub curvature_tolerance: f64,
+    /// Update formula. Defaults to [`QuasiNewtonUpdate::Bfgs`].
+    pub update: QuasiNewtonUpdate,
+    /// Arithmetic of the selected update. The default `None` uses rank-two BFGS and product DFP.
+    /// Tradeoff: rank-two arithmetic reduces cubic work to quadratic work. Rounding can change
+    /// the matrix and the decision to skip a pair. See [`InverseUpdateForm`].
+    pub inverse_update_form: Option<InverseUpdateForm>,
 }
 
 impl Default for QuasiNewtonOptions {
@@ -234,6 +383,8 @@ impl Default for QuasiNewtonOptions {
         Self {
             local: LocalOptions::default(),
             curvature_tolerance: 1e-12,
+            update: QuasiNewtonUpdate::Bfgs,
+            inverse_update_form: None,
         }
     }
 }
@@ -323,7 +474,7 @@ pub enum GradientMethodOptions {
     /// Steepest descent with its options.
     SteepestDescent(LocalOptions),
     /// Conjugate gradient with its options.
-    ConjugateGradient(LocalOptions),
+    ConjugateGradient(ConjugateGradientOptions),
     /// Quasi-Newton with its options.
     QuasiNewton(QuasiNewtonOptions),
     /// Modified Newton with its options.
@@ -344,7 +495,8 @@ impl GradientMethodOptions {
     /// Return the controls shared by the four methods for a change.
     pub fn local_mut(&mut self) -> &mut LocalOptions {
         match self {
-            Self::SteepestDescent(options) | Self::ConjugateGradient(options) => options,
+            Self::SteepestDescent(options) => options,
+            Self::ConjugateGradient(options) => &mut options.local,
             Self::QuasiNewton(options) => &mut options.local,
             Self::ModifiedNewton(options) => &mut options.local,
         }
@@ -374,7 +526,7 @@ impl GradientMethodOptions {
 #[derive(Clone, Copy)]
 enum MethodSettings<'a> {
     SteepestDescent(&'a LocalOptions),
-    ConjugateGradient(&'a LocalOptions),
+    ConjugateGradient(&'a ConjugateGradientOptions),
     QuasiNewton(&'a QuasiNewtonOptions),
     ModifiedNewton(&'a ModifiedNewtonOptions),
 }
@@ -393,7 +545,8 @@ impl<'a> MethodSettings<'a> {
     /// Return the controls shared by the four methods.
     fn local(self) -> &'a LocalOptions {
         match self {
-            Self::SteepestDescent(options) | Self::ConjugateGradient(options) => options,
+            Self::SteepestDescent(options) => options,
+            Self::ConjugateGradient(options) => &options.local,
             Self::QuasiNewton(options) => &options.local,
             Self::ModifiedNewton(options) => &options.local,
         }
@@ -402,7 +555,8 @@ impl<'a> MethodSettings<'a> {
     /// Validate the options of the selected method.
     fn validate(self) -> Result<()> {
         match self {
-            Self::SteepestDescent(options) | Self::ConjugateGradient(options) => options.validate(),
+            Self::SteepestDescent(options) => options.validate(),
+            Self::ConjugateGradient(options) => options.validate(),
             Self::QuasiNewton(options) => options.validate(),
             Self::ModifiedNewton(options) => options.validate(),
         }
@@ -502,9 +656,10 @@ pub fn objective_change_within_tolerance(
 /// `objective_tolerance`. The constrained methods use the same type.
 pub type ConvergenceCallback<'a> = dyn FnMut(&ConvergenceState<'_>) -> bool + 'a;
 
-/// Compute a finite custom conjugacy coefficient from current and previous projected gradients.
+/// Return a finite coefficient for the current and previous projected gradients and the
+/// previous projected direction before normalization. Both previous vectors start at zero.
 pub type ConjugacyCoefficientCallback<'a> =
-    dyn FnMut(ArrayView1<'_, f64>, ArrayView1<'_, f64>) -> Result<f64> + 'a;
+    dyn FnMut(ArrayView1<'_, f64>, ArrayView1<'_, f64>, ArrayView1<'_, f64>) -> Result<f64> + 'a;
 
 /// Observe each attempted local step and return true for an ordinary non-successful stop.
 pub type GradientProgressCallback<'a> = dyn FnMut(&GradientIteration) -> bool + 'a;
@@ -529,9 +684,9 @@ pub struct GradientCallbacks<'a> {
 pub enum GradientMethod {
     /// Use the projected negative gradient.
     SteepestDescent,
-    /// Reuse the preceding projected direction with a Fletcher-Reeves or custom coefficient.
+    /// Weight the previous projected direction with a built-in or custom coefficient.
     ConjugateGradient,
-    /// Apply a guarded dense BFGS inverse-Hessian approximation.
+    /// Apply a guarded dense inverse-Hessian approximation.
     QuasiNewton,
     /// Solve a checked analytic or numerical Hessian system, with descent fallback.
     ModifiedNewton,
@@ -549,8 +704,18 @@ impl GradientMethod {
     }
 }
 
+impl serde::Serialize for GradientMethod {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Store the starting model, selected line endpoint, safeguards, and actual work for one local step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct GradientIteration {
     /// One-based attempted line search.
     pub iteration: usize,
@@ -572,11 +737,15 @@ pub struct GradientIteration {
     pub step_accepted: bool,
     /// Bound projection replaced a non-descent direction with projected negative-gradient motion.
     pub descent_fallback: bool,
-    /// Raw callback coefficient, present only for conjugate gradients.
+    /// Conjugate-gradient line search, even without the trace. Native custom searches use
+    /// `"custom"`. Other gradient methods leave this field empty.
+    pub line_search_name: Option<&'static str>,
+    /// Raw formula or callback coefficient, present only for conjugate gradients.
     pub conjugacy_coefficient: Option<f64>,
-    /// Coefficient after first-step, active-set, and descent restarts.
+    /// Weight after the restart tests. Zero on the first step.
     pub effective_coefficient: Option<f64>,
-    /// A preceding conjugate direction failed the descent test and its recurrence restarted.
+    /// A zero built-in coefficient, changed blocked set, Powell test or descent fallback
+    /// discarded the previous direction. False on the first step.
     pub restarted: bool,
     /// Dense inverse Hessian used by quasi-Newton, when derivative diagnostics are enabled.
     pub inverse_hessian: Option<Array2<f64>>,
@@ -612,7 +781,7 @@ pub struct GradientIteration {
 /// while that test still failed. The plain entry points check the supplied inclusive box only.
 /// `gradient_method_with_constraints` also checks the residuals of its constraints, and its
 /// `objective_value` is the minimized merit.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct GradientOptimizationResult {
     /// Direction method used by this run.
     pub method: GradientMethod,
@@ -638,6 +807,14 @@ pub struct GradientOptimizationResult {
     /// The plain entry points report inclusive box feasibility. `gradient_method_with_constraints`
     /// reports the box and the residual tolerances, and `None` when the budget denied the evidence.
     pub feasible: Option<bool>,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// The plain entry points return designs inside the box and check no constraint, so they report
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `gradient_method_with_constraints` reports the
+    /// violation of the residuals that decided feasibility. With one shared tolerance `t`, a feasible
+    /// design has `constraint_violation <= t`.
+    pub constraint_violation: Option<f64>,
     /// Human-readable numerical termination evidence.
     pub message: String,
     /// Completed iterations, including a completed rejected search. Budget-interrupted searches are excluded.
@@ -647,14 +824,6 @@ pub struct GradientOptimizationResult {
     pub counts: EvaluationCounts,
     /// Final stationarity norm when a gradient is available at the retained point.
     pub projected_gradient_norm: Option<f64>,
-    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
-    /// residual units, or `None` when `feasible` is `None`.
-    ///
-    /// The plain entry points return designs inside the box and check no constraint, so they report
-    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `gradient_method_with_constraints` reports the
-    /// violation of the residuals that decided feasibility. With one shared tolerance `t`, a feasible
-    /// design has `constraint_violation <= t`.
-    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including user callback time.
     pub elapsed_seconds: f64,
     /// Optional selected iteration records.
@@ -717,15 +886,14 @@ pub fn steepest_descent(
 
 /// Minimize one finite bounded scalar with nonlinear conjugate-gradient directions.
 ///
-/// Inputs, outputs, and errors follow [`steepest_descent`]. `coefficient` replaces
-/// [`fletcher_reeves_coefficient`] and must return a finite scalar from the current and previous
-/// projected gradients. The recurrence keeps the preceding projected direction before optional
-/// line normalization. A non-descent recurrence restarts with zero coefficient.
+/// Inputs, outputs, and errors follow [`steepest_descent`]. The callback follows
+/// [`ConjugacyCoefficientCallback`] and replaces the default coefficient. Combining a custom
+/// coefficient with a nondefault `beta` returns `InvalidInput` before any evaluation.
 pub fn conjugate_gradient(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
+    options: &ConjugateGradientOptions,
     callbacks: GradientCallbacks<'_>,
     coefficient: Option<&mut ConjugacyCoefficientCallback<'_>>,
 ) -> Result<GradientOptimizationResult> {
@@ -741,46 +909,166 @@ pub fn conjugate_gradient(
     )
 }
 
-/// Return a guarded Fletcher-Reeves coefficient from matching finite nonempty gradients.
+/// Return the Fletcher-Reeves coefficient `||g||^2 / ||p||^2` for projected gradients.
 ///
-/// The coefficient is `|current|^2 / |previous|^2`, computed from scaled norms without an epsilon
-/// floor. It is zero when the ratio is not finite, for example for a zero previous gradient. On a
-/// quadratic with exact line searches, this coefficient makes successive directions conjugate.
+/// The ratio of scaled norms avoids overflow when both gradients are large. A zero denominator
+/// or nonfinite ratio gives zero. The callback's direction is unused by this formula.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for empty vectors, different lengths, or a nonfinite entry.
+/// `InvalidInput` if the gradients differ in length.
 pub fn fletcher_reeves_coefficient(
-    current: ArrayView1<'_, f64>,
-    previous: ArrayView1<'_, f64>,
+    current_gradient: ArrayView1<'_, f64>,
+    previous_gradient: ArrayView1<'_, f64>,
+    _previous_direction: ArrayView1<'_, f64>,
 ) -> Result<f64> {
-    if current.is_empty()
-        || current.len() != previous.len()
-        || current
-            .iter()
-            .chain(previous.iter())
-            .any(|x| !x.is_finite())
-    {
+    validate_gradients(current_gradient, previous_gradient)?;
+    let numerator = stable_norm(&current_gradient.to_owned());
+    let denominator = stable_norm(&previous_gradient.to_owned());
+    let beta = (numerator / denominator).powi(2);
+    Ok(if beta.is_finite() { beta } else { 0.0 })
+}
+
+/// Return the Polak-Ribière+ coefficient `max(0, g^T (g-p) / (p^T p))`.
+///
+/// Here `g` and `p` are the current and previous projected gradients. The callback's direction
+/// is unused. A zero or nonfinite denominator or nonfinite ratio gives zero.
+///
+/// # Errors
+///
+/// `InvalidInput` if the gradients differ in length.
+pub fn polak_ribiere_plus_coefficient(
+    current_gradient: ArrayView1<'_, f64>,
+    previous_gradient: ArrayView1<'_, f64>,
+    _previous_direction: ArrayView1<'_, f64>,
+) -> Result<f64> {
+    validate_gradients(current_gradient, previous_gradient)?;
+    let change = &current_gradient - &previous_gradient;
+    Ok(coefficient_ratio(
+        current_gradient.dot(&change),
+        previous_gradient.dot(&previous_gradient),
+    )
+    .max(0.0))
+}
+
+/// Return the Hestenes-Stiefel coefficient `g^T y / (d^T y)`.
+///
+/// Here `g` is the current projected gradient, `y` is its change and `d` is the previous
+/// unnormalized direction. A zero or nonfinite denominator or nonfinite ratio gives zero.
+///
+/// # Errors
+///
+/// `InvalidInput` if the vectors differ in length.
+pub fn hestenes_stiefel_coefficient(
+    current_gradient: ArrayView1<'_, f64>,
+    previous_gradient: ArrayView1<'_, f64>,
+    previous_direction: ArrayView1<'_, f64>,
+) -> Result<f64> {
+    validate_gradients(current_gradient, previous_gradient)?;
+    validate_direction(current_gradient, previous_direction)?;
+    let change = &current_gradient - &previous_gradient;
+    let denominator = previous_direction.dot(&change);
+    Ok(coefficient_ratio(
+        current_gradient.dot(&change),
+        denominator,
+    ))
+}
+
+/// Return the Dai-Yuan coefficient `g^T g / (d^T y)`.
+///
+/// Here `g` is the current projected gradient, `y` is its change and `d` is the previous
+/// unnormalized direction. A zero or nonfinite denominator or nonfinite ratio gives zero.
+///
+/// # Errors
+///
+/// `InvalidInput` if the vectors differ in length.
+pub fn dai_yuan_coefficient(
+    current_gradient: ArrayView1<'_, f64>,
+    previous_gradient: ArrayView1<'_, f64>,
+    previous_direction: ArrayView1<'_, f64>,
+) -> Result<f64> {
+    validate_gradients(current_gradient, previous_gradient)?;
+    validate_direction(current_gradient, previous_direction)?;
+    let change = &current_gradient - &previous_gradient;
+    let denominator = previous_direction.dot(&change);
+    Ok(coefficient_ratio(
+        current_gradient.dot(&current_gradient),
+        denominator,
+    ))
+}
+
+/// Return the Hager-Zhang coefficient `(y - 2 d (y^T y)/(d^T y))^T g / (d^T y)`.
+///
+/// Here `g` is the current projected gradient, `y` is its change and `d` is the previous
+/// unnormalized direction. A zero or nonfinite denominator or nonfinite ratio gives zero.
+/// This is equation (1.3) of Hager and Zhang (2005), without a lower bound.
+///
+/// # Errors
+///
+/// `InvalidInput` if the vectors differ in length.
+pub fn hager_zhang_coefficient(
+    current_gradient: ArrayView1<'_, f64>,
+    previous_gradient: ArrayView1<'_, f64>,
+    previous_direction: ArrayView1<'_, f64>,
+) -> Result<f64> {
+    validate_gradients(current_gradient, previous_gradient)?;
+    validate_direction(current_gradient, previous_direction)?;
+    let change = &current_gradient - &previous_gradient;
+    let denominator = previous_direction.dot(&change);
+    if denominator == 0.0 || !denominator.is_finite() {
+        return Ok(0.0);
+    }
+    let factor = 2.0 * (change.dot(&change) / denominator);
+    let corrected = change - &previous_direction * factor;
+    Ok(coefficient_ratio(
+        corrected.dot(&current_gradient),
+        denominator,
+    ))
+}
+
+/// Check lengths before subtracting gradients to avoid broadcasting.
+fn validate_gradients(current: ArrayView1<'_, f64>, previous: ArrayView1<'_, f64>) -> Result<()> {
+    if current.len() != previous.len() {
         return Err(DesignOptError::InvalidInput(
-            "conjugacy gradients must have matching nonempty finite dimensions".into(),
+            "current_gradient and previous_gradient must have the same length".into(),
         ));
     }
-    let denominator = stable_norm(&previous.to_owned());
-    let coefficient = (stable_norm(&current.to_owned()) / denominator).powi(2);
-    Ok(if coefficient.is_finite() {
-        coefficient
+    Ok(())
+}
+
+/// Check lengths before forming the directional curvature.
+fn validate_direction(current: ArrayView1<'_, f64>, direction: ArrayView1<'_, f64>) -> Result<()> {
+    if current.len() != direction.len() {
+        return Err(DesignOptError::InvalidInput(
+            "previous_direction must match current_gradient".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Restart if the previous direction cannot receive a finite weight.
+fn coefficient_ratio(numerator: f64, denominator: f64) -> f64 {
+    let value = numerator / denominator;
+    if value.is_finite() && denominator.is_finite() {
+        value
     } else {
         0.0
-    })
+    }
+}
+
+/// Scale both sides of Powell's test to avoid overflow in the dot products.
+fn powell_restart(current: &Array1<f64>, previous: &Array1<f64>) -> bool {
+    let current_scale = current.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let scale = previous.iter().fold(current_scale, |m, v| m.max(v.abs()));
+    let g = current / current_scale;
+    g.dot(&(previous / scale)).abs() >= 0.2 * g.dot(&(current / scale))
 }
 
 /// Minimize one finite bounded scalar with a guarded dense inverse-curvature approximation.
 ///
 /// Inputs, outputs, and errors follow [`steepest_descent`]. The inverse Hessian starts at the
-/// identity, and each secant pair updates it with [`bfgs_inverse_update`] under
-/// [`QuasiNewtonOptions::curvature_tolerance`]; a rejected update keeps the matrix. The dense matrix costs
-/// quadratic storage and work; use [`crate::limited_memory_bfgs()`] when the variable count makes
-/// that costly.
+/// identity. Each secant pair updates it according to [`QuasiNewtonOptions`]. A rejected update
+/// keeps the matrix. Use [`crate::limited_memory_bfgs()`] when quadratic storage is costly.
 pub fn quasi_newton(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -867,7 +1155,7 @@ pub fn conjugate_gradient_with_line_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
-    options: &LocalOptions,
+    options: &ConjugateGradientOptions,
     callbacks: GradientCallbacks<'_>,
     coefficient: Option<&mut ConjugacyCoefficientCallback<'_>>,
     line_search: &mut dyn LineSearch,
@@ -884,7 +1172,7 @@ pub fn conjugate_gradient_with_line_search(
     )
 }
 
-/// Minimize a finite bounded scalar with dense inverse BFGS and a mutable custom line search.
+/// Minimize a finite bounded scalar with a dense inverse Hessian and a mutable custom line search.
 ///
 /// Inputs and result follow [`quasi_newton`]. The custom search follows
 /// [`steepest_descent_with_line_search`]. The curvature guard also applies after a non-improving
@@ -1125,6 +1413,26 @@ fn local_solve_counted(
     validate_domain(initial_point, Some(bounds))?;
     let method = settings.method();
     let options = settings.local();
+    if let MethodSettings::ConjugateGradient(cg) = settings
+        && coefficient_callback.is_some()
+        && cg.beta != ConjugateGradientBeta::FletcherReeves
+    {
+        return Err(DesignOptError::InvalidInput(
+            "A custom conjugacy_coefficient conflicts with beta".into(),
+        ));
+    }
+    let line_search_name = (method == GradientMethod::ConjugateGradient).then(|| {
+        if line_search_callback.is_some() {
+            "custom"
+        } else {
+            match &options.line_search {
+                LineSearchOptions::GoldenSection(_) => "golden_section_search",
+                LineSearchOptions::Armijo(_) => "backtracking_search",
+                LineSearchOptions::StrongWolfe(_) => "strong_wolfe_search",
+                LineSearchOptions::ApproximateWolfe(_) => "approximate_wolfe_search",
+            }
+        }
+    });
     let newton = match settings {
         MethodSettings::ModifiedNewton(newton) => Some(newton),
         _ => None,
@@ -1167,7 +1475,7 @@ fn local_solve_counted(
     let mut previous_gradient: Option<Array1<f64>> = None;
     let mut previous_projected = Array1::zeros(current.len());
     let mut previous_blocked: Option<Vec<bool>> = None;
-    let mut previous_direction: Option<Array1<f64>> = None;
+    let mut previous_direction = Array1::zeros(current.len());
     let mut inverse: Option<Array2<f64>> =
         (method == GradientMethod::QuasiNewton).then(|| Array2::eye(current.len()));
     let mut previous_value: Option<f64> = None;
@@ -1202,6 +1510,7 @@ fn local_solve_counted(
     });
     // The controls of the Hessian sweep that also supplies the gradient, if any.
     let shared_controls = hessian_controls.as_ref().filter(|_| shared_stencil);
+    let mut accepted_gradient: Option<RecordedDerivative<Array1<f64>>> = None;
     while n_iterations < options.max_iterations || stagnant {
         let Some(current_value) = value else { break };
         let mut hessian: Option<Array2<f64>> = None;
@@ -1256,6 +1565,9 @@ fn local_solve_counted(
             let gradient = stage.gradient.clone();
             axial = Some(stage);
             gradient
+        } else if let Some(gradient) = accepted_gradient.take() {
+            gradient_record = gradient.record;
+            gradient.value
         } else {
             let Some(gradient) = calculate_gradient(
                 calls,
@@ -1296,32 +1608,51 @@ fn local_solve_counted(
         let mut shift = None;
         let mut direction = match settings {
             MethodSettings::SteepestDescent(_) => -&gradient,
-            MethodSettings::ConjugateGradient(_) => {
+            MethodSettings::ConjugateGradient(cg) => {
+                let current_g = projected.view();
+                let previous_g = previous_projected.view();
+                let previous_d = previous_direction.view();
                 let beta = match coefficient_callback.as_mut() {
-                    Some(callback) => callback(projected.view(), previous_projected.view())?,
-                    None => {
-                        fletcher_reeves_coefficient(projected.view(), previous_projected.view())?
-                    }
+                    Some(callback) => callback(current_g, previous_g, previous_d)?,
+                    None => match cg.beta {
+                        ConjugateGradientBeta::FletcherReeves => {
+                            fletcher_reeves_coefficient(current_g, previous_g, previous_d)?
+                        }
+                        ConjugateGradientBeta::PolakRibierePlus => {
+                            polak_ribiere_plus_coefficient(current_g, previous_g, previous_d)?
+                        }
+                        ConjugateGradientBeta::HestenesStiefel => {
+                            hestenes_stiefel_coefficient(current_g, previous_g, previous_d)?
+                        }
+                        ConjugateGradientBeta::DaiYuan => {
+                            dai_yuan_coefficient(current_g, previous_g, previous_d)?
+                        }
+                        ConjugateGradientBeta::HagerZhang => {
+                            hager_zhang_coefficient(current_g, previous_g, previous_d)?
+                        }
+                    },
                 };
                 if !beta.is_finite() {
                     return Err(DesignOptError::Evaluation(
                         "conjugacy coefficient must be finite".into(),
                     ));
                 }
-                let changed = previous_blocked.as_ref().is_some_and(|old| old != &blocked);
-                let used = if previous_blocked.is_none() || changed {
+                restarted = previous_blocked.as_ref().is_some_and(|old| {
+                    old != &blocked
+                        || (coefficient_callback.is_none() && beta == 0.0)
+                        || (cg.restart == ConjugateGradientRestart::Powell
+                            && powell_restart(&projected, &previous_projected))
+                });
+                let used = if previous_blocked.is_none() || restarted {
                     0.0
                 } else {
                     beta
                 };
                 coefficient = Some(beta);
                 effective = Some(used);
-                restarted = previous_direction.is_some() && changed;
                 let mut candidate = -&projected;
-                if used != 0.0
-                    && let Some(previous) = &previous_direction
-                {
-                    candidate += &(previous * used);
+                if used != 0.0 {
+                    candidate += &(&previous_direction * used);
                 }
                 candidate
             }
@@ -1332,12 +1663,22 @@ fn local_solve_counted(
                     let step = &current - old_point;
                     let change = &gradient - old_gradient;
                     curvature = Some(step.dot(&change));
-                    let (updated, applied) = bfgs_inverse_update(
-                        matrix,
-                        step.view(),
-                        change.view(),
-                        quasi.curvature_tolerance,
-                    )?;
+                    let tolerance = quasi.curvature_tolerance;
+                    let (updated, applied) = match (quasi.update, quasi.inverse_update_form) {
+                        (QuasiNewtonUpdate::Dfp, form) => dfp_inverse_update(
+                            matrix,
+                            step.view(),
+                            change.view(),
+                            tolerance,
+                            form.unwrap_or_default(),
+                        )?,
+                        (QuasiNewtonUpdate::Bfgs, Some(InverseUpdateForm::Product)) => {
+                            bfgs_product_update(matrix, &step, &change, tolerance)
+                        }
+                        (QuasiNewtonUpdate::Bfgs, _) => {
+                            bfgs_inverse_update(matrix, step.view(), change.view(), tolerance)?
+                        }
+                    };
                     *matrix = updated;
                     update = Some(applied);
                 }
@@ -1443,7 +1784,7 @@ fn local_solve_counted(
             project_direction(&mut direction, &current, bounds);
             if method == GradientMethod::ConjugateGradient {
                 effective = Some(0.0);
-                restarted = previous_direction.is_some();
+                restarted = previous_blocked.is_some();
             }
         }
         let recurrence_direction = direction.clone();
@@ -1458,6 +1799,18 @@ fn local_solve_counted(
             bounds: Some(bounds),
             snap_faces: true,
         };
+        let mut differentiate =
+            |calls: &mut CountedObjective<'_>, point: &Array1<f64>, value: Option<f64>| {
+                calculate_gradient(
+                    calls,
+                    point,
+                    value,
+                    bounds,
+                    &gradient_controls,
+                    options.gradient_stencil,
+                    &mut callbacks.gradient,
+                )
+            };
         let search = match line_search_callback.as_mut() {
             Some(callback) => custom_search_counted(
                 calls,
@@ -1465,11 +1818,16 @@ fn local_solve_counted(
                 *callback,
                 current_value,
                 diagnostics && options.retain_line_search,
+                gradient.dot(&direction),
+                &mut differentiate,
+                &mut accepted_gradient,
             )?,
             None => {
                 let configured = match &options.line_search {
                     LineSearchOptions::GoldenSection(search) => search.initial_step,
                     LineSearchOptions::Armijo(search) => search.initial_step,
+                    LineSearchOptions::StrongWolfe(search) => search.initial_step,
+                    LineSearchOptions::ApproximateWolfe(search) => search.initial_step,
                 };
                 let adapted = options
                     .adaptive_initial_step
@@ -1488,6 +1846,9 @@ fn local_solve_counted(
                         match &mut search {
                             LineSearchOptions::GoldenSection(search) => search.initial_step = trial,
                             LineSearchOptions::Armijo(search) => search.initial_step = trial,
+                            // Wolfe searches choose their first trial independently.
+                            LineSearchOptions::StrongWolfe(_)
+                            | LineSearchOptions::ApproximateWolfe(_) => {}
                         }
                         search
                     });
@@ -1498,6 +1859,8 @@ fn local_solve_counted(
                     adapted.as_ref().unwrap_or(&options.line_search),
                     current_value,
                     diagnostics && options.retain_line_search,
+                    &mut differentiate,
+                    &mut accepted_gradient,
                 )?
             }
         };
@@ -1509,6 +1872,11 @@ fn local_solve_counted(
         let step = if accepted { search.step_size } else { 0.0 };
         let endpoint = bounded_step_point(&current, step, &direction, bounds);
         let unchanged = endpoint == current;
+        if endpoint != search.point || shared_stencil {
+            // A snapped face can differ from a custom trial. A shared Hessian stencil
+            // supplies both derivatives on the next pass.
+            accepted_gradient = None;
+        }
         let next_value = if unchanged {
             current_value
         } else if endpoint == search.point && search.objective_value.is_some() {
@@ -1552,6 +1920,7 @@ fn local_solve_counted(
             line_search: (diagnostics && options.retain_line_search).then_some(search),
             step_accepted: accepted,
             descent_fallback,
+            line_search_name,
             conjugacy_coefficient: coefficient,
             effective_coefficient: effective,
             restarted,
@@ -1580,13 +1949,19 @@ fn local_solve_counted(
             .as_mut()
             .is_some_and(|callback| callback(&record));
         if options.retain_history {
-            retain_record(&mut history, record, options);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
         }
         previous_point = Some(current);
         previous_gradient = Some(gradient);
         previous_projected = projected;
         previous_blocked = Some(blocked);
-        previous_direction = Some(recurrence_direction);
+        previous_direction = recurrence_direction;
         previous_value = Some(current_value);
         current = endpoint;
         value = Some(next_value);
@@ -1668,29 +2043,6 @@ fn shifted_newton_direction(
     Err(DesignOptError::Numerical(
         "no finite identity shift makes the free Hessian positive definite".into(),
     ))
-}
-
-/// Keep first, stride-aligned, and latest local records, then apply the recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_record(
-    history: &mut VecDeque<GradientIteration>,
-    record: GradientIteration,
-    options: &LocalOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }
 
 /// Return the adapted first line trial, or None to keep the configured first trial.

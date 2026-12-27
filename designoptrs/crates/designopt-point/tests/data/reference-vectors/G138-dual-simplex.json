@@ -1,0 +1,41 @@
+{
+  "description": "simplex minimizes 1 - 2x - y for x + y = 4 on [0, 3] x [0, 6]. Warm start after imposing y >= 2. Compare exactly.",
+  "cases": [
+    {
+      "max_iterations": 0,
+      "at_upper": [
+        true,
+        false
+      ],
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 0,
+      "point": [
+        3.0,
+        1.0
+      ],
+      "objective_value": -6.0,
+      "dual_lower_bound": {
+        "state": "unavailable"
+      },
+      "feasible": false
+    },
+    {
+      "max_iterations": 1,
+      "at_upper": [
+        true,
+        false
+      ],
+      "status": "optimal",
+      "success": true,
+      "n_iterations": 1,
+      "point": [
+        2.0,
+        2.0
+      ],
+      "objective_value": -5.0,
+      "dual_lower_bound": -5.0,
+      "feasible": true
+    }
+  ]
+}

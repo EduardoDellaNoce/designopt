@@ -91,7 +91,8 @@ from designoptpy.core.evaluation import (
 )
 from designoptpy.point.adapters import ScipyMinimizeOptions
 from designoptpy.point.evaluation import ObjectiveEvaluator
-from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_hypervolume
+from designoptpy.point.methods.multiobjective import pareto_hypervolume
+from designoptpy.point.methods.pareto_search import ParetoSearchOptions
 from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,

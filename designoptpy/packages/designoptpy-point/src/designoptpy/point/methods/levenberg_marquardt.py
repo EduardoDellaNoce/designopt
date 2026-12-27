@@ -1,9 +1,10 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Bounded Levenberg-Marquardt minimization of a residual sum of squares.
+"""Bounded Levenberg-Marquardt minimization of a residual cost.
 
-The cost is ``F(x) = 0.5 * ||r(x)||**2`` with the residual vector r and its Jacobian J.
+For a robust cost, the residual vector r and its Jacobian J below include the row weights
+from :mod:`designoptpy.point.least_squares`. The weights stay fixed within the model.
 Levenberg-Marquardt adds a damping term to the Gauss-Newton model: the step solves
 ``(J.T J + damping I) p = -J.T r``. The damping penalizes the squared step length, a form of
 regularization. Large damping gives short steps close to gradient descent; small damping
@@ -71,7 +72,6 @@ from designoptpy.point.least_squares import (
     LeastSquaresProblem,
     LeastSquaresResult,
     _LeastSquaresEvaluator,
-    _residual_cost,
 )
 from designoptpy.point.methods._gradient import (
     _bounded_step_point,
@@ -164,21 +164,21 @@ class LevenbergMarquardtIteration(GradientIteration):
     ``search_direction`` is the evaluated trial step ``trial_point - starting_point``, after the
     bound projection and the shortening to the box. ``step_size`` is 1 on acceptance and 0 on
     rejection; a rejected ``point`` equals its start. The inherited ``gradient_record`` stays
-    None, because the gradient is ``J.T @ r``.
+    None. The cost gradient includes the loss weights.
 
     Attributes
     ----------
     residuals : FloatArray
-        Residual vector at ``starting_point``, shape (n_residuals,).
+        Raw residual vector at ``starting_point``, shape (n_residuals,).
     jacobian : FloatArray
-        Jacobian at ``starting_point``, shape (n_residuals, n_variables). Shape (0, 0) when
+        Raw Jacobian at ``starting_point``, shape (n_residuals, n_variables). Shape (0, 0) when
         ``retain_derivatives`` is False.
     trial_point, trial_objective : FloatArray, float
         Evaluated trial design and its cost, also after a rejection.
     damping, next_damping : float
         Damping of this trial, and the damping after the agreement test.
     predicted_reduction : float
-        Cost reduction of the undamped linear model along the evaluated trial step.
+        Cost reduction of the undamped weighted model along the evaluated trial step.
     actual_reduction : float
         Cost reduction at ``trial_point``.
     agreement_ratio : float
@@ -226,7 +226,7 @@ class LevenbergMarquardtResult(LeastSquaresResult):
 def levenberg_marquardt(
     problem: LeastSquaresProblem, *, options: LevenbergMarquardtOptions | None = None
 ) -> LevenbergMarquardtResult:
-    """Minimize half the squared residual norm with adaptive Levenberg-Marquardt damping.
+    """Minimize the selected residual cost with adaptive Levenberg-Marquardt damping.
 
     The module docstring explains the method and its limits. Status meanings are on
     :class:`~designoptpy.point.OptimizationStatus`. Without a stop, the run ends with
@@ -257,7 +257,8 @@ def levenberg_marquardt(
         ``problem`` is not a LeastSquaresProblem, or ``options`` is not
         LevenbergMarquardtOptions.
     ValueError
-        A residual or Jacobian output violates its contract, or the cost overflows.
+        A residual or Jacobian output violates its contract, the cost overflows, or
+        a robust row multiplier underflows to zero.
     """
     if not isinstance(problem, LeastSquaresProblem):
         raise TypeError("levenberg_marquardt requires LeastSquaresProblem.")
@@ -276,7 +277,7 @@ def levenberg_marquardt(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     completed_iterations = 0
-    linearized_jacobian: FloatArray | None = None
+    linearization: tuple[FloatArray, FloatArray, FloatArray] | None = None
     # Singular values, right singular vectors, and U.T @ (-r) of the free Jacobian of the
     # current linearization, used by the spectral steps.
     factorization: tuple[FloatArray, FloatArray, FloatArray] | None = None
@@ -289,19 +290,21 @@ def levenberg_marquardt(
     stagnant = False
     try:
         residuals = evaluator.residual(current)
-        current_value = initial_value = _residual_cost(residuals)
+        current_value = initial_value = evaluator.cost(residuals)
         iteration = 1
         # After a small trial step, one more pass tests stationarity at the resulting design.
         while iteration <= options.max_iterations or stagnant:
             # Linearize at a new design. A rejected trial keeps the design and its linearization,
             # so its record holds no Jacobian record.
             jacobian_record: DerivativeResult | None = None
-            if linearized_jacobian is None:
-                linearized_jacobian, jacobian_record = evaluator.jacobian(
+            if linearization is None:
+                jacobian, jacobian_record = evaluator.jacobian(
                     current, residuals, retain_record=options.retain_derivative_records
                 )
+                model_residuals, model_jacobian = evaluator.weighted_model(residuals, jacobian)
+                linearization = jacobian, model_residuals, model_jacobian
                 with np.errstate(over="ignore", invalid="ignore"):
-                    gradient = linearized_jacobian.T @ residuals
+                    gradient = model_jacobian.T @ model_residuals
                 if not np.all(np.isfinite(gradient)):
                     status = OptimizationStatus.NUMERICAL_ERROR
                     message = "The residual gradient overflowed; rescale the residual model."
@@ -311,7 +314,7 @@ def levenberg_marquardt(
                 final_norm = gradient_norm
                 if stationarity_scale is None:
                     stationarity_scale = max(1.0, gradient_norm)
-            jacobian = linearized_jacobian
+            jacobian, model_residuals, model_jacobian = linearization
             assert stationarity_scale is not None
             # Converge at first-order stationarity: a small projected gradient.
             if gradient_norm <= options.gradient_tolerance * stationarity_scale:
@@ -331,14 +334,16 @@ def levenberg_marquardt(
                 # The free set belongs to the linearization, so one decomposition serves every
                 # trial until a step is accepted.
                 if factorization is None:
-                    left, singular, right_t = np.linalg.svd(jacobian[:, free], full_matrices=False)
-                    factorization = (singular, right_t, left.T @ (-residuals))
+                    left, singular, right_t = np.linalg.svd(
+                        model_jacobian[:, free], full_matrices=False
+                    )
+                    factorization = (singular, right_t, left.T @ (-model_residuals))
                 step[free] = _spectral_step(*factorization, damping, jacobian.shape[0])
             else:
                 augmented_jacobian = np.vstack(
-                    (jacobian[:, free], np.sqrt(damping) * np.eye(free_count))
+                    (model_jacobian[:, free], np.sqrt(damping) * np.eye(free_count))
                 )
-                augmented_target = np.concatenate((-residuals, np.zeros(free_count)))
+                augmented_target = np.concatenate((-model_residuals, np.zeros(free_count)))
                 step[free] = np.linalg.lstsq(augmented_jacobian, augmented_target, rcond=None)[0]
             if not np.all(np.isfinite(step)):
                 status = OptimizationStatus.NUMERICAL_ERROR
@@ -355,9 +360,9 @@ def levenberg_marquardt(
             trial_point = _bounded_step_point(current, fraction, step, bounds)
             trial_step = trial_point - current
             trial_residuals = evaluator.residual(trial_point)
-            trial_value = _residual_cost(trial_residuals)
+            trial_value = evaluator.cost(trial_residuals)
             # Compare the actual reduction with the reduction of the undamped linear model.
-            linear_residual_change = jacobian @ trial_step
+            linear_residual_change = model_jacobian @ trial_step
             predicted_reduction = -float(gradient @ trial_step) - 0.5 * float(
                 linear_residual_change @ linear_residual_change
             )
@@ -405,7 +410,7 @@ def levenberg_marquardt(
             if accepted:
                 # The new design needs a new linearization and stationarity test.
                 residuals = trial_residuals
-                linearized_jacobian = None
+                linearization = None
                 factorization = None
                 final_norm = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
@@ -426,11 +431,14 @@ def levenberg_marquardt(
         # A budget stop is a normal termination at the last accepted design.
         status = OptimizationStatus.MAX_EVALUATIONS
         message = _budget_message(error)
+    inliers, outliers = evaluator.residual_counts(residuals)
     return LevenbergMarquardtResult(
-        problem=problem.to_optimization_problem(),
+        problem=problem.to_optimization_problem(loss=options.loss, loss_scale=options.loss_scale),
         least_squares_problem=problem,
         point=current,
         final_residuals=residuals,
+        inlier_count=inliers,
+        outlier_count=outliers,
         objective_value=current_value,
         initial_point=problem.initial_design,
         initial_objective_value=initial_value,

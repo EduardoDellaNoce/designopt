@@ -139,6 +139,7 @@ pub(super) fn with_callbacks<T>(
                     "gradient"
                         | "jacobian"
                         | "hessian"
+                        | "lagrangian_hessian"
                         | "hessian_model"
                         | "linear_solver"
                         | "quadratic_solver"
@@ -189,6 +190,7 @@ pub(super) fn with_callbacks<T>(
             get("gradient")?,
             get("jacobian")?,
             get("hessian")?,
+            get("lagrangian_hessian")?,
             get("linear_solver")?,
             get("quadratic_solver")?,
             get("line_search")?,
@@ -205,6 +207,7 @@ pub(super) fn with_callbacks<T>(
         gradient,
         jacobian,
         hessian,
+        lagrangian,
         linear,
         quadratic,
         line,
@@ -276,6 +279,23 @@ pub(super) fn with_callbacks<T>(
             }
         },
     );
+    let mut lagrangian_provider =
+        |point: ArrayView1<'_, f64>,
+         inequality: ArrayView1<'_, f64>,
+         equality: ArrayView1<'_, f64>| {
+            let callback = lagrangian.as_ref().expect("Lagrangian Hessian supplied");
+            match callback
+                .call1((
+                    point.to_owned().into_pyarray(py),
+                    inequality.to_owned().into_pyarray(py),
+                    equality.to_owned().into_pyarray(py),
+                ))
+                .and_then(|v| v.extract::<RealArray2>())
+            {
+                Ok(matrix) => Ok(matrix.0),
+                Err(error) => callback_failure(errors, error),
+            }
+        };
     let mut linear_solver = |program: &LinearProgram, options: &SimplexOptions| {
         let result = simplex_options_to_python(py, options)
             .and_then(|options| {
@@ -320,7 +340,7 @@ pub(super) fn with_callbacks<T>(
         super::line_search::custom_search(
             py,
             line.as_ref().expect("line search supplied"),
-            objective,
+            super::line_search::Probes::Merit(objective),
             point,
             direction,
             maximum,
@@ -423,6 +443,9 @@ pub(super) fn with_callbacks<T>(
             None
         },
         hessian_model,
+        lagrangian_hessian: lagrangian
+            .as_ref()
+            .map(|_| &mut lagrangian_provider as &mut barrier::LagrangianHessian<'_>),
         linear_solver: if linear.is_some() {
             Some(&mut linear_solver)
         } else {
@@ -661,6 +684,21 @@ fn simplex_options_to_python<'py>(
     item.set_item("optimality_tolerance", options.optimality_tolerance)?;
     item.set_item("retain_history", options.retain_history)?;
     item.set_item("retain_tableau", options.retain_tableau)?;
+    item.set_item(
+        "pivot_rule",
+        match options.pivot_rule {
+            PivotRule::Bland => "bland",
+            PivotRule::Dantzig => "dantzig",
+        },
+    )?;
+    item.set_item(
+        "warm_start",
+        options
+            .warm_start
+            .as_ref()
+            .map(|basis| super::point_records::record(py, basis, &[]))
+            .transpose()?,
+    )?;
     item.set_item("history_limit", options.history_limit)?;
     Ok(item)
 }
@@ -747,9 +785,12 @@ const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
     "best_feasible_selected",
     "infeasible",
     "unbounded",
+    "dual_infeasible",
     "no_feasible_step",
     "no_representable_progress",
     "stalled",
+    "residual_stationary",
+    "pool_size_stable",
     "stopped",
     "numerical_error",
     "max_model_fits",
@@ -776,10 +817,13 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
         Some("final_feasibility_failed") => Ok(OptimizationStatus::FinalFeasibilityFailed),
         Some("best_feasible_selected") => Ok(OptimizationStatus::BestFeasibleSelected),
         Some("infeasible") => Ok(OptimizationStatus::Infeasible),
+        Some("dual_infeasible") => Ok(OptimizationStatus::DualInfeasible),
         Some("unbounded") => Ok(OptimizationStatus::Unbounded),
         Some("no_feasible_step") => Ok(OptimizationStatus::NoFeasibleStep),
         Some("no_representable_progress") => Ok(OptimizationStatus::NoRepresentableProgress),
         Some("stalled") => Ok(OptimizationStatus::Stalled),
+        Some("pool_size_stable") => Ok(OptimizationStatus::PoolSizeStable),
+        Some("residual_stationary") => Ok(OptimizationStatus::ResidualStationary),
         Some("stopped") => Ok(OptimizationStatus::Stopped),
         Some("numerical_error") => Ok(OptimizationStatus::NumericalError),
         Some("max_model_fits") => Ok(OptimizationStatus::MaxModelFits),
@@ -823,6 +867,69 @@ fn kkt_evidence_from_python(value: &Bound<'_, PyAny>) -> PyResult<KktEvidence> {
 fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIteration> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(ProgramIteration {
+        interior_point: omissible(dictionary, "interior_point")?
+            .map(|record| -> PyResult<_> {
+                let values = record.cast::<PyDict>()?;
+                Ok(QuadraticInteriorPointIteration {
+                    primal_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_residual",
+                    )?)?,
+                    dual_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "dual_residual",
+                    )?)?,
+                    tau: super::scalars::checked_extract(&required(values, "tau")?)?,
+                    kappa: super::scalars::checked_extract(&required(values, "kappa")?)?,
+                    complementarity: super::scalars::checked_extract(&required(
+                        values,
+                        "complementarity",
+                    )?)?,
+                    centering: super::scalars::checked_extract(&required(values, "centering")?)?,
+                    step_length: super::scalars::checked_extract(&required(
+                        values,
+                        "step_length",
+                    )?)?,
+                    subproblems: super::scalars::checked_extract(&required(
+                        values,
+                        "subproblems",
+                    )?)?,
+                    elapsed_seconds: super::scalars::checked_extract(&required(
+                        values,
+                        "elapsed_seconds",
+                    )?)?,
+                })
+            })
+            .transpose()?,
+        admm: omissible(dictionary, "admm")?
+            .map(|record| -> PyResult<_> {
+                let values = record.cast::<PyDict>()?;
+                Ok(AdmmIteration {
+                    rho: super::scalars::checked_extract(&required(values, "rho")?)?,
+                    primal_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_residual",
+                    )?)?,
+                    dual_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "dual_residual",
+                    )?)?,
+                    primal_limit: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_limit",
+                    )?)?,
+                    dual_limit: super::scalars::checked_extract(&required(values, "dual_limit")?)?,
+                    subproblems: super::scalars::checked_extract(&required(
+                        values,
+                        "subproblems",
+                    )?)?,
+                    elapsed_seconds: super::scalars::checked_extract(&required(
+                        values,
+                        "elapsed_seconds",
+                    )?)?,
+                })
+            })
+            .transpose()?,
         iteration: super::scalars::checked_extract(&required(dictionary, "iteration")?)?,
         phase: u8::try_from(super::scalars::checked_extract::<usize>(&required(
             dictionary, "phase",
@@ -838,6 +945,10 @@ fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIt
             "active_inequalities",
         )?)?,
         basis: super::scalars::checked_extract(&required(dictionary, "basis")?)?,
+        at_upper: omissible(dictionary, "at_upper")?
+            .as_ref()
+            .map(super::scalars::checked_extract)
+            .transpose()?,
         step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
         // A supplied tableau (for example from `solve_linear_program` with `retain_tableau`) is kept.
         tableau: omissible(dictionary, "tableau")?
@@ -887,6 +998,43 @@ fn infeasibility_certificate_from_python(
 fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResult> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(ProgramResult {
+        optimality_certificate: omissible(dictionary, "optimality_certificate")?
+            .map(|record| -> PyResult<_> {
+                let values = record.cast::<PyDict>()?;
+                Ok(QuadraticOptimalityCertificate {
+                    primal_feasible: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_feasible",
+                    )?)?,
+                    minimum_change_bound: super::scalars::checked_extract(&required(
+                        values,
+                        "minimum_change_bound",
+                    )?)?,
+                    duality_gap: super::scalars::checked_extract(&required(
+                        values,
+                        "duality_gap",
+                    )?)?,
+                    dual_lower_bound: super::scalars::checked_extract(&required(
+                        values,
+                        "dual_lower_bound",
+                    )?)?,
+                    certified: super::scalars::checked_extract(&required(values, "certified")?)?,
+                })
+            })
+            .transpose()?,
+        subproblems: omissible(dictionary, "subproblems")?
+            .map(|v| super::scalars::checked_extract(&v))
+            .transpose()?
+            .unwrap_or_default(),
+        primal_residual: omissible(dictionary, "primal_residual")?
+            .map(|v| super::scalars::checked_extract(&v))
+            .transpose()?,
+        dual_residual: omissible(dictionary, "dual_residual")?
+            .map(|v| super::scalars::checked_extract(&v))
+            .transpose()?,
+        dual_infeasibility_ray: omissible(dictionary, "dual_infeasibility_ray")?
+            .map(|v| v.extract::<RealArray1>().map(|a| a.0))
+            .transpose()?,
         point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
         initial_point: required(dictionary, "initial_point")?
             .extract::<RealArray1>()?
@@ -938,6 +1086,13 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
             &required(dictionary, "infeasibility_certificate")?,
             infeasibility_certificate_from_python,
         )?,
+        basis: omissible(dictionary, "basis")?
+            .as_ref()
+            .map(super::programming::simplex_basis)
+            .transpose()?,
+        tableau: omissible(dictionary, "tableau")?
+            .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
+            .transpose()?,
         // Supplied Phase-I candidates are kept; a reply without the key has none.
         infeasibility_candidates: omissible(dictionary, "infeasibility_candidates")?
             .map(|value| sequence(&value, infeasibility_candidate_from_python))
@@ -969,7 +1124,7 @@ fn custom_inner_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<CustomI
     })
 }
 
-/// The artificial-variable subproblem of MMA, as a custom `mma_solver` receives it.
+/// The reciprocal or quadratic model with artificial variables supplied to a custom `mma_solver`.
 #[pyclass(name = "MmaSubproblemContext", frozen, module = "designoptrs")]
 struct PyMmaCallbackContext {
     inner: MmaSubproblemContext,
@@ -1011,17 +1166,13 @@ impl PyMmaCallbackContext {
             .constraints(self.inner.initial_point.view())
             .map_err(native_error)?
             .len();
-        let mut values = Vec::new();
-        let mut residual_width = None;
-        for row in rows.rows() {
-            let residual = self.inner.constraints(row).map_err(native_error)?;
-            residual_width = Some(residual.len());
-            values.extend(residual);
+        let mut values = Array2::zeros((rows.nrows(), width));
+        for (i, row) in rows.rows().into_iter().enumerate() {
+            values
+                .row_mut(i)
+                .assign(&self.inner.constraints(row).map_err(native_error)?);
         }
-        let columns = residual_width.unwrap_or(width);
-        Ok(Array2::from_shape_vec((rows.nrows(), columns), values)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py))
+        Ok(values.into_pyarray(py))
     }
 }
 
@@ -1058,33 +1209,14 @@ fn invoke_mma_solver(
     })
 }
 
-/// Copy an MMA subproblem result with its perturbed Karush-Kuhn-Tucker (KKT) evidence.
+/// Copy the subproblem result with its Karush-Kuhn-Tucker (KKT) evidence.
 ///
 /// Unavailable fields stay None.
 pub(super) fn mma_result_to_python<'py>(
     py: Python<'py>,
     result: &MmaSubproblemResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let data = PyDict::new(py);
-    data.set_item("point", result.point.clone().into_pyarray(py))?;
-    data.set_item(
-        "artificial_variables",
-        result.artificial_variables.clone().into_pyarray(py),
-    )?;
-    data.set_item("objective_value", result.objective_value)?;
-    data.set_item("success", result.success)?;
-    data.set_item("message", &result.message)?;
-    data.set_item("iterations", result.iterations)?;
-    data.set_item("residual_norm", result.residual_norm)?;
-    data.set_item("barrier_parameter", result.barrier_parameter)?;
-    data.set_item(
-        "multipliers",
-        result
-            .multipliers
-            .as_ref()
-            .map(|a| a.clone().into_pyarray(py)),
-    )?;
-    Ok(data)
+    super::point_records::record(py, result, &[])
 }
 
 /// Read the MMA subproblem options: positive artificial costs, the final tolerance, and the iteration limit
@@ -1118,7 +1250,7 @@ fn mma_options_from_python(
     Ok(options)
 }
 
-/// Solve an `MmaSubproblem` and return the solution with its artificial variables and KKT evidence.
+/// Solve a reciprocal `MmaSubproblem` and return its artificial variables and KKT evidence.
 ///
 /// `options` keys: `artificial_linear_cost` (default 1000.0) and `artificial_quadratic_cost` (default 1.0),
 /// both positive; `tolerance` (default 1e-7), the final barrier bound; and `max_iterations` (default 200)

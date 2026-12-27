@@ -19,10 +19,38 @@ from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point import EvaluationBudgetExceededError, solve
+from designoptpy.point import (
+    ControlledRandomSearchOptions,
+    EvaluationBudgetExceededError,
+    MultiobjectiveBayesianOptions,
+    NaturalEvolutionStrategyOptions,
+    NonlinearBranchAndBoundResult,
+    OuterApproximationResult,
+    SpatialBranchAndBoundResult,
+    ant_colony,
+    artificial_bee_colony,
+    basin_hopping,
+    controlled_random_search,
+    describe_solver,
+    esch,
+    multiobjective_bayesian_optimization,
+    multistart,
+    natural_evolution_strategy,
+    radial_basis_optimization,
+    random_forest_optimization,
+    simplicial_homology_global_optimization,
+    simulated_annealing,
+    solve,
+    stochastic_ranking_evolution_strategy,
+    stogo,
+    tree_parzen_estimator,
+)
 from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designoptpy.point.methods.augmented_lagrangian import augmented_lagrangian
 from designoptpy.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
+from designoptpy.point.methods.bobyqa import bobyqa
+from designoptpy.point.methods.cobyla import cobyla
+from designoptpy.point.methods.cobyqa import cobyqa
 from designoptpy.point.methods.conjugate_gradient import conjugate_gradient
 from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationOptions,
@@ -32,18 +60,28 @@ from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
+from designoptpy.point.methods.feasible_directions import feasible_directions
+from designoptpy.point.methods.filter_sqp import filter_sqp
+from designoptpy.point.methods.generalized_reduced_gradient import generalized_reduced_gradient
 from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designoptpy.point.methods.gradient_projection import gradient_projection
+from designoptpy.point.methods.implicit_filtering import implicit_filtering
+from designoptpy.point.methods.interior_point import interior_point
 from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
+from designoptpy.point.methods.lincoa import lincoa
 from designoptpy.point.methods.method_of_moving_asymptotes import method_of_moving_asymptotes
 from designoptpy.point.methods.modified_newton import modified_newton
 from designoptpy.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
+from designoptpy.point.methods.newuoa import newuoa
 from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
 from designoptpy.point.methods.penalty_barrier import penalty_barrier
+from designoptpy.point.methods.powell_conjugate_directions import powell_conjugate_directions
 from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.reduced_hessian_sqp import reduced_hessian_sqp
 from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designoptpy.point.methods.sequential_linear_programming import (
     SlpOptions,
@@ -52,9 +90,15 @@ from designoptpy.point.methods.sequential_linear_programming import (
 from designoptpy.point.methods.sequential_quadratic_programming import (
     sequential_quadratic_programming,
 )
+from designoptpy.point.methods.spectral_projected_gradient import spectral_projected_gradient
 from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.subplex import subplex
+from designoptpy.point.methods.truncated_newton import truncated_newton
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
+from designoptpy.point.methods.trust_region_sqp import trust_region_sqp
+from designoptpy.point.methods.uobyqa import uobyqa
 from designoptpy.point.options import (
+    ConjugateGradientOptions,
     LocalOptions,
     ModifiedNewtonOptions,
     PopulationOptions,
@@ -65,6 +109,7 @@ from designoptpy.point.problem import (
     EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
+    PenalizedObjectiveValues,
 )
 from designoptpy.point.results import (
     ConstrainedOptimizationResult,
@@ -75,6 +120,32 @@ from designoptpy.point.results import (
     OptimizationResult,
     OptimizationStatus,
 )
+
+
+@pytest.mark.parametrize(
+    "solver", [artificial_bee_colony, ant_colony, stochastic_ranking_evolution_strategy]
+)
+@pytest.mark.parametrize("cap", [0, 2, 3])
+def test_fixed_box_without_initial_rows_uses_the_only_design(
+    solver: Callable[..., OptimizationResult], cap: int
+) -> None:
+    """An unused callback row suffices for completion after the only possible observation."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: x[:, 0],
+        np.empty((0, 1)),
+        [1],
+        [1],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, 0] - 1),
+        evaluation_budget=EvaluationBudget(total=cap),
+    )
+    result = solver(problem)
+    assert_allclose(result.point, [1.0])
+    assert result.counts.objective == result.counts.constraints == int(cap >= 2)
+    assert not result.success and result.budget_exhausted == (cap <= 2)
+    expected = (
+        OptimizationStatus.MAX_EVALUATIONS if cap <= 2 else OptimizationStatus.EVALUATIONS_COMPLETED
+    )
+    assert result.status == expected
 
 
 def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
@@ -101,6 +172,85 @@ def _active_boundary_problem() -> OptimizationProblem:
         constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 1.0),
         name="active_boundary",
     )
+
+
+@pytest.mark.parametrize(
+    "solver, options",
+    [
+        (
+            "controlled-random-search",
+            ControlledRandomSearchOptions(population_size=2, max_iterations=1, rng=3),
+        ),
+        (
+            "natural-evolution-strategy",
+            NaturalEvolutionStrategyOptions(population_size=16, max_iterations=1, rng=3),
+        ),
+    ],
+)
+def test_finite_candidate_outranks_a_rejected_merit(
+    solver: str, options: ControlledRandomSearchOptions | NaturalEvolutionStrategyOptions
+) -> None:
+    """A feasible design with rejected merit cannot displace a finite infeasible observation."""
+    initial = [[-0.5], [0.5]] if solver == "controlled-random-search" else [[-0.5]]
+    problem = OptimizationProblem.from_bounds(
+        lambda x: PenalizedObjectiveValues(np.where(x[:, 0] <= 0.0, np.inf, x[:, 0] ** 2)),
+        initial,
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, 0]),
+    )
+    result = solve(problem, solver, options=options)
+    assert isinstance(result, OptimizationResult)
+    assert result.point[0] > 0.0 and result.feasible is False
+    assert result.objective_value == pytest.approx(result.point[0] ** 2)
+
+
+@pytest.mark.parametrize(
+    "solver", ["nonlinear-branch-and-bound", "outer-approximation", "spatial-branch-and-bound"]
+)
+@pytest.mark.parametrize(("cap", "logged"), [(0, True), (50, True), (50, False)])
+def test_mixed_search_shares_one_budget_and_releases_callbacks(
+    solver: str, cap: int, logged: bool
+) -> None:
+    """Inspecting a local or relaxed solution must not spend the finished search budget."""
+    rows = 0
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count every design, including derivative probes in continuous solves."""
+        nonlocal rows
+        rows += len(points)
+        return (points[:, 0] - 1.4) ** 2 + (points[:, 1] - 0.2) ** 2
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        [0.0, 0.0],
+        [0.0, -1.0],
+        [2.0, 1.0],
+        integer_variables=[0],
+        evaluation_budget=EvaluationBudget(total=cap),
+    )
+    if logged:
+        result = solve(problem, solver, log_evaluations=True)
+    else:
+        method, _ = describe_solver(solver).load()
+        result = solve(problem, method)
+    assert isinstance(
+        result,
+        (NonlinearBranchAndBoundResult, OuterApproximationResult, SpatialBranchAndBoundResult),
+    )
+    assert rows == result.counts.objective <= cap
+    if cap == 0:
+        assert result.status is OptimizationStatus.MAX_EVALUATIONS and not result.success
+        assert not result.local_runs
+        return
+    runs = result.local_runs
+    if isinstance(result, SpatialBranchAndBoundResult):
+        runs += result.relaxation_runs
+    assert runs
+    for run in runs:
+        local = run.result
+        if np.isfinite(local.objective_value):
+            assert_allclose(local.merit_function(local.point), [local.objective_value])
 
 
 @pytest.mark.parametrize("solver", [scipy_minimize, sequential_linear_programming])
@@ -145,7 +295,7 @@ def test_counts_cover_actual_objective_and_constraint_rows(
     "solver,controls",
     [
         (steepest_descent, LocalOptions),
-        (conjugate_gradient, LocalOptions),
+        (conjugate_gradient, ConjugateGradientOptions),
         (quasi_newton, QuasiNewtonOptions),
         (modified_newton, ModifiedNewtonOptions),
         (differential_evolution, DifferentialEvolutionOptions),
@@ -196,7 +346,7 @@ def test_counts_match_rows_seen_by_separate_callbacks(
     "solver,controls",
     [
         (steepest_descent, LocalOptions),
-        (conjugate_gradient, LocalOptions),
+        (conjugate_gradient, ConjugateGradientOptions),
         (quasi_newton, QuasiNewtonOptions),
         (modified_newton, ModifiedNewtonOptions),
         (differential_evolution, DifferentialEvolutionOptions),
@@ -235,7 +385,14 @@ def test_final_feasibility_uses_both_configured_channels(
 
 @pytest.mark.parametrize(
     "method",
-    ["sampling", "pareto_search", "bayesian", "steepest_descent", "differential_evolution"],
+    [
+        "sampling",
+        "pareto_search",
+        "multiobjective_bayesian",
+        "bayesian",
+        "steepest_descent",
+        "differential_evolution",
+    ],
 )
 def test_budget_stop_is_never_success(method: str) -> None:
     """A feasible run that ends at its iteration or evaluation budget is not a success."""
@@ -247,17 +404,27 @@ def test_budget_stop_is_never_success(method: str) -> None:
     result: OptimizationResult | MultiobjectiveOptimizationResult
     if method == "sampling":
         result = sampling_optimization(scalar, options=SamplingOptions(max_evaluations=3, rng=1))
-    elif method == "pareto_search":
+    elif method in ("pareto_search", "multiobjective_bayesian"):
         tradeoff = OptimizationProblem.from_bounds(
             lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
             [[0.0], [1.0]],
             [0.0],
             [1.0],
         )
-        result = pareto_search(
-            tradeoff,
-            options=ParetoSearchOptions(max_iterations=2, population_size=4, rng=default_rng(5)),
-        )
+        if method == "pareto_search":
+            result = pareto_search(
+                tradeoff,
+                options=ParetoSearchOptions(
+                    max_iterations=2, population_size=4, rng=default_rng(5)
+                ),
+            )
+        else:
+            result = multiobjective_bayesian_optimization(
+                tradeoff,
+                options=MultiobjectiveBayesianOptions(
+                    initial_evaluations=2, max_evaluations=2, rng=5
+                ),
+            )
     elif method == "bayesian":
         result = bayesian_optimization(
             scalar, options=BayesianOptions(initial_evaluations=1, max_iterations=0)
@@ -330,9 +497,41 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         modified_newton,
         limited_memory_bfgs,
         trust_region,
+        powell_conjugate_directions,
+        cobyla,
+        uobyqa,
+        newuoa,
+        bobyqa,
+        lincoa,
+        implicit_filtering,
+        subplex,
+        feasible_directions,
+        interior_point,
+        filter_sqp,
+        generalized_reduced_gradient,
+        trust_region_sqp,
+        reduced_hessian_sqp,
+        cobyqa,
+        gradient_projection,
+        truncated_newton,
+        spectral_projected_gradient,
         differential_evolution,
         genetic_algorithm,
         particle_swarm,
+        simulated_annealing,
+        basin_hopping,
+        multistart,
+        simplicial_homology_global_optimization,
+        radial_basis_optimization,
+        tree_parzen_estimator,
+        random_forest_optimization,
+        controlled_random_search,
+        stogo,
+        esch,
+        stochastic_ranking_evolution_strategy,
+        natural_evolution_strategy,
+        artificial_bee_colony,
+        ant_colony,
         partial(bayesian_optimization, options=BayesianOptions(initial_evaluations=1)),
         partial(sampling_optimization, options=SamplingOptions(max_evaluations=4, rng=3)),
     ],
@@ -343,9 +542,41 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "modified_newton",
         "limited_memory_bfgs",
         "trust_region",
+        "powell_conjugate_directions",
+        "cobyla",
+        "uobyqa",
+        "newuoa",
+        "bobyqa",
+        "lincoa",
+        "implicit_filtering",
+        "subplex",
+        "feasible_directions",
+        "interior_point",
+        "filter_sqp",
+        "generalized_reduced_gradient",
+        "trust_region_sqp",
+        "reduced_hessian_sqp",
+        "cobyqa",
+        "gradient_projection",
+        "truncated_newton",
+        "spectral_projected_gradient",
         "differential_evolution",
         "genetic_algorithm",
         "particle_swarm",
+        "simulated_annealing",
+        "basin_hopping",
+        "multistart",
+        "simplicial_homology_global_optimization",
+        "radial_basis_optimization",
+        "tree_parzen_estimator",
+        "random_forest_optimization",
+        "controlled_random_search",
+        "stogo",
+        "esch",
+        "stochastic_ranking_evolution_strategy",
+        "natural_evolution_strategy",
+        "artificial_bee_colony",
+        "ant_colony",
         "bayesian_optimization",
         "sampling_optimization",
     ],
@@ -357,7 +588,7 @@ def test_zero_budget_returns_the_initial_design_without_an_objective(
     problem = OptimizationProblem(
         lambda points: points[:, 0] ** 2,
         [[0.5]],
-        Bounds([-1.0], [1.0]),
+        Bounds([-np.inf], [np.inf]) if solver in (uobyqa, newuoa) else Bounds([-1.0], [1.0]),
         evaluation_budget=EvaluationBudget(total=0),
     )
     # Population methods return their first planned row, which is the supplied start.
@@ -1022,6 +1253,8 @@ def _short_step(
     *,
     starting_value: float,
     directional_derivative: float,
+    trial_gradient: Callable[[FloatArray], FloatArray],
+    bounds: Bounds,
 ) -> LineSearchResult:
     """Accept a fixed step of at most 0.05, so steepest descent does not converge early."""
     return LineSearchResult(step_size=min(0.05, maximum), iterations=(), converged=True)

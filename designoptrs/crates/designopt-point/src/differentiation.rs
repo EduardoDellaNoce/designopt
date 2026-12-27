@@ -16,11 +16,23 @@
 //! so a narrow interval whose `h^2` underflows still works. Noise and rounding limit useful small
 //! steps; smoothness limits the truncation error.
 //!
+//! A Hessian-vector product is the directional derivative of the gradient. A single step
+//! length must fit every moving coordinate. Clipping each component independently would
+//! change the direction. At a corner, neither sign of the direction may enter the box.
+//! An analytic product can still give the curvature.
+//!
 //! Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates build curvature from secant pairs: a step `s`
 //! and its gradient change `y`. Positive curvature `s^T y` keeps the matrix positive definite in
 //! exact arithmetic. The inverse update ([`bfgs_inverse_update`]) skips a pair without usable
 //! curvature. The direct update ([`damped_bfgs_hessian_update`]) mixes `y` with `B s` when
 //! `s^T y < 0.2 s^T B s` (Powell damping), so the model curvature stays positive.
+//!
+//! The Davidon-Fletcher-Powell (DFP) inverse update also fits the secant pair.
+//! With `v = H y`, it forms `H_new = H - v v^T / (y^T v) + s s^T / (y^T s)`.
+//! The first two terms cancel the old response to `y`. The last term maps `y` to `s`.
+//! For symmetric positive definite `H`, the first two terms equal `P H P^T` with
+//! `P = I - v y^T / (y^T v)`. That product is positive semidefinite with null space
+//! spanned by `y`. Positive curvature makes the sum positive definite in exact arithmetic.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -188,6 +200,170 @@ impl HessianDifferences {
     }
 }
 designopt_core::assert_choice_names!(HessianDifferences);
+
+/// Return the finite product of the scalar Hessian at `point` with `vector`, one entry per variable.
+pub type HessianVectorFunction<'a> =
+    dyn FnMut(ArrayView1<'_, f64>, ArrayView1<'_, f64>) -> Result<Array1<f64>> + 'a;
+
+/// Select the directional gradient stencil of [`hessian_vector_product`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HessianVectorDifference {
+    /// Reuse the gradient at the design and take one feasible probe.
+    #[default]
+    OneSided,
+    /// Use two opposite probes to reduce truncation error when both full steps fit.
+    Central,
+}
+
+impl HessianVectorDifference {
+    /// All stencil choices in declaration order.
+    pub const ALL: [Self; 2] = [Self::OneSided, Self::Central];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OneSided => "one-sided",
+            Self::Central => "central",
+        }
+    }
+
+    /// Parse the shared option name, or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(HessianVectorDifference);
+
+/// Apply the Hessian to a vector without forming the matrix.
+///
+/// Supply matching finite vectors and exactly one of `hessian_vector_function` and `gradient`.
+/// The latter takes a point and returns one finite derivative per variable. A known
+/// `gradient_at_point` saves one call in a one-sided difference. The nominal step along
+/// the vector is `sqrt(EPSILON) * (1 + norm(point)) / norm(vector)`. The step can reverse
+/// or shrink to stay in `bounds`. Set held components of `vector` to zero in a reduced solve.
+/// A zero vector gives zero without a callback.
+///
+/// # Errors
+///
+/// `InvalidInput` for invalid arguments, `Evaluation` for invalid callback outputs, or
+/// `Numerical` for an unusable stencil or nonfinite product. Callback errors propagate.
+pub fn hessian_vector_product(
+    point: ArrayView1<'_, f64>,
+    vector: ArrayView1<'_, f64>,
+    hessian_vector_function: Option<&mut HessianVectorFunction<'_>>,
+    gradient: Option<&mut dyn Gradient>,
+    gradient_at_point: Option<ArrayView1<'_, f64>>,
+    bounds: Option<&PointBounds>,
+    difference: HessianVectorDifference,
+) -> Result<Array1<f64>> {
+    validate_domain(point, bounds)?;
+    let matches_point =
+        |v: ArrayView1<'_, f64>| v.len() == point.len() && v.iter().all(|x| x.is_finite());
+    if !matches_point(vector) || gradient_at_point.is_some_and(|g| !matches_point(g)) {
+        return Err(DesignOptError::InvalidInput(
+            "vector and gradient_at_point must be finite and match point".into(),
+        ));
+    }
+    if gradient.is_some() == hessian_vector_function.is_some()
+        || gradient.is_none()
+            && (gradient_at_point.is_some() || difference == HessianVectorDifference::Central)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "Supply either hessian_vector_function alone or gradient with its difference controls."
+                .into(),
+        ));
+    }
+    let scale = vector.iter().fold(0.0_f64, |s, x| s.max(x.abs()));
+    if scale == 0.0 {
+        return Ok(Array1::zeros(point.len()));
+    }
+    if let Some(callback) = hessian_vector_function {
+        let value = callback(point, vector)?;
+        if !matches_point(value.view()) {
+            return Err(DesignOptError::Evaluation(
+                "hessian_vector_function must return a finite vector matching point".into(),
+            ));
+        }
+        return Ok(value);
+    }
+
+    // Scale before both norms. The point norm can overflow even when the probe fits.
+    let direction = &vector / scale;
+    let scaled_norm = point.iter().fold(0.0_f64, |norm, x| {
+        norm.hypot(DEFAULT_FORWARD_GRADIENT_STEP * x)
+    });
+    let step = (DEFAULT_FORWARD_GRADIENT_STEP + scaled_norm) / direction.dot(&direction).sqrt();
+    let (forward, backward) = match bounds {
+        None => (step, step),
+        Some(domain) => (
+            step.min(domain.maximum_step(point, direction.view())?),
+            step.min(domain.maximum_step(point, (-&direction).view())?),
+        ),
+    };
+    let central =
+        difference == HessianVectorDifference::Central && forward == step && backward == step;
+    let (mut length, opposite) = if forward >= backward {
+        (forward, -backward)
+    } else {
+        (-backward, forward)
+    };
+    let probe = |distance: f64| {
+        if distance == 0.0 {
+            return None;
+        }
+        let mut trial = point.to_owned();
+        for i in 0..point.len() {
+            let offset = distance * direction[i];
+            trial[i] += offset;
+            if let Some(domain) = bounds {
+                trial[i] = trial[i].clamp(domain.lower()[i], domain.upper()[i]);
+            }
+            let error = ((trial[i] - point[i]) - offset).abs();
+            if !error.is_finite() || error > 1e-6 * distance.abs() {
+                return None;
+            }
+        }
+        Some(trial)
+    };
+    // Rounding can spoil only one sign. Validate the stencil before the first call.
+    let (first, second) = if let Some(first) = probe(length) {
+        (first, if central { probe(opposite) } else { None })
+    } else if let Some(reverse) = probe(opposite) {
+        length = opposite;
+        (reverse, None)
+    } else {
+        return Err(DesignOptError::Numerical(
+            "No usable gradient stencil. Supply hessian_vector_function.".into(),
+        ));
+    };
+    let callback = gradient.expect("gradient required without analytic product");
+    let mut evaluate = |x: ArrayView1<'_, f64>| {
+        let value = callback.evaluate(x)?;
+        if !matches_point(value.view()) {
+            return Err(DesignOptError::Evaluation(
+                "gradient must return a finite vector matching point".into(),
+            ));
+        }
+        Ok(value)
+    };
+    let (base, divisor) = if let Some(second) = second {
+        (evaluate(second.view())?, 2.0 * length)
+    } else if let Some(base) = gradient_at_point {
+        (base.to_owned(), length)
+    } else {
+        (evaluate(point)?, length)
+    };
+    let product = (evaluate(first.view())? - base) / divisor * scale;
+    if !matches_point(product.view()) {
+        return Err(DesignOptError::Numerical(
+            "The Hessian-vector product is not finite.".into(),
+        ));
+    }
+    Ok(product)
+}
 
 /// Specify one numerical control for all coordinates, or a distinct control per coordinate.
 #[derive(Clone, Debug, PartialEq)]
@@ -903,6 +1079,39 @@ pub fn projected_gradient_norm(
         .fold(0.0_f64, |norm, value| norm.max(value.abs())))
 }
 
+/// Select the arithmetic of an inverse Hessian update.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InverseUpdateForm {
+    /// Project the matrix from both sides with two dense products. This costs cubic work.
+    #[default]
+    Product,
+    /// Expand the products into outer products. Tradeoff: quadratic work, but cancellation
+    /// can destroy positive definiteness through rounding.
+    RankTwo,
+}
+
+impl InverseUpdateForm {
+    /// All arithmetic choices in declaration order.
+    pub const ALL: [Self; 2] = [Self::Product, Self::RankTwo];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Product => "product",
+            Self::RankTwo => "rank-two",
+        }
+    }
+
+    /// Parse a choice name or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(InverseUpdateForm);
+
 /// Name why an inverse BFGS update kept the input matrix.
 ///
 /// The update checks, in order: no change, a nonfinite curvature, the curvature guard, and then
@@ -1108,8 +1317,116 @@ pub fn bfgs_inverse_update_with_record(
     Ok((updated, record))
 }
 
+/// Apply a guarded Davidon-Fletcher-Powell (DFP) inverse Hessian update.
+///
+/// `inverse` is a symmetric positive definite matrix `H`. Its dimension matches the length
+/// of the design step `s` and gradient change `y`. Both forms require finite curvature
+/// `s^T y > curvature_tolerance * |s| |y|` and finite positive model curvature `y^T H y`.
+/// Returns the symmetric matrix and `true`. Failed guards or nonfinite results return an
+/// unchanged copy and `false`.
+///
+/// # Errors
+///
+/// `InvalidInput` for mismatched dimensions or a negative or nonfinite tolerance.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::differentiation::{InverseUpdateForm, dfp_inverse_update};
+/// use ndarray::{Array2, array};
+/// let s = array![1., 1.];
+/// let y = array![0., 1.];
+/// let (h, applied) = dfp_inverse_update(
+///     &Array2::eye(2), s.view(), y.view(), 1e-12, InverseUpdateForm::Product,
+/// )?;
+/// assert!(applied);
+/// assert_eq!(h.dot(&y), s);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
+pub fn dfp_inverse_update(
+    inverse: &Array2<f64>,
+    step: ArrayView1<'_, f64>,
+    change: ArrayView1<'_, f64>,
+    curvature_tolerance: f64,
+    form: InverseUpdateForm,
+) -> Result<(Array2<f64>, bool)> {
+    let n = step.len();
+    if change.len() != n || inverse.dim() != (n, n) {
+        return Err(DesignOptError::InvalidInput(
+            "inverse_hessian, step and gradient_change must have the same dimension".into(),
+        ));
+    }
+    if !curvature_tolerance.is_finite() || curvature_tolerance < 0.0 {
+        return Err(DesignOptError::InvalidInput(
+            "curvature_tolerance must be finite and nonnegative".into(),
+        ));
+    }
+    let curvature = change.dot(&step);
+    let scale = change.dot(&change).sqrt() * step.dot(&step).sqrt();
+    let threshold = curvature_tolerance * scale;
+    if !curvature.is_finite() || !threshold.is_finite() || curvature <= threshold {
+        return Ok((inverse.clone(), false));
+    }
+    let v = inverse.dot(&change);
+    let model_curvature = change.dot(&v);
+    if !model_curvature.is_finite() || model_curvature <= 0.0 {
+        return Ok((inverse.clone(), false));
+    }
+    // Remove the old response to y, then impose H_new y = s.
+    let mut updated = match form {
+        InverseUpdateForm::Product => {
+            let projection = Array2::<f64>::eye(n)
+                - Array2::from_shape_fn((n, n), |(i, j)| v[i] / model_curvature * change[j]);
+            projection.dot(inverse).dot(&projection.t())
+        }
+        InverseUpdateForm::RankTwo => Array2::from_shape_fn((n, n), |(i, j)| {
+            inverse[(i, j)] - v[i] / model_curvature * v[j]
+        }),
+    };
+    for ((i, j), value) in updated.indexed_iter_mut() {
+        *value += step[i] / curvature * step[j];
+    }
+    Ok(symmetric_inverse_update(inverse, updated))
+}
+
+/// Evaluate the BFGS projection explicitly when the solver requests the product form.
+pub(crate) fn bfgs_product_update(
+    inverse: &Array2<f64>,
+    step: &Array1<f64>,
+    change: &Array1<f64>,
+    curvature_tolerance: f64,
+) -> (Array2<f64>, bool) {
+    let curvature = change.dot(step);
+    let scale = change.dot(change).sqrt() * step.dot(step).sqrt();
+    let threshold = curvature_tolerance * scale;
+    if !curvature.is_finite() || !threshold.is_finite() || curvature <= threshold {
+        return (inverse.clone(), false);
+    }
+    let rho = curvature.recip();
+    let n = step.len();
+    let projection =
+        Array2::<f64>::eye(n) - Array2::from_shape_fn((n, n), |(i, j)| rho * (step[i] * change[j]));
+    let mut updated = projection.dot(inverse).dot(&projection.t());
+    for ((i, j), value) in updated.indexed_iter_mut() {
+        *value += rho * (step[i] * step[j]);
+    }
+    symmetric_inverse_update(inverse, updated)
+}
+
+/// Halve both entries before adding so a finite pair cannot overflow.
+fn symmetric_inverse_update(inverse: &Array2<f64>, updated: Array2<f64>) -> (Array2<f64>, bool) {
+    let symmetric = Array2::from_shape_fn(updated.dim(), |(i, j)| {
+        0.5 * updated[(i, j)] + 0.5 * updated[(j, i)]
+    });
+    if symmetric.iter().all(|value| value.is_finite()) {
+        (symmetric, true)
+    } else {
+        (inverse.clone(), false)
+    }
+}
+
 /// Explain a Powell-damped direct Broyden-Fletcher-Goldfarb-Shanno (BFGS) update.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct BfgsUpdateRecord {
     /// True when the step is zero or the model curvature is not positive.
     pub skipped: bool,
@@ -1427,11 +1744,12 @@ pub(crate) fn general_objective_derivative(
 ///
 /// An analytic callback takes precedence and keeps no record. Otherwise general offsets run the
 /// core plan, or the selected nominal stencil differences the objective around the known center
-/// value. Count one completed gradient.
+/// value. A custom search can request a gradient before the scalar. Only a numerical gradient
+/// then requires a center observation. Count one completed gradient.
 pub(crate) fn calculate_gradient(
     objective: &mut CountedObjective<'_>,
     point: &Array1<f64>,
-    value: f64,
+    value: impl Into<Option<f64>>,
     bounds: &PointBounds,
     controls: &DerivativeControls<'_>,
     stencil: FirstDerivativeStencil,
@@ -1444,38 +1762,49 @@ pub(crate) fn calculate_gradient(
                 record: None,
             }
         })
-    } else if let Some(offsets) = controls.relative_points {
-        general_objective_derivative(
-            objective,
-            point,
-            value,
-            bounds,
-            controls,
-            offsets,
-            DerivativeOrder::Jacobian,
-        )?
-        .map(|record| RecordedDerivative {
-            value: record.jacobian.iter().copied().collect(),
-            record: controls.retain_record.then_some(record),
-        })
     } else {
-        let stencils = prepare_stencils(
-            point.view(),
-            Some(bounds),
-            controls.step,
-            controls.typical_x,
-            stencil,
-            controls.use_relative_step_size,
-        )?;
-        gradient_sweep(
-            objective,
-            point,
-            value,
-            Some(bounds),
-            &stencils,
-            controls,
-            stencil,
-        )?
+        let value = match value.into() {
+            Some(value) => value,
+            None => {
+                let Some(center) = objective.evaluate(point.view())? else {
+                    return Ok(None);
+                };
+                center
+            }
+        };
+        if let Some(offsets) = controls.relative_points {
+            general_objective_derivative(
+                objective,
+                point,
+                value,
+                bounds,
+                controls,
+                offsets,
+                DerivativeOrder::Jacobian,
+            )?
+            .map(|record| RecordedDerivative {
+                value: record.jacobian.iter().copied().collect(),
+                record: controls.retain_record.then_some(record),
+            })
+        } else {
+            let stencils = prepare_stencils(
+                point.view(),
+                Some(bounds),
+                controls.step,
+                controls.typical_x,
+                stencil,
+                controls.use_relative_step_size,
+            )?;
+            gradient_sweep(
+                objective,
+                point,
+                value,
+                Some(bounds),
+                &stencils,
+                controls,
+                stencil,
+            )?
+        }
     };
     if result.is_some() {
         objective.counts.gradient += 1;

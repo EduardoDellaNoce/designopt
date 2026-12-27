@@ -70,4 +70,7 @@ Follow the [teaching path](crates/designopt-core/README.md#rust-basics-teaching-
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). It covers the local checks, the port of a DesignOptPy behavior, and releases.
 
+The Sobol sampler embeds the [Joe–Kuo direction numbers](crates/designopt-core/src/_sobol/LICENSE.txt).
+Include their license with binaries that contain the table.
+
 DesignOptRs is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

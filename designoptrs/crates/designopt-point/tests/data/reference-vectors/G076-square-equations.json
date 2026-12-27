@@ -1,0 +1,87 @@
+{
+  "description": "EquationProblem.evaluate_residuals on [0,4]^2 outside a zero-row solver budget. Quadratic returns x**2 - 4 per coordinate. Rectangular returns only the first column and nonfinite returns positive infinity. Empty rows keep width two. Compare exactly because the chosen binary fractions and their squares are exact. ValueError means invalid input or residual output.",
+  "cases": [
+    {
+      "residual": "quadratic",
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "points": [
+        [
+          0.0,
+          0.5
+        ],
+        [
+          2.0,
+          4.0
+        ]
+      ],
+      "residuals": [
+        [
+          -4.0,
+          -3.75
+        ],
+        [
+          0.0,
+          12.0
+        ]
+      ]
+    },
+    {
+      "residual": "quadratic",
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "points": [],
+      "residuals": []
+    },
+    {
+      "residual": "quadratic",
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "points": [
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          4.5
+        ]
+      ],
+      "error": "ValueError"
+    },
+    {
+      "residual": "rectangular",
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "points": [
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "error": "ValueError"
+    },
+    {
+      "residual": "nonfinite",
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "points": [
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "error": "ValueError"
+    }
+  ]
+}

@@ -1,0 +1,161 @@
+{
+  "description": "DesignOptPy dividing_rectangles minimizes the last coordinate. Match probes, outward bounds, gaps and stops exactly for DIRECT and a budget-limited DIRECT-L cut. Reject negative Lipschitz constants.",
+  "cases": [
+    {
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "lipschitz_constant": 1.0,
+        "locally_biased": false,
+        "gap_tolerance": 0.06,
+        "max_evaluations": 5,
+        "retain_trials": true
+      },
+      "point": [
+        0.05555555555555555
+      ],
+      "objective_value": 0.05555555555555555,
+      "lower_bound": -6.167905692361981e-18,
+      "gap": 0.05555555555555556,
+      "status": "optimal",
+      "success": true,
+      "feasible": true,
+      "counts": {
+        "objective": 5,
+        "objective_batches": 3
+      },
+      "rectangle_count": 5,
+      "history": [
+        {
+          "potentially_optimal_centers": [
+            [
+              0.5
+            ]
+          ],
+          "potentially_optimal_sizes": [
+            0.5
+          ],
+          "trial_points": [
+            [
+              0.16666666666666666
+            ],
+            [
+              0.8333333333333334
+            ]
+          ],
+          "trial_objectives": [
+            0.16666666666666666,
+            0.8333333333333334
+          ],
+          "gap": 0.16666666666666669,
+          "lower_bound": -1.8503717077085944e-17
+        },
+        {
+          "potentially_optimal_centers": [
+            [
+              0.16666666666666666
+            ]
+          ],
+          "potentially_optimal_sizes": [
+            0.16666666666666666
+          ],
+          "trial_points": [
+            [
+              0.05555555555555555
+            ],
+            [
+              0.2777777777777778
+            ]
+          ],
+          "trial_objectives": [
+            0.05555555555555555,
+            0.2777777777777778
+          ],
+          "gap": 0.05555555555555556,
+          "lower_bound": -6.167905692361981e-18
+        }
+      ]
+    },
+    {
+      "lower": [
+        0.0,
+        0.0
+      ],
+      "upper": [
+        6.0,
+        8.0
+      ],
+      "options": {
+        "lipschitz_constant": 1.0,
+        "locally_biased": true,
+        "gap_tolerance": 0.06,
+        "max_evaluations": 3,
+        "retain_trials": true
+      },
+      "point": [
+        3.0,
+        4.0
+      ],
+      "objective_value": 4.0,
+      "lower_bound": -0.12310562561766056,
+      "gap": 4.123105625617661,
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 2
+      },
+      "rectangle_count": 3,
+      "history": [
+        {
+          "potentially_optimal_centers": [
+            [
+              3.0,
+              4.0
+            ]
+          ],
+          "potentially_optimal_sizes": [
+            1.0
+          ],
+          "trial_points": [
+            [
+              1.0,
+              4.0
+            ],
+            [
+              5.0,
+              4.0
+            ]
+          ],
+          "trial_objectives": [
+            4.0,
+            4.0
+          ],
+          "gap": 4.123105625617661,
+          "lower_bound": -0.12310562561766056
+        }
+      ]
+    },
+    {
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "lipschitz_constant": -1.0,
+        "locally_biased": false,
+        "gap_tolerance": 0.06,
+        "max_evaluations": 5,
+        "retain_trials": true
+      },
+      "error": "lipschitz_constant must be finite and nonnegative."
+    }
+  ]
+}

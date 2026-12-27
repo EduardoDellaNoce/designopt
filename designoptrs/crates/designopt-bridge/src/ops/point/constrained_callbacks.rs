@@ -15,17 +15,7 @@ use ndarray::{Array1, Array2, ArrayView1};
 
 option_record!(MmaSubproblemOptions, "MMA subproblem" { artificial_linear_cost,
     artificial_quadratic_cost, tolerance, max_iterations });
-value_record!(MmaSubproblemResult {
-    point,
-    artificial_variables,
-    objective_value,
-    success,
-    message,
-    iterations,
-    residual_norm,
-    barrier_parameter,
-    multipliers
-});
+evidence_record!(MmaSubproblemResult);
 
 /// Reject unknown or method-inapplicable hooks before any objective or constraint work.
 pub(super) fn validate(method: &str, value: Option<&Value>) -> BridgeResult<()> {
@@ -109,6 +99,7 @@ pub(super) fn with_callbacks<T>(
                     "gradient",
                     "jacobian",
                     "hessian",
+                    "lagrangian_hessian",
                     "hessian_model",
                     "linear_solver",
                     "quadratic_solver",
@@ -152,6 +143,7 @@ pub(super) fn with_callbacks<T>(
             get("gradient")?,
             get("jacobian")?,
             get("hessian")?,
+            get("lagrangian_hessian")?,
             get("linear_solver")?,
             get("quadratic_solver")?,
             get("line_search")?,
@@ -168,6 +160,7 @@ pub(super) fn with_callbacks<T>(
         gradient,
         jacobian,
         hessian,
+        lagrangian,
         linear,
         quadratic,
         line,
@@ -229,6 +222,16 @@ pub(super) fn with_callbacks<T>(
             })
         },
     );
+    let mut lagrangian_provider =
+        |point: ArrayView1<'_, f64>,
+         inequality: ArrayView1<'_, f64>,
+         equality: ArrayView1<'_, f64>| {
+            callbacks.call::<Array2<f64>>(
+                lagrangian.as_ref().expect("Lagrangian Hessian supplied"),
+                vec![point.value(), inequality.value(), equality.value()],
+                None,
+            )
+        };
     let mut linear_solver = |program: &LinearProgram, options: &SimplexOptions| {
         callbacks.call::<ProgramResult>(
             linear.as_ref().expect("supplied linear solver"),
@@ -326,6 +329,9 @@ pub(super) fn with_callbacks<T>(
             .map(|_| &mut constraint_derivative as &mut dyn ConstraintJacobian),
         hessian: hessian.as_ref().map(|_| &mut second as &mut dyn Hessian),
         hessian_model,
+        lagrangian_hessian: lagrangian
+            .as_ref()
+            .map(|_| &mut lagrangian_provider as &mut barrier::LagrangianHessian<'_>),
         linear_solver: linear
             .as_ref()
             .map(|_| &mut linear_solver as &mut dyn LinearSubproblemSolver),
@@ -334,7 +340,7 @@ pub(super) fn with_callbacks<T>(
             .map(|_| &mut quadratic_solver as &mut dyn QuadraticSubproblemSolver),
         line_search: line
             .as_ref()
-            .map(|_| &mut line_search as &mut dyn designopt_point::line_search::LineSearch),
+            .map(|_| &mut line_search as &mut dyn designopt_point::line_search::MeritLineSearch),
         move_limits: moves
             .as_ref()
             .map(|_| &mut move_limits as &mut MoveLimitCallback<'_>),
@@ -415,7 +421,7 @@ impl ScopeServices for NativeCallbackServices {
     }
 }
 
-/// Evaluate native MMA callbacks over vectors or matrix rows without changing their pole-interior domain.
+/// Evaluate the native reciprocal or quadratic model on one vector or a matrix of rows.
 fn mma_evaluate(
     context: &MmaSubproblemContext,
     variables: &Value,
@@ -562,7 +568,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry
         .register_class(Class {
             name: "MmaSubproblemContext",
-            doc: "Owned native artificial-variable model context. No public constructor.",
+            doc: "The custom MMA solver receives a reciprocal or quadratic model with artificial variables. No public constructor.",
             constructor: None,
             getters: &[],
             methods: const {

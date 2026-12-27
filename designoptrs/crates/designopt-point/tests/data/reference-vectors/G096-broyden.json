@@ -1,0 +1,273 @@
+{
+  "description": "EquationProblem, BroydenOptions and broyden at ab2fe08a. F(x) = x - 1 + coefficient * x**2 componentwise with analytic Jacobian and evaluation_batch_size=1. Compare both updates, numerical restart, denied probes, a stationary non-root, a root and invalid update. Relative tolerance 1e-12 except for the completed numerical restart, where subtracting nearby residuals allows absolute error 1e-10. Compare counts, flags and names exactly.",
+  "cases": [
+    {
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "coefficient": [
+        0.5,
+        0.0
+      ],
+      "update": "good",
+      "max_iterations": 2,
+      "max_backtracks": 64,
+      "max_evaluations": 5,
+      "point": [
+        0.6,
+        1.0
+      ],
+      "residual_norm": 0.22000000000000003,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 1,
+        "subproblems": 2
+      },
+      "history": [
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": true,
+          "restarted": false
+        },
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": true,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "coefficient": [
+        0.5,
+        0.0
+      ],
+      "update": "bad",
+      "max_iterations": 2,
+      "max_backtracks": 64,
+      "max_evaluations": 5,
+      "point": [
+        0.6153846153846154,
+        1.0
+      ],
+      "residual_norm": 0.19526627218934905,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 1,
+        "subproblems": 2
+      },
+      "history": [
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": true,
+          "restarted": false
+        },
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": true,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "coefficient": [
+        -1.05
+      ],
+      "update": "good",
+      "max_iterations": 4,
+      "max_backtracks": 0,
+      "max_evaluations": 7,
+      "point": [
+        0.045454545442027094
+      ],
+      "residual_norm": 0.9567148760443813,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 4,
+      "counts": {
+        "objective": 7,
+        "objective_batches": 7,
+        "gradient": 2,
+        "subproblems": 4
+      },
+      "history": [
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": true,
+          "restarted": false
+        },
+        {
+          "step_size": 0.0,
+          "trials": 1,
+          "updated": false,
+          "restarted": false
+        },
+        {
+          "step_size": 0.0,
+          "trials": 1,
+          "updated": false,
+          "restarted": false
+        },
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": true,
+          "restarted": true
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "coefficient": [
+        -1.05
+      ],
+      "update": "good",
+      "max_iterations": 4,
+      "max_backtracks": 0,
+      "max_evaluations": 5,
+      "point": [
+        1.0
+      ],
+      "residual_norm": 1.05,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 3,
+      "counts": {
+        "objective": 5,
+        "objective_batches": 5,
+        "gradient": 2,
+        "subproblems": 3
+      },
+      "history": [
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": true,
+          "restarted": false
+        },
+        {
+          "step_size": 0.0,
+          "trials": 1,
+          "updated": false,
+          "restarted": false
+        },
+        {
+          "step_size": 0.0,
+          "trials": 1,
+          "updated": false,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.5
+      ],
+      "coefficient": [
+        -1.0
+      ],
+      "update": "bad",
+      "max_iterations": 1,
+      "max_backtracks": 0,
+      "max_evaluations": 1,
+      "point": [
+        0.5
+      ],
+      "residual_norm": 0.75,
+      "gradient_norm": 0.0,
+      "status": "residual_stationary",
+      "success": false,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "objective_batches": 1,
+        "gradient": 1,
+        "subproblems": 0
+      },
+      "history": []
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "coefficient": [
+        0.0
+      ],
+      "update": "good",
+      "max_iterations": 1,
+      "max_backtracks": 0,
+      "max_evaluations": 2,
+      "point": [
+        1.0
+      ],
+      "residual_norm": 0.0,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "converged",
+      "success": true,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 2,
+        "gradient": 1,
+        "subproblems": 1
+      },
+      "history": [
+        {
+          "step_size": 1.0,
+          "trials": 1,
+          "updated": false,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "coefficient": [
+        0.0
+      ],
+      "update": "inverse",
+      "max_iterations": 1,
+      "max_backtracks": 0,
+      "max_evaluations": 2,
+      "error": "update"
+    }
+  ]
+}

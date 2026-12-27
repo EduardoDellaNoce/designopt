@@ -1,12 +1,14 @@
 //! Local gradient methods inside bounds, with their line searches.
 
-use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
+use super::point_records;
+use super::{RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::Result;
 use designopt_point::constrained::ConstraintCallback;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientIteration, GradientMethod, GradientMethodHooks,
-    GradientMethodOptions, GradientOptimizationResult, LocalOptions, ModifiedNewtonOptions,
-    QuasiNewtonOptions, conjugate_gradient, conjugate_gradient_with_line_search,
+    ConjugateGradientBeta, ConjugateGradientOptions, ConjugateGradientRestart, GradientCallbacks,
+    GradientIteration, GradientMethod, GradientMethodHooks, GradientMethodOptions,
+    GradientOptimizationResult, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
+    QuasiNewtonUpdate, conjugate_gradient, conjugate_gradient_with_line_search,
     gradient_method_with_constraints, modified_newton, modified_newton_with_line_search,
     quasi_newton, quasi_newton_with_line_search, steepest_descent,
     steepest_descent_with_line_search,
@@ -28,9 +30,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Canonical line-search kinds of [`line_options`].
-const LINE_SEARCH_KINDS: &[&str] = &["golden-section", "backtracking-search"];
+const LINE_SEARCH_KINDS: &[&str] = &[
+    "golden-section",
+    "backtracking-search",
+    "strong-wolfe-search",
+    "approximate-wolfe-search",
+];
 
-/// Read a line-search dictionary: `kind` ("golden-section" or "backtracking-search") and its controls.
+/// Read a line-search dictionary: `kind` (golden section, backtracking or a Wolfe search) and its controls.
 ///
 /// An omitted control keeps its default. An unknown key raises `ValueError`.
 pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearchOptions> {
@@ -106,6 +113,52 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             }
             Ok(LineSearchOptions::Armijo(options))
         }
+        Some(kind @ ("strong-wolfe-search" | "approximate-wolfe-search")) => {
+            let mut controls = designopt_point::line_search::ApproximateWolfeOptions::default();
+            for (key, value) in dictionary {
+                let name: String = key.extract()?;
+                match name.as_str() {
+                    "kind" => {}
+                    "sufficient_decrease_fraction" => {
+                        controls.sufficient_decrease_fraction =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    "curvature_fraction" => {
+                        controls.curvature_fraction = super::scalars::checked_extract(&value)?
+                    }
+                    "initial_step" => {
+                        controls.initial_step = super::scalars::checked_extract(&value)?
+                    }
+                    "max_iterations" => {
+                        controls.max_iterations = super::scalars::checked_extract(&value)?
+                    }
+                    "retain_history" => {
+                        controls.retain_history = super::scalars::checked_extract(&value)?
+                    }
+                    "relative_value_tolerance" if kind == "approximate-wolfe-search" => {
+                        controls.relative_value_tolerance = super::scalars::checked_extract(&value)?
+                    }
+                    _ => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown {kind} option: {name}"
+                        )));
+                    }
+                }
+            }
+            if kind == "approximate-wolfe-search" {
+                Ok(LineSearchOptions::ApproximateWolfe(controls))
+            } else {
+                Ok(LineSearchOptions::StrongWolfe(
+                    designopt_point::line_search::StrongWolfeOptions {
+                        initial_step: controls.initial_step,
+                        max_iterations: controls.max_iterations,
+                        retain_history: controls.retain_history,
+                        sufficient_decrease_fraction: controls.sufficient_decrease_fraction,
+                        curvature_fraction: controls.curvature_fraction,
+                    },
+                ))
+            }
+        }
         _ => Err(PyValueError::new_err(
             designopt_core::choice_names::unknown_choice(
                 "line_search.kind",
@@ -120,7 +173,9 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
 pub(super) fn default_method_options(method: &str) -> GradientMethodOptions {
     match method {
         "steepest-descent" => GradientMethodOptions::SteepestDescent(LocalOptions::default()),
-        "conjugate-gradient" => GradientMethodOptions::ConjugateGradient(LocalOptions::default()),
+        "conjugate-gradient" => {
+            GradientMethodOptions::ConjugateGradient(ConjugateGradientOptions::default())
+        }
         "quasi-newton" => GradientMethodOptions::QuasiNewton(QuasiNewtonOptions::default()),
         _ => GradientMethodOptions::ModifiedNewton(ModifiedNewtonOptions::default()),
     }
@@ -129,9 +184,9 @@ pub(super) fn default_method_options(method: &str) -> GradientMethodOptions {
 /// Overlay the options of one local gradient method onto the supplied defaults.
 ///
 /// The `LocalOptions` keys apply to every method. `hessian_step`, `hessian_relative_points`, and
-/// `hessian_differences` apply only to modified Newton and `curvature_tolerance` only to quasi-Newton; with another
-/// method these keys raise `ValueError` that names the key, so no key is silently unused.
-/// An omitted `line_search` keeps golden section.
+/// `hessian_differences` apply only to modified Newton. Only quasi-Newton takes
+/// `curvature_tolerance`, `update` and `inverse_update_form`. Other methods raise `ValueError`.
+/// Only conjugate gradient takes `beta` and `restart`. An omitted `line_search` keeps golden section.
 pub(super) fn method_options_onto(
     dictionary: Option<&Bound<'_, PyDict>>,
     mut options: GradientMethodOptions,
@@ -145,6 +200,49 @@ pub(super) fn method_options_onto(
             (GradientMethodOptions::QuasiNewton(options), "curvature_tolerance") => {
                 options.curvature_tolerance = super::scalars::checked_extract(&value)?
             }
+            (GradientMethodOptions::ConjugateGradient(options), "beta") => {
+                let choice: String = value.extract()?;
+                options.beta = ConjugateGradientBeta::from_name(&choice).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "beta",
+                        &choice,
+                        &ConjugateGradientBeta::ALL.map(ConjugateGradientBeta::as_str),
+                    ))
+                })?;
+            }
+            (GradientMethodOptions::ConjugateGradient(options), "restart") => {
+                let choice: String = value.extract()?;
+                options.restart =
+                    ConjugateGradientRestart::from_name(&choice).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "restart",
+                            &choice,
+                            &ConjugateGradientRestart::ALL.map(ConjugateGradientRestart::as_str),
+                        ))
+                    })?;
+            }
+            (_, "beta" | "restart") => {
+                return Err(PyValueError::new_err(format!(
+                    "{name} requires method=conjugate-gradient"
+                )));
+            }
+            (GradientMethodOptions::QuasiNewton(options), "update") => {
+                let choice: String = value.extract()?;
+                options.update = QuasiNewtonUpdate::from_name(&choice).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "update",
+                        &choice,
+                        &QuasiNewtonUpdate::ALL.map(QuasiNewtonUpdate::as_str),
+                    ))
+                })?;
+            }
+            (GradientMethodOptions::QuasiNewton(options), "inverse_update_form") => {
+                options.inverse_update_form =
+                    Some(super::optimization_utilities::inverse_update_form(
+                        &value.extract::<String>()?,
+                        "inverse_update_form",
+                    )?);
+            }
             (GradientMethodOptions::ModifiedNewton(options), "hessian_step") => {
                 options.hessian_step =
                     super::optimization_utilities::coordinate_control(&value, "hessian_step")?
@@ -157,10 +255,10 @@ pub(super) fn method_options_onto(
                 options.hessian_differences =
                     super::optimization_utilities::hessian_differences(&value)?
             }
-            (_, "curvature_tolerance") => {
-                return Err(PyValueError::new_err(
-                    "curvature_tolerance requires method=quasi-newton",
-                ));
+            (_, "curvature_tolerance" | "update" | "inverse_update_form") => {
+                return Err(PyValueError::new_err(format!(
+                    "{name} requires method=quasi-newton"
+                )));
             }
             (_, "hessian_step" | "hessian_relative_points" | "hessian_differences") => {
                 return Err(PyValueError::new_err(format!(
@@ -245,16 +343,21 @@ pub(super) fn line_to_python<'py>(
     item.set_item("converged", result.converged)?;
     item.set_item("budget_exhausted", result.budget_exhausted)?;
     item.set_item("n_evaluations", result.n_evaluations)?;
-    let trial = |record: &designopt_point::LineSearchIteration| -> PyResult<_> {
-        let trial = PyDict::new(py);
-        trial.set_item("iteration", record.iteration)?;
-        trial.set_item("phase", record.phase.as_str())?;
-        trial.set_item("step_size", record.step_size)?;
-        trial.set_item("point", record.point.to_owned().into_pyarray(py))?;
-        trial.set_item("objective_value", record.objective_value)?;
-        trial.set_item("working_interval", record.working_interval)?;
-        Ok(trial)
-    };
+    item.set_item("n_gradient_evaluations", result.n_gradient_evaluations)?;
+    item.set_item(
+        "wolfe_options",
+        result
+            .wolfe_options
+            .as_ref()
+            .map(|settings| point_records::record(py, settings, &[]))
+            .transpose()?,
+    )?;
+    item.set_item(
+        "acceptance_condition",
+        result.acceptance_condition.map(|reason| reason.as_str()),
+    )?;
+    let trial =
+        |record: &designopt_point::LineSearchIteration| point_records::line_trial(py, record);
     let history = PyList::empty(py);
     for record in &result.history {
         history.append(trial(record)?)?;
@@ -280,29 +383,7 @@ fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &GradientIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", record.iteration)?;
-    item.set_item(
-        "starting_point",
-        record.starting_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", record.objective_value)?;
-    item.set_item(
-        "gradient",
-        record
-            .gradient
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "search_direction",
-        record
-            .search_direction
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("step_size", record.step_size)?;
+    let item = point_records::record(py, record, &["line_search"])?;
     item.set_item(
         "line_search",
         record
@@ -311,40 +392,7 @@ fn iteration_to_python<'py>(
             .map(|line| line_to_python(py, line))
             .transpose()?,
     )?;
-    item.set_item("step_accepted", record.step_accepted)?;
-    item.set_item("descent_fallback", record.descent_fallback)?;
-    item.set_item("conjugacy_coefficient", record.conjugacy_coefficient)?;
-    item.set_item("effective_coefficient", record.effective_coefficient)?;
-    item.set_item("restarted", record.restarted)?;
-    item.set_item(
-        "inverse_hessian",
-        record
-            .inverse_hessian
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "hessian",
-        record
-            .hessian
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("curvature", record.curvature)?;
-    item.set_item("update_applied", record.update_applied)?;
-    item.set_item("hessian_shift", record.hessian_shift)?;
-    item.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
-    item.set_item(
-        "gradient_record",
-        super::point_records::derivative_record(py, record.gradient_record.as_ref())?,
-    )?;
-    item.set_item(
-        "hessian_record",
-        super::point_records::derivative_record(py, record.hessian_record.as_ref())?,
-    )?;
-    item.set_item("counts", counts_to_python(py, &record.counts)?)?;
-    item.set_item("elapsed_seconds", record.elapsed_seconds)?;
-    Ok(item)
+    point_records::move_before(item, &["gradient_record", "hessian_record"], "counts")
 }
 
 /// Copy a local method result and its stationarity status.
@@ -352,36 +400,7 @@ pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: GradientOptimizationResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item(
-        "method",
-        match result.method {
-            GradientMethod::SteepestDescent => "steepest-descent",
-            GradientMethod::ConjugateGradient => "conjugate-gradient",
-            GradientMethod::QuasiNewton => "quasi-newton",
-            GradientMethod::ModifiedNewton => "modified-newton",
-        },
-    )?;
-    item.set_item("point", result.point.into_pyarray(py))?;
-    item.set_item("objective_value", result.objective_value)?;
-    item.set_item("initial_point", result.initial_point.into_pyarray(py))?;
-    item.set_item("initial_objective_value", result.initial_objective_value)?;
-    item.set_item("status", result.status.as_str())?;
-    item.set_item("solver_status", result.solver_status.as_str())?;
-    item.set_item("success", result.success)?;
-    item.set_item("feasible", result.feasible)?;
-    item.set_item("constraint_violation", result.constraint_violation)?;
-    item.set_item("message", result.message)?;
-    item.set_item("n_iterations", result.n_iterations)?;
-    item.set_item("counts", counts_to_python(py, &result.counts)?)?;
-    item.set_item("projected_gradient_norm", result.projected_gradient_norm)?;
-    item.set_item("elapsed_seconds", result.elapsed_seconds)?;
-    let history = PyList::empty(py);
-    for record in &result.history {
-        history.append(iteration_to_python(py, record)?)?;
-    }
-    item.set_item("history", history)?;
-    Ok(item)
+    point_records::with_history(py, &result, &result.history, iteration_to_python)
 }
 
 /// The local gradient method names, matched under the rule of `designopt_core::choice_names`.
@@ -405,9 +424,11 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
 ///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `typical_x` 1.0, `use_relative_step_size` True,
 ///   `gradient_relative_points` None (the default stencil), `evaluation_batch_size` None,
 ///   `retain_derivative_records` False, `normalize_direction` False, `line_search` (a dict with `kind`
-///   "golden-section", the default, or "backtracking-search"), `retain_history`, `retain_derivatives`, and
+///   "golden-section", the default, "backtracking-search", "strong-wolfe-search" or "approximate-wolfe-search"), `retain_history`, `retain_derivatives`, and
 ///   `retain_line_search` True, `history_stride` 1, `history_limit` None, and `evaluation` (the merit, see
-///   `constraints`). "quasi-newton" also reads `curvature_tolerance` 1e-12. "modified-newton" also reads
+///   `constraints`). "quasi-newton" reads `curvature_tolerance` 1e-12, `update` ("bfgs" by default
+///   or "dfp") and `inverse_update_form` ("product" or "rank-two"). Omitting the form selects
+///   rank-two for BFGS and product for DFP. "modified-newton" also reads
 ///   `hessian_step` 1e-4, `hessian_relative_points` None (the default stencil), and `hessian_differences`
 ///   "objective-four-probe" ("objective-two-probe" or "gradient-differences"; see the native
 ///   `HessianDifferences`).
@@ -417,10 +438,15 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
 ///   `starting_objective_value`, `tolerance`, and `constraints` (ConstraintResiduals or None); True requests a
 ///   stationarity check.
 /// - `progress(iteration)`: receives an iteration record; True requests a stop.
-/// - `conjugacy_coefficient(gradient, previous_gradient)` ("conjugate-gradient" only): receives the current
-///   and previous projected gradients and returns a real coefficient.
+/// - "conjugate-gradient" also accepts `options["beta"]` ("fletcher-reeves" by default,
+///   "polak-ribiere-plus", "hestenes-stiefel", "dai-yuan" or "hager-zhang") and `options["restart"]`
+///   ("none" by default or "powell"). Each iteration reports `line_search_name` even without a trace.
+/// - `conjugacy_coefficient(current_gradient, previous_gradient, previous_direction)` replaces
+///   the default formula for conjugate gradient. It receives projected gradients and the previous
+///   unnormalized direction. Both previous vectors start at zero. Return a finite real number.
 /// - `line_search(point, direction, maximum_step)`: returns `{step_size, converged, iterations=None}`, or is
 ///   a generator that yields probe points, receives each counted objective value, and returns that dict. The
+///   generator can yield ("trial_gradient", point) to receive a counted gradient. The
 ///   native code rejects a false `converged` flag and reuses the last matching observation.
 /// - `vectorized`: when True, `objective` receives a 2-D array of design rows and returns one value per row.
 /// - `constraints`: returns ConstraintResiduals (one per row when vectorized). The method then minimizes the
@@ -557,9 +583,30 @@ fn optimize_gradient<'py>(
             }
         }
     };
+    // Native line-search callbacks are anonymous. Keep the callable name on both Python paths.
+    let custom_name = if selected == GradientMethod::ConjugateGradient
+        && let Some(callback) = line_search.as_ref()
+    {
+        let partial = py.import("functools")?.getattr("partial")?;
+        let function = if callback.is_instance(&partial)? {
+            callback.getattr("func")?
+        } else {
+            callback.clone()
+        };
+        Some(if function.hasattr("__name__")? {
+            function.getattr("__name__")?.extract::<String>()?
+        } else {
+            function.get_type().name()?.to_string()
+        })
+    } else {
+        None
+    };
     let mut observer = |record: &GradientIteration| {
         let result = iteration_to_python(py, record)
             .and_then(|item| {
+                if let Some(name) = &custom_name {
+                    item.set_item("line_search_name", name)?;
+                }
                 progress
                     .as_ref()
                     .expect("progress adapter is used only when supplied")
@@ -574,13 +621,16 @@ fn optimize_gradient<'py>(
             }
         }
     };
-    let mut coefficient = |current: ArrayView1<'_, f64>, previous: ArrayView1<'_, f64>| {
+    let mut coefficient = |current: ArrayView1<'_, f64>,
+                           previous: ArrayView1<'_, f64>,
+                           direction: ArrayView1<'_, f64>| {
         let result = conjugacy_coefficient
             .as_ref()
             .expect("conjugacy adapter is used only when supplied")
             .call1((
                 current.to_owned().into_pyarray(py),
                 previous.to_owned().into_pyarray(py),
+                direction.to_owned().into_pyarray(py),
             ))
             .and_then(|value| super::scalars::checked_extract::<f64>(&value));
         match result {
@@ -605,7 +655,7 @@ fn optimize_gradient<'py>(
             None
         },
     };
-    let mut custom_line = |objective: &mut dyn designopt_point::Objective,
+    let mut custom_line = |objective: &mut dyn designopt_point::line_search::LineTrials,
                            point: ArrayView1<'_, f64>,
                            direction: ArrayView1<'_, f64>,
                            maximum_step: f64| {
@@ -614,7 +664,7 @@ fn optimize_gradient<'py>(
             line_search
                 .as_ref()
                 .expect("custom adapter is used only when supplied"),
-            objective,
+            super::line_search::Probes::Smooth(objective),
             point,
             direction,
             maximum_step,
@@ -741,7 +791,17 @@ fn optimize_gradient<'py>(
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    result_to_python(py, result.map_err(native_error)?)
+    let item = result_to_python(py, result.map_err(native_error)?)?;
+    if let Some(name) = &custom_name {
+        for step in item
+            .get_item("history")?
+            .expect("gradient history")
+            .try_iter()?
+        {
+            step?.set_item("line_search_name", name)?;
+        }
+    }
+    Ok(item)
 }
 
 /// Register the local gradient method binding.

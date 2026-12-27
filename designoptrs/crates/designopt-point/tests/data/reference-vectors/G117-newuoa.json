@@ -1,0 +1,70 @@
+{
+  "description": "DesignOptPy newuoa on (x - 2)^2 + 3(y - 1)^2 from (0, 0). Compare a trust step and a geometry correction on a five-point model.",
+  "options": {
+    "max_iterations": 2,
+    "retain_model": true
+  },
+  "status": "max_iterations",
+  "success": false,
+  "feasible": true,
+  "objective": 7,
+  "subproblems": 3,
+  "history": [
+    {
+      "step_kind": "trust-region",
+      "point": [
+        1.5854594751570887,
+        0.8107016732120308
+      ],
+      "objective_value": 0.2793454163112107,
+      "radius": 1.0,
+      "trust_radius": 1.0,
+      "trial_point": [
+        1.5854594751570887,
+        0.8107016732120308
+      ],
+      "trial_objective_value": 0.2793454163112107,
+      "reduction_ratio": 0.9999999999999993,
+      "replaced_index": 3,
+      "denominator": 1.0414417270268088,
+      "model_hessian": [
+        [
+          1.9999999999999982,
+          -1.1836108065676072e-16
+        ],
+        [
+          -1.1836108065676072e-16,
+          5.999999999999995
+        ]
+      ]
+    },
+    {
+      "step_kind": "geometry",
+      "point": [
+        1.5854594751570887,
+        0.8107016732120308
+      ],
+      "objective_value": 0.2793454163112107,
+      "radius": 1.0,
+      "trust_radius": 2.0,
+      "trial_point": [
+        1.675821063434906,
+        1.8066106968501892
+      ],
+      "trial_objective_value": 2.0569544317319184,
+      "reduction_ratio": null,
+      "replaced_index": 4,
+      "denominator": 1.015946210916686,
+      "model_hessian": [
+        [
+          2.0000000000000013,
+          4.656626646424122e-15
+        ],
+        [
+          4.656626646424122e-15,
+          5.999999999999987
+        ]
+      ]
+    }
+  ]
+}

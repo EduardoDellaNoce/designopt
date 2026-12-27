@@ -46,7 +46,7 @@ retained history
     hides work.
 nondominated, archive
     A design is nondominated when no other design dominates it. The module docstring of
-    :mod:`designoptpy.point.methods.pareto_search` defines dominance, with its
+    :mod:`designoptpy.point.methods.multiobjective` defines dominance, with its
     ``front_tolerance`` margin. An archive is the stored set of feasible nondominated designs of
     a multiobjective run.
 
@@ -106,7 +106,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem
@@ -119,6 +119,7 @@ if TYPE_CHECKING:
     from scipy.optimize import OptimizeResult
 
     from designoptpy.point.evaluation import EvaluationOptions
+    from designoptpy.point.line_search import ApproximateWolfeOptions, StrongWolfeOptions
     from designoptpy.point.options import FeasibleStartOptions
 
 
@@ -158,14 +159,16 @@ def _retain_history[T: _NumberedIteration](
 class OptimizationStatus(StrEnum):
     """Why a point solver stopped, or which design it returned.
 
-    A stop rule and a convergence certificate are different statuses. No status proves a global
-    minimum. A status marked "not a success" never comes with ``success=True``.
+    A stop rule can hold without a certificate of optimality. Each certificate depends on
+    the assumptions of its method. A status marked "not a success" always has ``success=False``.
 
     Termination of the solver run:
 
     - CONVERGED: the convergence test of the method holds at the returned design. A stall-type
       test does not prove stationarity.
-    - OPTIMAL: the optimality certificate of a linear or quadratic program holds.
+    - OPTIMAL: the method verified an optimality certificate. This includes linear and quadratic
+      programs, bounded linear least squares and global gap certificates. A global gap test
+      requires a feasible design and a valid lower bound within tolerance of its objective.
     - OBJECTIVE_THRESHOLD: a feasible design reached the requested objective threshold, or a
       Pareto archive reached its hypervolume target.
     - MAX_ITERATIONS, MAX_EVALUATIONS: an iteration limit or the evaluation budget ended the run.
@@ -174,15 +177,16 @@ class OptimizationStatus(StrEnum):
       (``BayesianOptions.max_model_fits``) or the acquisition-row budget
       (``BayesianOptions.max_acquisition_rows``) of a surrogate-based solver denied a request.
       These budgets are independent of the evaluation budget. Not a success.
-    - EVALUATIONS_COMPLETED: a sampling sweep processed every supplied point, used fewer points
-      than its evaluation cap, and did not reach its objective threshold. Not a budget stop and
-      not a success.
-    - INFEASIBLE: the run returned no feasible design. It proves infeasibility only with a
-      simplex certificate: ``LinearProgrammingResult.infeasibility_certificate``, also in the
-      ``preparation_result`` of a quadratic program. That field names the linear program routes
-      without a certificate. Other solvers report INFEASIBLE, for example, when their convergence
-      test passed at an infeasible design.
-    - UNBOUNDED: the objective decreases without bound.
+    - EVALUATIONS_COMPLETED: a sampling sweep or fixed schedule finished before a budget limit
+      or objective threshold stopped the run. Both ``success`` and ``budget_exhausted`` are False.
+    - INFEASIBLE: the run returned no feasible design. Only a checked infeasibility
+      certificate proves that no feasible design exists. A quadratic program can also
+      carry this certificate in its linear ``preparation_result``.
+    - DUAL_INFEASIBLE: a checked direction proves that the dual program is infeasible.
+      The solver has no verified feasible point for the original program. This result
+      does not establish unboundedness. ``success`` is False.
+    - UNBOUNDED: the objective decreases without bound. A native certificate requires
+      both a verified feasible point and an improving direction.
     - NO_FEASIBLE_STEP: the method found no acceptable step before its stationarity test passed,
       or its subproblem returned a zero step while its stopping rule failed (SLP and MMA).
       Bayesian optimization also reports it when no unevaluated design was left to acquire. It
@@ -194,6 +198,11 @@ class OptimizationStatus(StrEnum):
     - STALLED: a progress stop rule fired, for example a small objective change, but the
       stationarity check at the returned design failed. The design is not certified. Not a
       success.
+    - POOL_SIZE_STABLE: the number of candidate minima stayed constant across refinements.
+      Their locations can change. Both ``success`` and ``budget_exhausted`` are False.
+    - RESIDUAL_STATIONARY: the equation residual exceeds the root tolerance. A fresh Jacobian
+      confirms that the projected gradient of half the squared residual norm is small.
+      This is not a success.
     - NO_FINITE_CANDIDATE: no population member had a finite objective, for example because a
       barrier rejected every member, so selection could not continue. The incumbent can still
       hold a finite value from an earlier generation. Not a success.
@@ -232,11 +241,14 @@ class OptimizationStatus(StrEnum):
     REJECTED_DESIGN = "rejected_design"
     FINAL_FEASIBILITY_FAILED = "final_feasibility_failed"
     INFEASIBLE = "infeasible"
+    DUAL_INFEASIBLE = "dual_infeasible"
     UNBOUNDED = "unbounded"
     NUMERICAL_ERROR = "numerical_error"
     NO_FEASIBLE_STEP = "no_feasible_step"
     NO_REPRESENTABLE_PROGRESS = "no_representable_progress"
     STALLED = "stalled"
+    POOL_SIZE_STABLE = "pool_size_stable"
+    RESIDUAL_STATIONARY = "residual_stationary"
     STOPPED = "stopped"
     BEST_FEASIBLE_SELECTED = "best_feasible_selected"
     MAX_MODEL_FITS = "max_model_fits"
@@ -254,7 +266,8 @@ class EvaluationBudgetExceededError(RuntimeError):
     Attributes
     ----------
     callback_kind : str
-        Counter of the denied batch: ``"objective"`` or ``"constraints"``.
+        Counter of the denied batch. The values are ``"objective"``, ``"constraints"`` and,
+        for stochastic gradients, ``"gradient"``.
     requested_rows : int
         Rows of the denied batch, at least 0. None of them was evaluated.
     rows, batches : dict[str, int]
@@ -314,17 +327,22 @@ class EvaluationCounts(ImmutableArrayRecord):
     Attributes
     ----------
     objective : int
-        Rows passed to the objective callback, every probe included.
+        Rows passed to the objective callback, every probe included. Stochastic objectives
+        count one row per sample. Composite objectives count the two terms together.
     constraints : int
         Rows passed to the nonlinear constraint callbacks. Separate inequality and equality
         callbacks count separately. Linear constraints cost no row.
     gradient, hessian : int | None
         Gradient or Hessian evaluations: analytic callback calls or solver-reported estimates,
-        finite differences included. 0 means no work; None means unavailable.
+        finite differences included. Stochastic gradients count one row per sample.
+        Zero means no work. None means unavailable.
     subproblems : int
         Subproblems that the method reports.
     objective_batches, constraint_batches : int | None
         Callback calls of each counter; None when the route does not report them.
+    hessian_vector_products : int
+        Completed matrix-free products. A zero direction costs no evaluation. Products with
+        a stored Hessian do not count. Gradient probes also contribute to ``gradient``.
     """
 
     objective: int = 0
@@ -334,6 +352,7 @@ class EvaluationCounts(ImmutableArrayRecord):
     subproblems: int = 0
     objective_batches: int | None = None
     constraint_batches: int | None = None
+    hessian_vector_products: int = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -480,6 +499,8 @@ class LineSearchIteration(ImmutableArrayRecord):
         Scalar at the trial design; None when unavailable.
     working_interval : tuple[float, float]
         Step interval of the search at this trial.
+    directional_derivative : float | None
+        Slope along the search direction. None when the trial has no measured slope.
     """
 
     iteration: int
@@ -488,17 +509,17 @@ class LineSearchIteration(ImmutableArrayRecord):
     point: FloatArray
     objective: float | None
     working_interval: tuple[float, float]
+    directional_derivative: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LineSearchResult(ImmutableArrayRecord):
     """Step of a line search, its acceptance evidence, and its trace.
 
-    Golden-section search accepts a step when it measured a strictly lower value there than at
-    the start. Backtracking accepts a step that meets the Armijo condition. A rejected search
-    returns ``step_size=0.0``, so the design does not move; this does not mean that a trial met
-    the criterion. The built-in searches fill ``accepted_trial``, ``last_rejected_trial``, and
-    ``n_evaluations`` also without a retained trace.
+    Golden-section and Brent searches accept a strict decrease. Brent can accept a step
+    before its interval converges. Backtracking requires the Armijo condition. A rejection
+    gives ``step_size=0.0`` and leaves the design unchanged. The built-in searches report
+    the accepted or last rejected trial and evaluation count even without a retained trace.
 
     Attributes
     ----------
@@ -512,16 +533,15 @@ class LineSearchResult(ImmutableArrayRecord):
         Whether the search accepted ``step_size``. When False, the local gradient methods keep
         their current design and stop with NO_FEASIBLE_STEP.
     accepted_trial : LineSearchIteration | None
-        The accepted trial: the ``"quadratic_interpolation"`` record of golden-section search,
-        or the accepted backtracking trial. None after a rejection, and for a custom search that
-        does not set it.
+        Last trial of a successful built-in search. None after a rejection or when omitted by
+        a custom search.
     last_rejected_trial : LineSearchIteration | None
         Last trial of a rejected search: the ``"quadratic_interpolation"`` record of
         golden-section search; the start record of a zero-length golden-section line (one
         ``"zero_length"`` record at step zero, the only admissible point); or the last
-        backtracking trial. None after an acceptance, or when no trial ran (for example
+        Brent, backtracking or Wolfe trial. None after acceptance or without a trial (for example
         backtracking along a non-descent direction). A rejected trial at ``step_size == 0``
-        shows that no evaluated step lowered the objective; a positive one shows only that this
+        shows that no evaluated step lowered the objective. A nonzero one only shows that this
         search failed. When a rejected search leaves it None with a nonempty trace, construction
         fills it from ``iterations`` with this rule.
     accepted_evaluation : ObjectiveEvaluation | None
@@ -531,6 +551,18 @@ class LineSearchResult(ImmutableArrayRecord):
         Objective calls of the search: the start when ``starting_value`` was not supplied, every
         trial, and the finite-difference probes of backtracking without a
         ``directional_derivative``. None for a custom search that does not set it.
+        Excludes calls inside a supplied gradient callback.
+    n_gradient_evaluations : int | None
+        Gradient calls by a Wolfe search, including the start when its slope was unknown.
+        None for searches that do not report this count.
+    wolfe_options : StrongWolfeOptions | ApproximateWolfeOptions | None
+        Controls for reconstructing the Wolfe tests. None for other searches.
+    acceptance_condition : str | None
+        The first passing test of a Wolfe search. ``"strong-wolfe"`` requires sufficient
+        decrease and a small absolute slope. ``"wolfe"`` requires sufficient decrease and
+        a lower bound on the slope. ``"approximate-wolfe"`` uses the relaxed value limit
+        and both slope limits. ``"bound-endpoint"`` requires sufficient decrease at the
+        first box boundary. None for rejection or a search outside the Wolfe family.
     """
 
     step_size: float
@@ -540,6 +572,11 @@ class LineSearchResult(ImmutableArrayRecord):
     last_rejected_trial: LineSearchIteration | None = None
     accepted_evaluation: ObjectiveEvaluation | None = None
     n_evaluations: int | None = None
+    n_gradient_evaluations: int | None = None
+    wolfe_options: StrongWolfeOptions | ApproximateWolfeOptions | None = None
+    acceptance_condition: (
+        Literal["strong-wolfe", "wolfe", "approximate-wolfe", "bound-endpoint"] | None
+    ) = None
 
     def __post_init__(self) -> None:
         """Fill ``last_rejected_trial`` from the trace, then freeze the fields."""
@@ -1012,9 +1049,11 @@ class GradientOptimizationResult(OptimizationResult):
         moving last step has none; STOPPED and a budget stop keep it only when the design did not
         move after the last gradient; a denied initial evaluation and ``max_iterations=0`` have
         none. Limited-memory BFGS evaluates the gradient right after each accepted step, so it
-        also reports the norm after MAX_ITERATIONS and STOPPED. Trust region does so after an
-        accepted trial unless the stop callback ends the run first, so it reports the norm after
-        MAX_ITERATIONS. History thinning does not change it. ``solve(...,
+        also reports the norm after MAX_ITERATIONS and STOPPED. Trust region, truncated Newton
+        and spectral projected gradient report it after the last permitted step. They evaluate
+        the gradient after the stop callback, except for quasi-Newton trust-region models,
+        which evaluate it before the callback.
+        History thinning does not change it. ``solve(...,
         return_best_feasible=True)`` sets it to None when it returns another design.
     """
 
@@ -1151,7 +1190,7 @@ class StationarityEvidence(ImmutableArrayRecord):
         Descent rate ``max(0, -(g @ d)) / radius`` in objective units per design unit; 0 without
         an LP. None when the LP value is not finite.
     threshold : float
-        Acceptance threshold ``tolerance * scale``.
+        Acceptance threshold ``tolerance * scale``. An infinite threshold cannot certify the result.
     direction : FloatArray
         LP direction d, shape (n_variables,), with ``norm(d, 1) <= radius``; zeros without an LP.
     directional_derivative : float | None
@@ -1214,8 +1253,9 @@ class ConstrainedOptimizationResult(OptimizationResult):
         batch was denied: at the initial evaluation of SLP, SQP, and MMA, or at the deferred
         witness query of Nelder-Mead (``NelderMeadOptions.defer_constraint_witness``).
     stationarity_evidence : StationarityEvidence | None
-        Evidence of the final first-order stationarity check of SLP, SQP, MMA, and the penalty
-        and barrier methods. None when the check did not run (no CONVERGED claim, an infeasible
+        Evidence at the returned design for SLP, SQP, MMA, feasible directions, gradient
+        projection and the penalty and barrier methods. None after best-feasible selection.
+        Also None when the check did not run (no CONVERGED claim, an infeasible
         design, ``stationarity=None`` in the solver options, or a method without the check,
         such as the augmented Lagrangian) or did not complete (a budget denial). With every
         coordinate fixed, a CONVERGED claim carries trivial evidence without any evaluation:
@@ -1344,14 +1384,65 @@ class SimplexDualCertificate(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class SimplexBasis(ImmutableArrayRecord):
+    """Basic columns and nonbasic bound choices for a simplex warm start.
+
+    The columns use the supplied design coordinates. Each row has a slack column.
+    Inequality slacks are nonnegative. Equality slacks are fixed at zero so that
+    a redundant equality can keep its own basic column.
+
+    Attributes
+    ----------
+    columns : IntArray
+        One distinct basic column per tableau row, shape (m,). Indices start at zero.
+        The n design columns come first, then the inequality and equality slacks.
+    at_upper : BoolArray
+        Shape (n,). True selects the upper bound of a nonbasic design variable.
+        False selects the lower bound, or zero when that bound is infinite.
+        Basic variables have False entries.
+    inequality_count : int
+        Number of inequality rows, from zero to m.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A column, bound choice or row count is invalid.
+    """
+
+    columns: IntArray
+    at_upper: BoolArray
+    inequality_count: int
+
+    def __post_init__(self) -> None:
+        """Check column indices and distinguish basic variables from bound choices."""
+        columns = np.asarray(self.columns)
+        upper = np.asarray(self.at_upper)
+        validate_integer(self.inequality_count, "inequality_count", minimum=0)
+        if self.inequality_count > columns.size:
+            raise ValueError("inequality_count exceeds the number of basic columns.")
+        if upper.ndim != 1 or upper.dtype.kind != "b" or not upper.size:
+            raise ValueError("at_upper must be a nonempty vector of booleans.")
+        if (
+            columns.ndim != 1
+            or columns.dtype.kind not in "iu"
+            or np.any(columns < 0)
+            or np.any(columns >= columns.size + upper.size)
+            or np.unique(columns).size != columns.size
+        ):
+            raise ValueError("columns must contain distinct integer indices in range.")
+        if np.any(upper[columns[columns < upper.size]]):
+            raise ValueError("at_upper must be False for basic columns.")
+        object.__setattr__(self, "columns", columns.astype(np.int64, copy=False))
+        object.__setattr__(self, "at_upper", upper)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LinearProgrammingResult(OptimizationResult):
     """Result of a linear program, with slacks, phase statuses, and verification evidence.
 
-    An external linear program adapter can return this record without a pivot trace; every
-    evidence field then keeps its unavailable default. Every linear program solver of this
-    package uses one slack layout, so results of the HiGHS adapter and of the simplex can be
-    compared entry by entry. Phase I of the simplex seeks a feasible basis; Phase II minimizes
-    the objective.
+    All linear program solvers use the same slack layout. HiGHS returns no pivot trace or
+    certificate. Phase I of simplex seeks a feasible basis. Phase II minimizes the objective.
 
     The multipliers satisfy ``linear + A.T @ inequality_multipliers + E.T @
     equality_multipliers - mu_lower + mu_upper = 0`` with nonnegative inequality multipliers,
@@ -1370,7 +1461,7 @@ class LinearProgrammingResult(OptimizationResult):
         Termination of Phase I and of Phase II. None when the solver skipped that phase (Phase
         I when no artificial variable is needed), did not reach it (Phase II after a Phase I or
         cleanup that did not end at a feasible basis), or reports no separate phase result
-        (HiGHS).
+        (HiGHS and the interior-point method).
     inequality_multipliers : FloatArray | None
         Caller-unit multipliers of the supplied inequality rows, shape (n_inequalities,), from
         the dual certificate. None when the dual certificate did not run, a multiplier of the
@@ -1385,22 +1476,37 @@ class LinearProgrammingResult(OptimizationResult):
     duality_gap : float | None
         ``objective_value - dual_lower_bound``; None with ``dual_lower_bound``.
     dual_certificate : SimplexDualCertificate | None
-        Evidence of the dual certificate in internal units, also when the certificate failed.
-        None when it did not run: the run did not reach an optimal-looking Phase II tableau
-        that passed the primal and reduced-cost checks.
+        Simplex evidence in internal units, including failed checks. Only simplex runs this
+        check, after a Phase II tableau passes the primal and reduced-cost checks.
     unbounded_ray : FloatArray | None
         Recession direction in supplied coordinates, shape (n_variables,), that passed the check
         on the supplied model. Present only for status UNBOUNDED.
     infeasibility_certificate : InfeasibilityCertificate | None
-        Verified separating multipliers. Present only for status INFEASIBLE, and only when the
-        simplex proved it. Two other routes report INFEASIBLE without a certificate:
+        Separating multipliers verified by simplex or the interior-point method.
+        Only available for INFEASIBLE. Two routes report INFEASIBLE without a certificate:
         :func:`~designoptpy.point.solve_linear_program` maps the HiGHS status, and
         :func:`~designoptpy.point.optimization_linear_programming` rejects the returned design
         by its callback check.
+    dual_infeasibility_ray : FloatArray | None
+        Verified improving direction in supplied coordinates, shape (n_variables,),
+        when the solver has no verified feasible point.
+    primal_residual : float | None
+        Infinity norm of the primal residual in caller units, when available.
+    dual_residual : float | None
+        Infinity norm of the dual residual in caller units, when available.
     infeasibility_candidates : tuple[InfeasibilityCandidate, ...]
         Phase I multiplier candidates in the order the solver built them, zero to two entries.
         Empty unless Phase I ended at an optimum with a positive sum of artificial variables.
-        A certificate equals the multipliers and the contradiction of the last candidate.
+        The simplex certificate uses the multipliers and contradiction of the last candidate.
+    basis : SimplexBasis | None
+        Reusable basis of a simplex optimum, when available. Independent of history retention.
+    tableau : FloatArray | None
+        Final constraint rows in supplied units, shape (m, n + m + 1).
+        For the column order in :class:`SimplexBasis`, let M be the supplied rows
+        with an identity matrix appended. The tableau is the solution of
+        ``M[:, basis.columns] @ tableau = [M, rhs]``. The last column still includes
+        contributions from nonbasic variables at nonzero bounds. None when the basis
+        or the numerical solve is unavailable, or tableau retention is off.
     """
 
     slack_values: FloatArray
@@ -1413,7 +1519,12 @@ class LinearProgrammingResult(OptimizationResult):
     dual_certificate: SimplexDualCertificate | None = None
     unbounded_ray: FloatArray | None = None
     infeasibility_certificate: InfeasibilityCertificate | None = None
+    dual_infeasibility_ray: FloatArray | None = None
+    primal_residual: float | None = None
+    dual_residual: float | None = None
     infeasibility_candidates: tuple[InfeasibilityCandidate, ...] = ()
+    basis: SimplexBasis | None = None
+    tableau: FloatArray | None = None
 
 
 # The Bayesian and sampling results live here, not in their method modules, so the accounting
@@ -1704,6 +1815,33 @@ class ParetoIteration(ImmutableArrayRecord):
     hypervolume : float | None
         Hypervolume of the archive up to the reference point of the hypervolume target. None
         without a target, or when the value exceeds the float64 range.
+    niche_indices : IntArray | None
+        Zero-based reference direction index per survivor, in population order.
+        None without reference directions, when complete fronts fill the population exactly,
+        or the split front is infeasible. Infeasible rows never enter a niche.
+    niche_distances : FloatArray | None
+        Perpendicular distance to each survivor's line in the normalized objective
+        space used for selection. None when ``niche_indices`` is None.
+    niche_selection_count : int
+        Number of rows added by niching, zero without a niche selection. These rows
+        come last in selection order. Count each index in the preceding rows for
+        the initial occupancy, or in all rows for the final occupancy.
+    preference_ranks : IntArray | None
+        Best one-based distance rank over the aspiration points before clearing,
+        in survivor order. Each rank compares members of one feasible front in
+        the combined population. Zero for infeasible members. None without aspiration points.
+    cleared : BoolArray | None
+        True for a survivor given lower priority by epsilon clearing in its front.
+        False for infeasible members. None without aspiration points.
+    geometry_exponent : float | None
+        Positive exponent fitted to the first feasible front of parents and offspring.
+        None without adaptive geometry or when the fit is unavailable and selection uses 1.
+    survival_scores : FloatArray | None
+        Adaptive geometry score per survivor, in population order. Higher scores have
+        priority within a front. The first front uses diversity divided by proximity.
+        Protected extremes and ideal points receive the largest finite float as a priority
+        marker. Later feasible fronts use inverse proximity. Infeasible designs use the
+        negative total violation. None without adaptive geometry.
     """
 
     iteration: int
@@ -1718,6 +1856,13 @@ class ParetoIteration(ImmutableArrayRecord):
     pareto_designs: FloatArray
     pareto_objectives: FloatArray
     hypervolume: float | None = None
+    niche_indices: IntArray | None = None
+    niche_distances: FloatArray | None = None
+    niche_selection_count: int = 0
+    preference_ranks: IntArray | None = None
+    cleared: BoolArray | None = None
+    geometry_exponent: float | None = None
+    survival_scores: FloatArray | None = None
 
 
 class ParetoStopCallback(Protocol):
@@ -1865,6 +2010,14 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         if self.solver_status is None:
             object.__setattr__(self, "solver_status", self.status)
         ImmutableArrayRecord.__post_init__(self)
+
+    @property
+    def budget_exhausted(self) -> bool:
+        """True when the iteration or evaluation budget stopped the run."""
+        return self.status in (
+            OptimizationStatus.MAX_ITERATIONS,
+            OptimizationStatus.MAX_EVALUATIONS,
+        )
 
     @property
     def converged(self) -> bool:

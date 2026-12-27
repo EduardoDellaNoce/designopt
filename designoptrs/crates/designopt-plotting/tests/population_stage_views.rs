@@ -133,7 +133,16 @@ impl OwnedRecord {
                 PopulationStageRecord::DifferentialEvolution {
                     iteration: self.iteration,
                     starting_population: self.starting.view(),
-                    donor_indices: &self.donors,
+                    donor_indices: ndarray::ArrayView2::from_shape(
+                        (self.donors.len(), 3),
+                        self.donors.as_flattened(),
+                    )
+                    .unwrap(),
+                    strategy_indices: None,
+                    starting_best_index: None,
+                    donor_coordinates: None,
+                    forced_coordinates: None,
+                    adaptation: None,
                     donor_vectors: self.first.view(),
                     trial_vectors: self.second.view(),
                     accepted: &self.masks[0],
@@ -763,6 +772,153 @@ fn history_of<'a>(
         initial_population: None,
         final_population: None,
         records,
+    }
+}
+
+/// A thinned SaDE history keeps its active sources, difference pairs, and frame geometry.
+#[test]
+fn adaptive_differential_stages_trace_each_strategy() {
+    use designopt_core::DesignBox;
+    use designopt_plotting::DifferentialStageAdaptation;
+    use designopt_point::population::{
+        DifferentialEvolutionControl, DifferentialEvolutionOptions, PopulationDetails,
+        PopulationOptions, differential_evolution,
+    };
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let lower = Array1::from_elem(2, -2.0);
+    let upper = Array1::from_elem(2, 2.0);
+    let bounds = DesignBox::new(lower.clone(), upper.clone()).unwrap();
+    let options = DifferentialEvolutionOptions {
+        population: PopulationOptions {
+            population_size: 12,
+            max_iterations: 40,
+            population_tolerance: None,
+            ..Default::default()
+        },
+        control: DifferentialEvolutionControl::Sade,
+        retain_adaptation: true,
+        ..Default::default()
+    };
+    let run = differential_evolution(
+        &mut |x: ndarray::ArrayView1<'_, f64>| Ok(x.dot(&x)),
+        &bounds,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(17),
+        &options,
+        None,
+    )
+    .unwrap();
+    let mut records = Vec::new();
+    let mut seen = [false; 4];
+    for record in &run.history {
+        let Some(PopulationDetails::DifferentialEvolution {
+            starting_population,
+            donor_indices,
+            donors,
+            trials,
+            accepted,
+            strategy_indices: Some(strategies),
+            starting_best_index,
+            donor_coordinates,
+            forced_coordinates,
+            adaptation: Some(a),
+            ..
+        }) = &record.details
+        else {
+            panic!("missing SaDE record")
+        };
+        let t = accepted.iter().position(|&flag| flag).unwrap_or(0);
+        let strategy = strategies[t];
+        if seen[strategy] {
+            continue;
+        }
+        seen[strategy] = true;
+        records.push(PopulationStageRecord::DifferentialEvolution {
+            iteration: record.iteration,
+            starting_population: starting_population.view(),
+            donor_indices: donor_indices.view(),
+            donor_vectors: donors.view(),
+            trial_vectors: trials.view(),
+            accepted,
+            strategy_indices: Some(strategies),
+            starting_best_index: *starting_best_index,
+            donor_coordinates: Some(donor_coordinates.view()),
+            forced_coordinates: Some(forced_coordinates),
+            adaptation: Some(DifferentialStageAdaptation {
+                mutation_factors: &a.mutation_factors,
+                crossover_probabilities: &a.crossover_probabilities,
+                member_mutation_factors: None,
+                member_crossover_probabilities: None,
+                strategy_probabilities: a.strategy_probabilities.as_ref(),
+                attraction_factors: a.attraction_factors.as_deref(),
+            }),
+        });
+    }
+    assert!(seen.into_iter().all(|included| included));
+    let history = history_of(&lower, &upper, records);
+    let style = PopulationStageOptions::default();
+    for (i, record) in history.records.iter().enumerate() {
+        let PopulationStageRecord::DifferentialEvolution {
+            starting_population: start,
+            donor_indices: ids,
+            strategy_indices: Some(strategies),
+            starting_best_index: Some(best),
+            accepted,
+            donor_vectors: donors,
+            ..
+        } = record
+        else {
+            unreachable!()
+        };
+        let t = accepted.iter().position(|&flag| flag).unwrap_or(0);
+        let k = strategies[t];
+        let data = population_stage_data(&history, Some(i), None, &style).unwrap();
+        let title = data.title.join(" ");
+        assert!(title.contains(
+            [
+                "DE/rand/1/bin",
+                "DE/rand-to-best/2/bin",
+                "DE/rand/2/bin",
+                "DE/current-to-rand/1"
+            ][k]
+        ));
+        assert!(title.contains("Strategy probability"));
+        assert_eq!(title.contains("no crossover"), k == 3);
+        assert_eq!(title.contains("CR ="), k != 3);
+        let point = |i| [start[(i, 0)], start[(i, 1)]];
+        let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|j| point(ids[(t, j)]));
+        let base = if k == 1 || k == 3 { point(t) } else { a };
+        let differences = match k {
+            0 => vec![vec![c, b]],
+            1 => vec![vec![point(t), point(*best)], vec![b, a], vec![d, c]],
+            2 => vec![vec![c, b], vec![e, d]],
+            _ => vec![vec![point(t), a], vec![c, b]],
+        };
+        let selection = &data.panels[0].highlight;
+        assert_eq!(selection.rings.len(), [4, 6, 6, 4][k]);
+        let donor = &data.panels[1].highlight;
+        assert_eq!(donor.links, differences);
+        assert_eq!(donor.step, Some([base, [donors[(t, 0)], donors[(t, 1)]]]));
+        let trial = &data.panels[2].highlight;
+        assert_eq!(trial.links.is_empty(), k == 3);
+        assert_eq!(trial.rings[1].point, donor.step.unwrap()[1]);
+        // Even when two marks overlap, callers can identify both recorded roles.
+        assert_eq!(trial.rings[1].name.as_deref(), Some("donor"));
+        assert_eq!(trial.rings[2].name.as_deref(), Some("trial"));
+    }
+    for figure in [
+        FigureOptions::default(),
+        FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single),
+    ] {
+        let mut size = None;
+        for i in 0..history.records.len() {
+            let frame = population_stage_svg(&history, Some(i), None, &style, &figure).unwrap();
+            let current = svg_size(&frame.svg);
+            assert_eq!(size.get_or_insert(current.clone()), &current);
+        }
+        population_stage_svg(&history, None, None, &style, &figure).unwrap();
     }
 }
 

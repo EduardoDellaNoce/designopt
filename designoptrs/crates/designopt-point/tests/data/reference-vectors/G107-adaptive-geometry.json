@@ -1,0 +1,258 @@
+{
+  "description": "DesignOptPy pareto_search with survival=adaptive-geometry and front_tolerance=0. Four parent rows and one child row give deterministic scores independently of random proposals. Compare counts, objective rows, order and unavailable estimates exactly. Allow relative error 1e-12 for powers, logarithms and the plane fit. The final case rejects objective span overflow.",
+  "cases": [
+    {
+      "objectives": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.9,
+          0.25
+        ],
+        [
+          0.2,
+          0.7
+        ]
+      ],
+      "counts": {
+        "objective": 5
+      },
+      "geometry_exponent": 1.0,
+      "survival_scores": [
+        1.7976931348623157e+308,
+        1.7976931348623157e+308,
+        2.2222222222222223,
+        1.5
+      ],
+      "population_objectives": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.2,
+          0.7
+        ],
+        [
+          0.5,
+          0.5
+        ]
+      ]
+    },
+    {
+      "objectives": [
+        [
+          -4,
+          1.25,
+          1
+        ],
+        [
+          124,
+          1,
+          1
+        ],
+        [
+          28,
+          1.0625,
+          1
+        ],
+        [
+          72.8,
+          1.15,
+          1
+        ],
+        [
+          28,
+          1.25,
+          1
+        ]
+      ],
+      "counts": {
+        "objective": 5
+      },
+      "geometry_exponent": 0.5,
+      "survival_scores": [
+        1.7976931348623157e+308,
+        1.7976931348623157e+308,
+        3.7320508075688776,
+        0.4444444444444444
+      ],
+      "population_objectives": [
+        [
+          -4.0,
+          1.25,
+          1.0
+        ],
+        [
+          124.0,
+          1.0,
+          1.0
+        ],
+        [
+          28.0,
+          1.0625,
+          1.0
+        ],
+        [
+          28.0,
+          1.25,
+          1.0
+        ]
+      ]
+    },
+    {
+      "objectives": [
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1.7320508075688772,
+          1.7320508075688772,
+          1.7320508075688772
+        ],
+        [
+          3,
+          3,
+          3
+        ]
+      ],
+      "counts": {
+        "objective": 5
+      },
+      "geometry_exponent": 2.000000000000001,
+      "survival_scores": [
+        1.7976931348623157e+308,
+        1.7976931348623157e+308,
+        1.7976931348623157e+308,
+        1.2662622432597506
+      ],
+      "population_objectives": [
+        [
+          2.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          2.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.0,
+          2.0
+        ],
+        [
+          1.7320508075688772,
+          1.7320508075688772,
+          1.7320508075688772
+        ]
+      ]
+    },
+    {
+      "objectives": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          0.2,
+          2
+        ],
+        [
+          2,
+          0.2
+        ]
+      ],
+      "counts": {
+        "objective": 5
+      },
+      "geometry_exponent": {
+        "state": "unavailable"
+      },
+      "survival_scores": [
+        1.7976931348623157e+308,
+        1.7976931348623157e+308,
+        1.0,
+        0.9090909090909091
+      ],
+      "population_objectives": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          0.2,
+          2.0
+        ]
+      ]
+    },
+    {
+      "objectives": [
+        [
+          -1e+308,
+          1
+        ],
+        [
+          1e+308,
+          0
+        ],
+        [
+          0,
+          0.5
+        ],
+        [
+          1,
+          0.25
+        ],
+        [
+          2,
+          0.2
+        ]
+      ],
+      "error": "Objective spans exceed the float64 range. Rescale the objectives."
+    }
+  ]
+}

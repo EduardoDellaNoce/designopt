@@ -1,19 +1,22 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Bounded quasi-Newton (BFGS) minimization of a scalar objective.
+"""Bounded quasi-Newton minimization of a scalar objective.
 
 A Newton step uses the Hessian, the matrix of second derivatives. A quasi-Newton method instead
 builds an approximation H of the inverse Hessian from gradient changes, so it needs only first
-derivatives. The Broyden-Fletcher-Goldfarb-Shanno (BFGS) update makes H satisfy the inverse
-secant relation ``H @ y = s`` for the last displacement ``s = x_k - x_(k-1)`` and gradient change
-``y = g_k - g_(k-1)``:
+derivatives. Each update enforces the inverse secant relation ``H @ y = s`` for the last
+displacement ``s = x_k - x_(k-1)`` and gradient change ``y = g_k - g_(k-1)``.
 
-``H_k = (I - rho s y.T) H_(k-1) (I - rho y s.T) + rho s s.T``, with ``rho = 1 / (y.T s)``.
+Both updates form ``H_new = P @ H @ P.T + outer(s, s) / (y @ s)``.
+The Broyden-Fletcher-Goldfarb-Shanno (BFGS) projection is ``P = I - outer(s, y) / (y @ s)``.
+The Davidon-Fletcher-Powell (DFP) projection uses the model response ``H @ y`` in place of s.
+BFGS is the default because DFP can be slow to correct a poor curvature estimate
+(Nocedal and Wright, Numerical Optimization, section 6.1).
 
-The method starts with ``H_0 = I``. The update keeps H positive definite only when the curvature
-``s.T y`` is positive, so :func:`~designoptpy.point.differentiation.bfgs_inverse_update` skips
-it when a curvature or finiteness guard fails and keeps the previous matrix. Near a minimum with
+The method starts with ``H_0 = I``. Both updates need positive curvature ``s @ y`` to keep H
+positive definite. If a curvature or finiteness check fails, the method keeps the previous
+matrix (see :mod:`designoptpy.point.differentiation`). Near a minimum with
 a positive definite Hessian, the convergence is typically superlinear. The dense matrix costs
 ``O(n**2)`` memory for n variables; limited-memory BFGS avoids it.
 
@@ -34,17 +37,18 @@ Examples
 >>> import numpy as np
 >>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
-...     objective=lambda points: (points[:, 0] - 1.0)**2,
-...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
+...     objective=lambda x: 0.5 * x[:, 0]**2 + x[:, 1]**2,
+...     initial_design=[2.0, 1.0], lower=[-3.0, -3.0], upper=[3.0, 3.0],
 ... )
->>> from designoptpy.point import quasi_newton
->>> result = quasi_newton(problem)
->>> np.allclose(result.point, [1.0], atol=1e-3)
+>>> from designoptpy.point import QuasiNewtonOptions, quasi_newton
+>>> result = quasi_newton(problem, options=QuasiNewtonOptions(update="dfp"))
+>>> np.allclose(result.point, [0.0, 0.0], atol=1e-3)
 True
->>> first = result.history[0]
->>> np.allclose(first.starting_point, [0.0], atol=1e-12)
+>>> second = result.history[1]
+>>> second.update_applied
 True
->>> np.allclose(first.gradient, [-2.0], atol=1e-5)
+>>> np.allclose(second.inverse_hessian @ (second.gradient - result.history[0].gradient),
+...             second.starting_point - result.history[0].starting_point)
 True
 """
 
@@ -56,9 +60,7 @@ import numpy as np
 
 from designoptpy.core.arrays import BoolArray, FloatArray
 from designoptpy.point._accounting import account_evaluations
-from designoptpy.point.differentiation import (
-    bfgs_inverse_update,
-)
+from designoptpy.point.differentiation import bfgs_inverse_update, dfp_inverse_update
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.line_search import golden_section_search
 from designoptpy.point.methods._gradient import (
@@ -68,8 +70,8 @@ from designoptpy.point.methods._gradient import (
     _budget_message,
     _evaluate_design,
     _first_trial_options,
-    _gradient,
     _has_converged,
+    _LineGradients,
     _normalize_if_requested,
     _project_direction,
     _projected_gradient,
@@ -104,7 +106,7 @@ class QuasiNewtonIteration(GradientIteration):
         ``QuasiNewtonOptions.retain_derivatives`` is False.
     update_applied : bool | None
         None on the first step, which has no update. True when the previous displacement passed
-        the BFGS curvature and finiteness guards; False when the update was skipped.
+        the curvature and finiteness guards. False when the update was skipped.
     """
 
     inverse_hessian: FloatArray
@@ -146,7 +148,7 @@ def quasi_newton(
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem with the guarded inverse BFGS method.
+    """Minimize a bounded problem with a guarded quasi-Newton update.
 
     The module docstring explains the method and its limits. Status meanings are on
     :class:`~designoptpy.point.OptimizationStatus`.
@@ -185,6 +187,7 @@ def quasi_newton(
 
     options = QuasiNewtonOptions() if options is None else options
     _check_options_type(options, QuasiNewtonOptions)
+    inverse_update = dfp_inverse_update if options.update == "dfp" else bfgs_inverse_update
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
@@ -198,7 +201,7 @@ def quasi_newton(
     previous_value: float | None = None
     history: list[QuasiNewtonIteration] = []
     completed_iterations = 0
-    gradient_evaluations = 0
+    gradients = _LineGradients(evaluator, problem.bounds, options, gradient_function)
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
@@ -213,22 +216,7 @@ def quasi_newton(
         # After the stop rule fires, one more pass tests stationarity at the accepted design.
         while completed_iterations < options.max_iterations or stagnant:
             # Differentiate the scalar objective at the start of this step.
-            gradient, gradient_record = _gradient(
-                evaluator.scalar,
-                current,
-                options.gradient_step,
-                gradient_function,
-                problem.bounds,
-                value_at_point=current_value,
-                typical_x=options.typical_x,
-                objective_rows=evaluator.values,
-                stencil=options.first_derivative_stencil,
-                relative_points=options.gradient_relative_points,
-                use_relative_step_size=options.use_relative_step_size,
-                evaluation_batch_size=options.evaluation_batch_size,
-                retain_record=options.retain_derivative_records,
-            )
-            gradient_evaluations += 1
+            gradient, gradient_record = gradients.at_iterate(current, current_value)
             # Converge at first-order stationarity: a small projected gradient.
             projected_gradient, blocked = _projected_gradient(gradient, current, problem.bounds)
             stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
@@ -255,7 +243,7 @@ def quasi_newton(
             # The first iteration has no previous gradient, so its update_applied stays None.
             update_applied: bool | None = None
             if previous_gradient is not None and previous_point is not None:
-                inverse_hessian, update_applied = bfgs_inverse_update(
+                inverse_hessian, update_applied = inverse_update(
                     inverse_hessian,
                     current - previous_point,
                     gradient - previous_gradient,
@@ -274,7 +262,7 @@ def quasi_newton(
             )
             direction = _normalize_if_requested(direction, options.normalize_direction)
             maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
-            trials = _TrialRecorder(evaluator, options.retain_evaluations)
+            trials = _TrialRecorder(evaluator, options.retain_evaluations, gradients)
             slope = float(gradient @ direction)
             search = (
                 golden_section_search(
@@ -301,6 +289,8 @@ def quasi_newton(
                     maximum_step,
                     starting_value=current_value,
                     directional_derivative=slope,
+                    trial_gradient=trials.gradient,
+                    bounds=problem.bounds,
                 )
             )
             search = _validated_line_search(search, maximum_step)
@@ -379,7 +369,7 @@ def quasi_newton(
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=gradient_evaluations,
+            gradient=gradients.calls,
         ),
         initial_point=initial_point,
         initial_objective_value=initial_value,

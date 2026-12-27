@@ -11,8 +11,8 @@ these pairs to the gradient. The backward loop computes ``alpha_i = rho_i * s_i.
 ``gamma = s.T y / (y.T y)`` of the newest pair. The forward loop rebuilds the product. Memory and
 work are ``O(m * n)`` for n variables, so the method suits problems with many variables.
 
-Armijo backtracking selects the step: it shortens a trial until the actual decrease is at least
-a fraction of the decrease that the directional derivative predicts. The search starts at the
+By default, Armijo backtracking shortens a trial until the actual decrease reaches a fraction
+of the decrease that the directional derivative predicts. The search starts at the
 unit step, the natural step of a quasi-Newton direction, or at the box limit when that is
 shorter. The Armijo condition does not ensure positive curvature ``s.T y``, which the update
 needs. So a curvature guard decides which pairs enter the memory.
@@ -68,15 +68,17 @@ from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
 from designoptpy.point.methods._gradient import (
     GradientFunction,
+    LineSearch,
     _bounded_step_point,
     _budget_message,
     _evaluate_design,
-    _gradient,
+    _LineGradients,
     _project_direction,
     _projected_gradient,
     _rejection_message,
     _single_initial_point,
     _TrialRecorder,
+    _validated_line_search,
 )
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
@@ -306,6 +308,7 @@ def limited_memory_bfgs(
     *,
     options: LimitedMemoryBFGSOptions | None = None,
     gradient_function: GradientFunction | None = None,
+    line_search: LineSearch | None = None,
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem with projected limited-memory BFGS.
 
@@ -319,6 +322,9 @@ def limited_memory_bfgs(
         Continuous problem with one initial design. Bounds can be finite or outward infinite.
     options : LimitedMemoryBFGSOptions | None
         Solver controls; None uses the defaults.
+    line_search : LineSearch | None
+        Custom search for both the original direction and its retry. None uses the
+        Armijo controls in the options. A custom search chooses its own initial step.
     gradient_function : GradientFunction | None
         Optional gradient callback (:data:`GradientFunction`). None uses bound-aware finite
         differences.
@@ -327,9 +333,9 @@ def limited_memory_bfgs(
     -------
     GradientOptimizationResult
         Final design, status, counts, and the retained :class:`LimitedMemoryBFGSIteration`
-        records. ``counts.gradient`` counts the gradient at the initial design and one per
-        accepted step. When the budget denies the initial evaluation, the result holds the
-        initial design with a NaN objective.
+        records. The gradient count includes rejected trials and retries. The solver reuses
+        the gradient of the last trial at the accepted design. When the budget denies the
+        initial evaluation, the result holds the initial design with a NaN objective.
     """
     options = LimitedMemoryBFGSOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
@@ -360,7 +366,7 @@ def limited_memory_bfgs(
         return replace(search_options, initial_step=1.0 / norm)
 
     history: list[LimitedMemoryBFGSIteration] = []
-    gradient_count = 0
+    gradients = _LineGradients(evaluator, problem.bounds, options, gradient_function)
     completed_iterations = 0
     gradient: FloatArray | None = None
     gradient_record: DerivativeResult | None = None
@@ -385,22 +391,7 @@ def limited_memory_bfgs(
             # Differentiate at the initial design. Later iterations reuse the gradient that
             # the previous accepted step computed.
             if gradient is None:
-                gradient, gradient_record = _gradient(
-                    evaluator.scalar,
-                    current,
-                    options.gradient_step,
-                    gradient_function,
-                    problem.bounds,
-                    value_at_point=current_value,
-                    typical_x=options.typical_x,
-                    objective_rows=evaluator.values,
-                    stencil=options.first_derivative_stencil,
-                    relative_points=options.gradient_relative_points,
-                    use_relative_step_size=options.use_relative_step_size,
-                    evaluation_batch_size=options.evaluation_batch_size,
-                    retain_record=options.retain_derivative_records,
-                )
-                gradient_count += 1
+                gradient, gradient_record = gradients.at_iterate(current, current_value)
                 # Converge at first-order stationarity: a small projected gradient.
                 projected_gradient, _ = _projected_gradient(gradient, current, problem.bounds)
                 stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
@@ -463,7 +454,7 @@ def limited_memory_bfgs(
                     -1, current.size
                 )
 
-            trials, search = _armijo_search(
+            trials, search = _search_direction(
                 evaluator,
                 current,
                 current_value,
@@ -471,6 +462,8 @@ def limited_memory_bfgs(
                 direction,
                 problem,
                 first_trial(direction),
+                line_search,
+                gradients,
                 options.retain_evaluations,
             )
             discarded_direction: FloatArray | None = None
@@ -488,7 +481,7 @@ def limited_memory_bfgs(
                 direction, descent_fallback = _project_direction(
                     -gradient, gradient, current, problem.bounds
                 )
-                trials, search = _armijo_search(
+                trials, search = _search_direction(
                     evaluator,
                     current,
                     current_value,
@@ -496,6 +489,8 @@ def limited_memory_bfgs(
                     direction,
                     problem,
                     first_trial(direction),
+                    line_search,
+                    gradients,
                     options.retain_evaluations,
                 )
             accepted = search.converged
@@ -516,22 +511,9 @@ def limited_memory_bfgs(
             else:
                 next_value, next_record = trials.value_at(next_point)
                 try:
-                    next_gradient, next_gradient_record = _gradient(
-                        evaluator.scalar,
-                        next_point,
-                        options.gradient_step,
-                        gradient_function,
-                        problem.bounds,
-                        value_at_point=next_value,
-                        typical_x=options.typical_x,
-                        objective_rows=evaluator.values,
-                        stencil=options.first_derivative_stencil,
-                        relative_points=options.gradient_relative_points,
-                        use_relative_step_size=options.use_relative_step_size,
-                        evaluation_batch_size=options.evaluation_batch_size,
-                        retain_record=options.retain_derivative_records,
+                    next_gradient, next_gradient_record = gradients.at_iterate(
+                        next_point, next_value
                     )
-                    gradient_count += 1
                 except EvaluationBudgetExceededError as error:
                     # Keep the accepted step; no secant pair can be formed, and the accepted
                     # design has no gradient.
@@ -638,7 +620,7 @@ def limited_memory_bfgs(
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=gradient_count,
+            gradient=gradients.calls,
         ),
         initial_point=initial_point,
         initial_objective_value=initial_value,
@@ -647,7 +629,7 @@ def limited_memory_bfgs(
     )
 
 
-def _armijo_search(
+def _search_direction(
     evaluator: ObjectiveEvaluator,
     point: FloatArray,
     value: float,
@@ -655,9 +637,11 @@ def _armijo_search(
     direction: FloatArray,
     problem: OptimizationProblem,
     options: BacktrackingOptions,
+    line_search: LineSearch | None,
+    gradients: _LineGradients,
     retain_record: bool,
 ) -> tuple[_TrialRecorder, LineSearchResult]:
-    """Run bounded Armijo backtracking along one projected direction.
+    """Search along one projected direction.
 
     The known start value and directional derivative spare a callback at ``point``. The trial
     recorder keeps the last trial for reuse at the accepted design.
@@ -678,6 +662,10 @@ def _armijo_search(
         Problem whose bounds limit and clip the trials.
     options : BacktrackingOptions
         Armijo fraction, contraction factor, trial limit, and first trial.
+    line_search : LineSearch | None
+        Optional replacement for Armijo backtracking.
+    gradients : _LineGradients
+        Gradient service shared by both attempts and the main iteration.
     retain_record : bool
         True keeps the decomposition record of each trial for the accepted design.
 
@@ -686,8 +674,20 @@ def _armijo_search(
     tuple[_TrialRecorder, LineSearchResult]
         The trial recorder and the search result.
     """
-    trials = _TrialRecorder(evaluator, retain_record)
+    trials = _TrialRecorder(evaluator, retain_record, gradients)
     maximum_step = float(problem.bounds.maximum_step(point, direction)[0])
+    if line_search is not None:
+        search = line_search(
+            trials,
+            point,
+            direction,
+            maximum_step,
+            directional_derivative=float(gradient @ direction),
+            starting_value=value,
+            bounds=problem.bounds,
+            trial_gradient=trials.gradient,
+        )
+        return trials, _validated_line_search(search, maximum_step)
     search = backtracking_search(
         trials,
         point,

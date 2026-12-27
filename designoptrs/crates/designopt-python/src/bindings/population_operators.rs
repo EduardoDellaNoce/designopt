@@ -145,6 +145,80 @@ fn py_heuristic<'py>(
     Ok((first.into_pyarray(py), second.into_pyarray(py)))
 }
 
+/// Shift each parent by a shared Laplace draw times their absolute coordinate difference.
+///
+/// The two finite matrices must have the same shape. Each pair and column gets an independent
+/// draw with finite `location` and positive finite `scale`. At zero-based `integer_variables`
+/// the draw uses `integer_scale`. Set `truncate=False` to keep fractional values for power
+/// mutation. Returns two matrices of the input shape. The children can leave the box.
+/// A local ChaCha8 stream uses `seed`. Invalid inputs or overflow raise `ValueError`.
+#[pyfunction(name = "laplace_crossover", signature = (one, two, *, seed=0, location=0.0, scale=0.15, integer_scale=0.35, integer_variables=None, truncate=true))]
+#[allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    reason = "The operator takes named distribution controls and returns two child matrices."
+)]
+fn py_laplace<'py>(
+    py: Python<'py>,
+    one: RealArray2,
+    two: RealArray2,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] location: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] scale: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] integer_scale: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] integer_variables: Option<Vec<usize>>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] truncate: bool,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let options = population::LaplaceCrossoverOptions {
+        location,
+        scale,
+        integer_scale,
+    };
+    let (first, second) = population::laplace_crossover(
+        one.as_array(),
+        two.as_array(),
+        integer_variables.as_deref().unwrap_or_default(),
+        truncate,
+        &options,
+        &mut rng,
+    )
+    .map_err(native_error)?;
+    Ok((first.into_pyarray(py), second.into_pyarray(py)))
+}
+
+/// Move each coordinate toward a bound by a uniform draw raised to a positive finite power.
+///
+/// Parent rows must lie inside the `DesignBox`. The zero-based `integer_variables` use
+/// `integer_exponent` and round up or down with equal probability before enforcing bounds.
+/// The remaining columns use `exponent`. Returns a new matrix of the parent shape.
+/// A local ChaCha8 stream uses `seed`. Invalid bounds, rows or powers raise `ValueError`.
+#[pyfunction(name = "power_mutation", signature = (parents, bounds, *, seed=0, exponent=10.0, integer_exponent=4.0, integer_variables=None))]
+fn py_power<'py>(
+    py: Python<'py>,
+    parents: RealArray2,
+    bounds: &PyDesignBox,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] exponent: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] integer_exponent: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] integer_variables: Option<Vec<usize>>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let options = population::PowerMutationOptions {
+        exponent,
+        integer_exponent,
+    };
+    Ok(population::power_mutation(
+        parents.as_array(),
+        &bounds.inner,
+        integer_variables.as_deref().unwrap_or_default(),
+        &options,
+        &mut rng,
+    )
+    .map_err(native_error)?
+    .into_pyarray(py))
+}
+
 /// Replace one random coordinate per parent row with a uniform value inside `bounds`.
 ///
 /// `parents` holds finite rows with the dimension of the `DesignBox` `bounds`; zero rows are valid,
@@ -193,6 +267,8 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_arithmetic, module)?)?;
     module.add_function(wrap_pyfunction!(py_exchange, module)?)?;
     module.add_function(wrap_pyfunction!(py_heuristic, module)?)?;
+    module.add_function(wrap_pyfunction!(py_laplace, module)?)?;
+    module.add_function(wrap_pyfunction!(py_power, module)?)?;
     module.add_function(wrap_pyfunction!(py_uniform, module)?)?;
     module.add_function(wrap_pyfunction!(py_boundary, module)?)?;
     Ok(())

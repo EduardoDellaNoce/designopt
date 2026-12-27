@@ -172,7 +172,7 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 /// halo of one ring therefore hides neither a marker nor another outline. Rings closer than two
 /// thirds of their diameter shrink to the marker size, so two outlines do not merge into one
 /// glyph, and rings that overlap share one name. A stack note at a named ring is the last line of
-/// that name. A donor ring on its base member x_r1 hides the
+/// that name. A donor ring on its base member hides the
 /// step, so its name gives the step in the two panel coordinates (`r1, donor: step (+0.05,
 /// −0.04)`). A static view omits the legend entry of a step or of dashed links shorter than a
 /// ring diameter, because the rings hide them. Trial vectors and candidates are upward triangles, and stars are as large
@@ -966,7 +966,13 @@ fn stage_svg_at(
         lines.extend(
             wrap(footnote, text_room, sizes.note, sizes.interpreter)
                 .into_iter()
-                .map(|l| (l, true)),
+                .map(|l| {
+                    (
+                        l,
+                        !view.adaptive
+                            || data.panels.iter().any(|panel| panel.stack_note.is_some()),
+                    )
+                }),
         );
     }
     if view.animated {
@@ -975,6 +981,10 @@ fn stage_svg_at(
                 .into_iter()
                 .map(|l| (l, faded)),
         );
+    }
+    if view.adaptive {
+        // Keep the frame height constant, with unused note space below the visible lines.
+        lines.sort_by_key(|(_, shown)| !shown);
     }
     let mut foot = String::new();
     for (line, shown) in lines {
@@ -1451,6 +1461,23 @@ fn draw_arrow(
     .unwrap();
 }
 
+/// Contributor panels can fit up to seven roles. Keep the same compact ring for
+/// every source and its legend key, including frames where two sources coincide.
+fn panel_ring_radius(view: &StageView, index: usize) -> f64 {
+    let radius = view.base_radius * RING_AREA.sqrt();
+    if view.adaptive
+        && view.data.panels[index]
+            .highlight
+            .rings
+            .iter()
+            .any(|r| r.role == RingRole::Member)
+    {
+        0.8 * radius
+    } else {
+        radius
+    }
+}
+
 /// Draw legend entry `entry` of panel `panel` (`(panel, entry)`) with its symbol at `x` and its
 /// text `lines` of `size` pixels after it, the first line centered on `middle` (`(x, middle)`);
 /// the symbol is centered on all lines. A faded entry takes the opacity of an absent entry. The
@@ -1494,7 +1521,7 @@ fn draw_entry(
             role,
             x + length / 2.0,
             middle,
-            view.base_radius * RING_AREA.sqrt(),
+            panel_ring_radius(view, panel) * if view.adaptive && role == RingRole::Trial { 2f64.sqrt() } else { 1.0 },
         ),
         LegendSymbol::Links { dashed } => write!(
             svg,
@@ -2067,10 +2094,45 @@ fn draw_panel(
         )
         .unwrap();
     }
+    // Cut links at the marker edges. A square uses the larger coordinate change
+    // to find the side reached along the segment.
+    let link = |path: &mut String, a: [f64; 2], b: [f64; 2], radius: f64, square: bool| {
+        let (x, y) = canvas.point(a[0], a[1]);
+        let (u, v) = canvas.point(b[0], b[1]);
+        let (dx, dy) = (u - x, v - y);
+        let length = dx.hypot(dy);
+        if length.is_finite() && length > 2.0 * radius {
+            let from = radius / length;
+            let to = 1.0
+                - if square {
+                    radius / dx.abs().max(dy.abs())
+                } else {
+                    from
+                };
+            if to > from {
+                write!(
+                    path,
+                    "M{:.2},{:.2}L{:.2},{:.2}",
+                    x + from * dx,
+                    y + from * dy,
+                    x + to * dx,
+                    y + to * dy
+                )
+                .unwrap();
+            }
+        }
+    };
     for set in &panel.connectors {
         let mut path = String::new();
         for line in &set.polylines {
-            polyline_path(&mut path, &canvas, line);
+            if view.adaptive
+                && set.role == "crossover trials"
+                && let [a, b] = line.as_slice()
+            {
+                link(&mut path, *a, *b, view.base_radius, false);
+            } else {
+                polyline_path(&mut path, &canvas, line);
+            }
         }
         write!(
             svg,
@@ -2140,12 +2202,22 @@ fn draw_panel(
     }
     svg.push_str("</g><g clip-path=\"url(#data)\">");
     let highlight = &panel.highlight;
+    let ring_radius = panel_ring_radius(view, index);
     let mut path = String::new();
     for line in &highlight.links {
-        polyline_path(&mut path, &canvas, line);
+        if view.adaptive
+            && let [a, b] = line.as_slice()
+        {
+            // Trace each difference through unrelated halos. Stop at its own two rings.
+            let square = highlight.rings.iter().any(|r| r.role == RingRole::Trial);
+            link(&mut path, *a, *b, ring_radius, square);
+        } else {
+            polyline_path(&mut path, &canvas, line);
+        }
     }
+    let mut link_svg = String::new();
     write!(
-        svg,
+        if view.adaptive { &mut link_svg } else { &mut svg },
         "<path class=\"highlight-link\" d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
         hex(HIGHLIGHT_COLOR),
         if highlight.dashed_links { "1.2" } else { "1.87" },
@@ -2162,7 +2234,6 @@ fn draw_panel(
         panel.x_limits.1 - panel.x_limits.0,
         panel.y_limits.1 - panel.y_limits.0,
     ];
-    let ring_radius = view.base_radius * RING_AREA.sqrt();
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
     // A step or a dashed link shorter than a ring diameter lies under the rings at its ends.
     let short = |a: &[f64; 2], b: &[f64; 2]| {
@@ -2204,7 +2275,14 @@ fn draw_panel(
     // thirds of it, but not coincident) merge into one glyph that hides the marks inside, so both
     // shrink to about the marker size.
     let centers: Vec<(f64, f64)> = drawn_rings.iter().map(|(_, p, _)| *p).collect();
-    for (k, (_, at, radius)) in drawn_rings.iter_mut().enumerate() {
+    for (k, (role, at, radius)) in drawn_rings.iter_mut().enumerate() {
+        // The square must enclose all three corners of the traced trial triangle.
+        if view.adaptive {
+            if *role == RingRole::Trial {
+                *radius = ring_radius * 2f64.sqrt();
+            }
+            continue;
+        }
         let crowded = centers.iter().enumerate().any(|(j, p)| {
             let d = (p.0 - at.0).hypot(p.1 - at.1);
             j != k && d > 0.25 * ring_radius && d < 4.0 / 3.0 * ring_radius
@@ -2213,6 +2291,7 @@ fn draw_panel(
             *radius = 0.75 * ring_radius;
         }
     }
+    let mut step_svg = String::new();
     if let Some([start, end]) = highlight.step
         && start.iter().chain(&end).all(|v| v.is_finite())
     {
@@ -2233,15 +2312,19 @@ fn draw_panel(
                 );
             }
         }
-        svg.push_str("<g class=\"highlight-step\">");
-        draw_arrow(&mut svg, from, to, HIGHLIGHT_COLOR, 2.4, 9.0, 1.0);
-        svg.push_str("</g>");
+        let short_step = view.adaptive && length < 3.0 * ring_radius + 10.0;
+        let layer = if short_step { &mut step_svg } else { &mut svg };
+        layer.push_str("<g class=\"highlight-step\">");
+        draw_arrow(layer, from, to, HIGHLIGHT_COLOR, 2.4, 9.0, 1.0);
+        layer.push_str("</g>");
     }
     // Rings, names, notes, and edge marks are not clipped, so a design on a bound keeps them.
     svg.push_str("</g><g>");
     svg.push_str("<g class=\"highlight-ring\">");
     for &(role, (x, y), radius) in &drawn_rings {
-        draw_ring_part(&mut svg, role, x, y, radius, true);
+        if !view.adaptive || !matches!(role, RingRole::Trial | RingRole::Donor) {
+            draw_ring_part(&mut svg, role, x, y, radius, true);
+        }
     }
     svg.push_str("</g>");
     // The markers under a halo are drawn again, so a halo hides no design; the outlines follow.
@@ -2265,11 +2348,31 @@ fn draw_panel(
             }
         }
     }
+    if view.adaptive {
+        // The traced trial must remain visible even if a neighboring trial covers its marker.
+        if let Some(trial) = highlight
+            .rings
+            .iter()
+            .find(|r| r.role == RingRole::Trial && finite(&r.point))
+        {
+            for (layer, style) in panel.layers.iter().zip(styles) {
+                if layer.role.starts_with("trial ") && layer.points.contains(&trial.point) {
+                    let (x, y) = canvas.point(trial.point[0], trial.point[1]);
+                    draw_mark(&mut svg, style, x, y, view.base_radius * style.area.sqrt());
+                }
+            }
+        }
+    }
     svg.push_str("</g><g class=\"highlight-ring\">");
     for &(role, (x, y), radius) in &drawn_rings {
         draw_ring_part(&mut svg, role, x, y, radius, false);
     }
     svg.push_str("</g>");
+    if view.adaptive {
+        write!(svg, "<g clip-path=\"url(#data)\">{link_svg}</g>").unwrap();
+    }
+    // A short adaptive step would disappear under the two marker halos.
+    svg.push_str(&step_svg);
     // The global best lies above the rings, so the ring of a particle on it does not hide it.
     for (layer, style) in panel.layers.iter().zip(styles) {
         if layer.role == "global best position" {
@@ -2313,7 +2416,20 @@ fn draw_panel(
     }
     obstacles.rings = drawn_rings
         .iter()
-        .map(|&(_, (x, y), radius)| [x, y, radius])
+        .map(|&(_, (x, y), radius)| {
+            // Extra clearance gives isolated marks a visible leader. At overlapping
+            // rings it would hide the neighbor from the leader collision check.
+            let isolated = centers.iter().all(|&(u, v)| {
+                let distance = (x - u).hypot(y - v);
+                distance == 0.0 || distance >= 2.0 * radius
+            });
+            let clearance = if view.adaptive && isolated {
+                radius.max(view.base_radius * RING_AREA.sqrt())
+            } else {
+                radius
+            };
+            [x, y, clearance]
+        })
         .collect();
     let polyline = |out: &mut Vec<(f64, f64)>, line: &[[f64; 2]]| {
         for pair in line.windows(2) {
@@ -2363,20 +2479,32 @@ fn draw_panel(
     let mut named: Vec<([f64; 2], RingNames)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
-        match named.iter_mut().find(|(p, _)| overlap(p, &ring.point)) {
+        match named.iter_mut().find(|(p, _)| {
+            if view.adaptive {
+                *p == ring.point
+            } else {
+                overlap(p, &ring.point)
+            }
+        }) {
             Some((_, names)) => names.push((name.clone(), ring.role)),
             None => named.push((ring.point, vec![(name.clone(), ring.role)])),
         }
     }
-    // The donor panel of differential evolution rings x_r1, x_r2, x_r3 (members, in this order)
-    // and the donor.
-    let ring_of = |role: RingRole| {
-        highlight
-            .rings
+    // Separate leaders cannot distinguish a donor and a trial less than a few pixels apart.
+    if view.adaptive
+        && let Some(donor) = named
             .iter()
-            .find(|ring| ring.role == role && finite(&ring.point))
-            .map(|ring| ring.point)
-    };
+            .position(|(_, roles)| matches!(roles.as_slice(), [(_, RingRole::Donor)]))
+        && let Some(trial) = named
+            .iter()
+            .position(|(_, roles)| matches!(roles.as_slice(), [(_, RingRole::Trial)]))
+    {
+        let (a, b) = (at(&named[donor].0), at(&named[trial].0));
+        if (a.0 - b.0).hypot(a.1 - b.1) <= 2.0 {
+            named[trial].1[0].0 = "donor ≠ trial".into();
+            named.remove(donor);
+        }
+    }
     // A stack count at a named ring is the last line of that name, so the two labels of one
     // point do not compete for space. A count breaks after its comma when it is wide.
     let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
@@ -2408,24 +2536,34 @@ fn draw_panel(
             .iter()
             .map(|(name, role)| (*role, name.clone()))
             .collect();
-        let mut name = join_names(&parts);
+        let mut name = if view.adaptive {
+            parts.join(if view.names.len() == 2 { " = " } else { " / " })
+        } else {
+            join_names(&parts)
+        };
         let mut forms = text_forms(&name);
-        if let (Some(base), Some(donor)) = (ring_of(RingRole::Member), ring_of(RingRole::Donor))
+        if view.data.stage == PopulationStage::DifferentialEvolution
+            && let Some([base, donor]) = highlight.step
+            && finite(&base)
+            && finite(&donor)
             && overlap(&base, &donor)
-            && overlap(point_data, &donor)
+            && if view.adaptive {
+                *point_data == donor
+            } else {
+                overlap(point_data, &donor)
+            }
         {
-            // A donor ring on its base member x_r1 hides the step arrow, so the name gives the
-            // step from x_r1 to the donor vector in the two panel coordinates. Its two-line form
-            // keeps the step whole.
+            // A short step can start at the target or r1. Keep all coincident names.
             let step = format!(
                 "step ({}, {})",
                 signed(donor[0] - base[0]),
                 signed(donor[1] - base[1])
             );
-            name = format!("r1, donor: {step}");
+            let prefix = format!("{name}:");
+            name = format!("{prefix} {step}");
             own = vec![(names[0].1, name.clone())];
             step_label = Some((index, name.clone()));
-            forms = vec![vec![name.clone()], vec!["r1, donor:".to_string(), step]];
+            forms = vec![vec![name.clone()], vec![prefix, step]];
         }
         if joined == Some(index) {
             joined_alone = Some((forms.clone(), own.clone()));
@@ -2620,7 +2758,9 @@ fn draw_panel(
         // The leader runs from the ring edge to the nearest point of the text box.
         let radius = drawn_rings
             .iter()
-            .find(|(_, p, _)| (p.0 - point.0).hypot(p.1 - point.1) <= 2.0)
+            .find(|(_, p, _)| {
+                *p == point || (!view.adaptive && (p.0 - point.0).hypot(p.1 - point.1) <= 2.0)
+            })
             .map_or(ring_radius, |(_, _, r)| *r);
         if length > radius + 2.0 {
             write!(

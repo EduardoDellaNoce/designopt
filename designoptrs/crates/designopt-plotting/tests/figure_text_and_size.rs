@@ -299,6 +299,7 @@ fn text_size_options_reach_each_text_category() {
     ];
     let donors = start.mapv(|v| 0.75 * v);
     let trials = start.mapv(|v| v / 2.0);
+    let sources = array![[1, 2, 3], [2, 3, 4], [3, 4, 0], [4, 0, 1], [0, 1, 2]];
     let history = PopulationStageHistory {
         lower: lower.view(),
         upper: upper.view(),
@@ -307,7 +308,12 @@ fn text_size_options_reach_each_text_category() {
         records: vec![PopulationStageRecord::DifferentialEvolution {
             iteration: 1,
             starting_population: start.view(),
-            donor_indices: &[[1, 2, 3], [2, 3, 4], [3, 4, 0], [4, 0, 1], [0, 1, 2]],
+            donor_indices: sources.view(),
+            strategy_indices: None,
+            starting_best_index: None,
+            donor_coordinates: None,
+            forced_coordinates: None,
+            adaptation: None,
             donor_vectors: donors.view(),
             trial_vectors: trials.view(),
             accepted: &[true, false, true, false, true],

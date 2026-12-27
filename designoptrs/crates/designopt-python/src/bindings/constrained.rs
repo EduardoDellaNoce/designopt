@@ -5,15 +5,37 @@ use super::{
 };
 use designopt_core::{DesignOptError, Result};
 use designopt_point::PatternSearchOptions;
+use designopt_point::cobyqa::{CobyqaOptions, cobyqa};
+use designopt_point::constrained::barrier::MuStrategy;
+use designopt_point::constrained::feasible_directions::{
+    FeasibleDirectionsOptions, FeasibleDirectionsVariant, feasible_directions_with_callbacks,
+};
+use designopt_point::constrained::gradient_projection::{
+    GradientProjectionOptions, gradient_projection_with_callbacks,
+};
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
     DifferenceScheme, FeasibleStartOptions, FeasibleStartResult, InnerDifferentialEvolution,
-    MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions,
-    SlpOptions, SqpCurvaturePolicy, SqpHessian, SqpOptions, StationarityOptions,
+    MmaApproximation, MmaGlobalization, MovingAsymptotesOptions, NonlinearConstraints,
+    PenaltyFunction, PenaltyMode, PenaltyOptions, SlpOptions, SqpCurvaturePolicy, SqpHessian,
+    SqpOptions, StationarityOptions,
+};
+use designopt_point::filter_sqp::{FilterSqpOptions, filter_sqp_with_callbacks};
+use designopt_point::generalized_reduced_gradient::{
+    GeneralizedReducedGradientOptions, generalized_reduced_gradient_with_callbacks,
 };
 use designopt_point::gradient_methods::GradientMethodOptions;
+use designopt_point::interior_point::{
+    InteriorPointHessian, InteriorPointOptions, interior_point_with_callbacks,
+};
 use designopt_point::merit::EvaluationOptions;
+use designopt_point::reduced_hessian_sqp::{
+    ReducedHessianSqpOptions, reduced_hessian_sqp_with_callbacks,
+};
+use designopt_point::trust_region_sqp::{
+    TrustRegionSqpHessian, TrustRegionSqpOptions, trust_region_sqp_with_callbacks,
+};
 use ndarray::{Array1, ArrayView1};
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::PyValueError;
@@ -92,6 +114,15 @@ fn differential_evolution_inner(
                 value.cast::<PyDict>()?,
                 &mut settings.options.population,
             )?,
+            "control" => {
+                settings.options.control = super::population::differential_control(&value)?
+            }
+            "learning_period" => {
+                settings.options.learning_period = super::scalars::checked_extract(&value)?
+            }
+            "retain_adaptation" => {
+                settings.options.retain_adaptation = super::scalars::checked_extract(&value)?
+            }
             "mutation_factor" => {
                 settings.options.mutation_factor = super::scalars::checked_extract(&value)?
             }
@@ -326,6 +357,306 @@ macro_rules! sweep_option {
             _ => false,
         }
     };
+}
+
+/// Both feasible-step methods require a stationarity check and use one absolute tolerance.
+macro_rules! feasible_step_option {
+    ($options:expr, $method:literal, $name:expr, $value:expr) => {
+        match $name {
+            "common" => {}
+            "tolerance" => $options.tolerance = super::scalars::checked_extract($value)?,
+            "stationarity" => {
+                if $value.is_none() {
+                    return Err(PyValueError::new_err(
+                        "stationarity must be a settings dictionary",
+                    ));
+                }
+                $options.stationarity = stationarity_options($value.cast::<PyDict>()?)?;
+            }
+            "typical_x" => {
+                $options.typical_x =
+                    super::optimization_utilities::coordinate_control($value, "typical_x")?
+            }
+            "use_relative_step_size" => {
+                $options.use_relative_step_size = super::scalars::checked_extract($value)?
+            }
+            "evaluation_batch_size" => {
+                $options.evaluation_batch_size = super::scalars::checked_extract($value)?
+            }
+            "gradient_relative_points" => {
+                $options.gradient_relative_points =
+                    super::optimization_utilities::relative_points($value)?
+            }
+            "jacobian_relative_points" => {
+                $options.jacobian_relative_points =
+                    super::optimization_utilities::relative_points($value)?
+            }
+            "retain_derivatives" => {
+                $options.retain_derivatives = super::scalars::checked_extract($value)?
+            }
+            "retain_evaluations" => {
+                $options.retain_evaluations = super::scalars::checked_extract($value)?
+            }
+            other => return Err(unknown_option($method, other)),
+        }
+    };
+}
+
+/// Read direction-search controls and preserve the solver's simplex history default.
+pub(super) fn feasible_directions_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<FeasibleDirectionsOptions> {
+    let mut options = FeasibleDirectionsOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "variant" => {
+                let name: String = value.extract()?;
+                options.variant = FeasibleDirectionsVariant::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "variant",
+                        &name,
+                        &FeasibleDirectionsVariant::ALL.map(FeasibleDirectionsVariant::as_str),
+                    ))
+                })?;
+            }
+            "push_off_factors" => {
+                options.push_off_factors = if value.is_none() {
+                    None
+                } else {
+                    Some(super::optimization_utilities::coordinate_control(
+                        value,
+                        "push_off_factors",
+                    )?)
+                };
+            }
+            "initial_epsilon" => options.initial_epsilon = super::scalars::checked_extract(value)?,
+            "simplex_options" => {
+                options.simplex_options = super::programming::simplex_options(
+                    Some(value.cast::<PyDict>()?),
+                    options.simplex_options,
+                )?
+            }
+            "initial_step_size" => {
+                options.initial_step_size = super::scalars::checked_extract(value)?
+            }
+            "max_line_search_iterations" => {
+                options.max_line_search_iterations = super::scalars::checked_extract(value)?
+            }
+            "retain_derivative_records" => {
+                options.retain_derivative_records = super::scalars::checked_extract(value)?
+            }
+            other => feasible_step_option!(options, "feasible-directions", other, value),
+        }
+    }
+    Ok(options)
+}
+
+/// Read projection, backtracking and restoration limits over the native defaults.
+pub(super) fn gradient_projection_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<GradientProjectionOptions> {
+    let mut options = GradientProjectionOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "active_tolerance" => {
+                options.active_tolerance = super::scalars::checked_extract(value)?
+            }
+            "initial_step" => options.initial_step = super::scalars::checked_extract(value)?,
+            "max_backtracks" => options.max_backtracks = super::scalars::checked_extract(value)?,
+            "max_restorations" => {
+                options.max_restorations = super::scalars::checked_extract(value)?
+            }
+            other => feasible_step_option!(options, "gradient-projection", other, value),
+        }
+    }
+    Ok(options)
+}
+
+/// Primal-dual interior point with a logarithmic barrier.
+pub(super) fn interior_point_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<InteriorPointOptions> {
+    let mut options = InteriorPointOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "mu_strategy" => {
+                options.mu_strategy = MuStrategy::from_name(&value.extract::<String>()?)
+                    .ok_or_else(|| PyValueError::new_err("invalid interior-point mu_strategy"))?
+            }
+            "initial_mu" => options.initial_mu = super::scalars::checked_extract(value)?,
+            "hessian" => {
+                options.hessian = InteriorPointHessian::from_name(&value.extract::<String>()?)
+                    .ok_or_else(|| PyValueError::new_err("invalid interior-point hessian"))?
+            }
+            "memory" => options.memory = super::scalars::checked_extract(value)?,
+            "bound_push" => options.bound_push = super::scalars::checked_extract(value)?,
+            "constraint_tolerance" => {
+                options.constraint_tolerance = super::scalars::checked_extract(value)?
+            }
+            "complementarity_tolerance" => {
+                options.complementarity_tolerance = super::scalars::checked_extract(value)?
+            }
+            "hessian_step" => options.hessian_step = super::scalars::checked_extract(value)?,
+            "hessian_relative_points" => {
+                options.hessian_relative_points =
+                    super::optimization_utilities::relative_points(value)?
+            }
+            "two_probe_mixed_derivatives" => {
+                options.two_probe_mixed_derivatives = super::scalars::checked_extract(value)?
+            }
+            other => feasible_step_option!(options, "interior-point", other, value),
+        }
+    }
+    Ok(options)
+}
+
+/// Trust-region sequential quadratic programming with normal and tangential steps.
+pub(super) fn trust_region_sqp_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<TrustRegionSqpOptions> {
+    let mut options = TrustRegionSqpOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "mu_strategy" => {
+                options.mu_strategy = MuStrategy::from_name(&value.extract::<String>()?)
+                    .ok_or_else(|| PyValueError::new_err("invalid trust-region-sqp mu_strategy"))?
+            }
+            "initial_mu" => options.initial_mu = super::scalars::checked_extract(value)?,
+            "hessian" => {
+                options.hessian = TrustRegionSqpHessian::from_name(&value.extract::<String>()?)
+                    .ok_or_else(|| PyValueError::new_err("invalid trust-region-sqp hessian"))?
+            }
+            "initial_radius" => options.initial_radius = super::scalars::checked_extract(value)?,
+            "minimum_radius" => options.minimum_radius = super::scalars::checked_extract(value)?,
+            "maximum_radius" => options.maximum_radius = super::scalars::checked_extract(value)?,
+            "bound_push" => options.bound_push = super::scalars::checked_extract(value)?,
+            "constraint_tolerance" => {
+                options.constraint_tolerance = super::scalars::checked_extract(value)?
+            }
+            "complementarity_tolerance" => {
+                options.complementarity_tolerance = super::scalars::checked_extract(value)?
+            }
+            "hessian_step" => options.hessian_step = super::scalars::checked_extract(value)?,
+            "hessian_relative_points" => {
+                options.hessian_relative_points =
+                    super::optimization_utilities::relative_points(value)?
+            }
+            "two_probe_mixed_derivatives" => {
+                options.two_probe_mixed_derivatives = super::scalars::checked_extract(value)?
+            }
+            other => feasible_step_option!(options, "trust-region-sqp", other, value),
+        }
+    }
+    Ok(options)
+}
+
+/// Filter acceptance by constraint violation or objective improvement.
+pub(super) fn filter_sqp_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<FilterSqpOptions> {
+    let mut options = FilterSqpOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "initial_radius" => options.initial_radius = super::scalars::checked_extract(value)?,
+            "minimum_radius" => options.minimum_radius = super::scalars::checked_extract(value)?,
+            "maximum_radius" => options.maximum_radius = super::scalars::checked_extract(value)?,
+            "violation_reduction" => {
+                options.violation_reduction = super::scalars::checked_extract(value)?
+            }
+            "objective_margin" => {
+                options.objective_margin = super::scalars::checked_extract(value)?
+            }
+            "sigma" => options.sigma = super::scalars::checked_extract(value)?,
+            "quadratic_program_options" => {
+                options.quadratic_program_options =
+                    super::programming::active_set_options(Some(value.cast::<PyDict>()?))?
+            }
+            other => feasible_step_option!(options, "filter-sqp", other, value),
+        }
+    }
+    Ok(options)
+}
+
+/// Reduced-Hessian sequential quadratic programming with a dense working basis.
+pub(super) fn reduced_hessian_sqp_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<ReducedHessianSqpOptions> {
+    let mut options = ReducedHessianSqpOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "memory" => options.memory = super::scalars::checked_extract(value)?,
+            "elastic_weight" => options.elastic_weight = super::scalars::checked_extract(value)?,
+            "max_qp_iterations" => {
+                options.max_qp_iterations = super::scalars::checked_extract(value)?
+            }
+            "max_backtracks" => options.max_backtracks = super::scalars::checked_extract(value)?,
+            other => feasible_step_option!(options, "reduced-hessian-sqp", other, value),
+        }
+    }
+    Ok(options)
+}
+
+/// Generalized reduced gradient with Newton restoration.
+pub(super) fn generalized_reduced_gradient_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<GeneralizedReducedGradientOptions> {
+    let mut options = GeneralizedReducedGradientOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "newton_tolerance" => {
+                options.newton_tolerance = super::scalars::checked_extract(value)?
+            }
+            "initial_step" => options.initial_step = super::scalars::checked_extract(value)?,
+            "max_backtracks" => options.max_backtracks = super::scalars::checked_extract(value)?,
+            "max_restorations" => {
+                options.max_restorations = super::scalars::checked_extract(value)?
+            }
+            other => feasible_step_option!(options, "generalized-reduced-gradient", other, value),
+        }
+    }
+    Ok(options)
 }
 
 /// Return the `ValueError` of a key that the selected constrained method does not read.
@@ -568,6 +899,29 @@ pub(super) fn moving_options(
                 options.asymptote_distance_bounds = super::scalars::checked_extract(value)?
             }
             "raa0" => options.raa0 = super::scalars::checked_extract(value)?,
+            "approximation" => {
+                let name: String = value.extract()?;
+                options.approximation = MmaApproximation::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "approximation",
+                        &name,
+                        &MmaApproximation::ALL.map(MmaApproximation::as_str),
+                    ))
+                })?;
+            }
+            "globalization" => {
+                let name: String = value.extract()?;
+                options.globalization = MmaGlobalization::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "globalization",
+                        &name,
+                        &MmaGlobalization::ALL.map(MmaGlobalization::as_str),
+                    ))
+                })?;
+            }
+            "max_inner_iterations" => {
+                options.max_inner_iterations = super::scalars::checked_extract(value)?
+            }
             "artificial_linear_cost" => {
                 options.artificial_linear_cost = super::scalars::checked_extract(value)?
             }
@@ -867,30 +1221,6 @@ pub(super) fn gradient_constraints<'a>(
     Ok((Some(constraints), evaluation))
 }
 
-/// Copy a line search record with every retained trial.
-fn line_search_to_python<'py>(
-    py: Python<'py>,
-    search: &designopt_point::LineSearchResult,
-) -> PyResult<Bound<'py, PyDict>> {
-    let data = PyDict::new(py);
-    data.set_item("step_size", search.step_size)?;
-    data.set_item("converged", search.converged)?;
-    data.set_item("n_trials", search.n_trials)?;
-    let history = PyList::empty(py);
-    for row in &search.iterations {
-        let entry = PyDict::new(py);
-        entry.set_item("iteration", row.iteration)?;
-        entry.set_item("phase", row.phase.as_str())?;
-        entry.set_item("step_size", row.step_size)?;
-        entry.set_item("point", row.point.clone().into_pyarray(py))?;
-        entry.set_item("objective_value", row.objective_value)?;
-        entry.set_item("working_interval", row.working_interval)?;
-        history.append(entry)?;
-    }
-    data.set_item("iterations", history)?;
-    Ok(data)
-}
-
 /// Copy one outer iteration record, with the nested method record when it is available.
 fn iteration_to_python<'py>(
     py: Python<'py>,
@@ -963,7 +1293,7 @@ fn iteration_to_python<'py>(
                 "line_search",
                 r.line_search
                     .as_ref()
-                    .map(|search| line_search_to_python(py, search))
+                    .map(|search| super::point::line_search_to_python(py, search))
                     .transpose()?,
             )?;
             d.set_item(
@@ -1044,6 +1374,17 @@ fn iteration_to_python<'py>(
         .map(|record| -> PyResult<_> {
             let data = PyDict::new(py);
             data.set_item("free_coordinates", &record.free_coordinates)?;
+            data.set_item("objective_change", record.objective_change)?;
+            data.set_item("feasible", record.feasible)?;
+            data.set_item("inner_iterations", record.inner_iterations)?;
+            data.set_item("monotonicity_verified", record.monotonicity_verified)?;
+            data.set_item(
+                "rho",
+                record
+                    .rho
+                    .as_ref()
+                    .map(|matrix| matrix.to_owned().into_pyarray(py)),
+            )?;
             data.set_item(
                 "matching_point",
                 record.matching_point.to_owned().into_pyarray(py),
@@ -1078,6 +1419,58 @@ fn iteration_to_python<'py>(
         })
         .transpose()?;
     item.set_item("moving_asymptotes", moving)?;
+    let directions = record
+        .feasible_directions
+        .as_ref()
+        .map(|step| -> PyResult<_> {
+            let data = super::point_records::record(py, step, &["evaluation"])?;
+            data.set_item(
+                "evaluation",
+                super::point_records::optional_evaluation(py, step.evaluation.as_ref())?,
+            )?;
+            Ok(data)
+        })
+        .transpose()?;
+    item.set_item("feasible_directions", directions)?;
+    let projection = record
+        .gradient_projection
+        .as_ref()
+        .map(|step| -> PyResult<_> {
+            let data = super::point_records::record(py, step, &["evaluation"])?;
+            data.set_item(
+                "evaluation",
+                super::point_records::optional_evaluation(py, step.evaluation.as_ref())?,
+            )?;
+            Ok(data)
+        })
+        .transpose()?;
+    item.set_item("gradient_projection", projection)?;
+    let diagnostics = record
+        .diagnostics
+        .as_deref()
+        .map(|step| -> PyResult<_> {
+            use designopt_point::constrained::ConstrainedDiagnostics;
+            let evaluation = match step {
+                ConstrainedDiagnostics::InteriorPoint(step) => step.evaluation.as_ref(),
+                ConstrainedDiagnostics::TrustRegionSqp(step) => step.evaluation.as_ref(),
+                ConstrainedDiagnostics::FilterSqp(step) => step.evaluation.as_ref(),
+                ConstrainedDiagnostics::ReducedHessianSqp(step) => step.evaluation.as_ref(),
+                ConstrainedDiagnostics::GeneralizedReducedGradient(step) => {
+                    step.evaluation.as_ref()
+                }
+                ConstrainedDiagnostics::Cobyqa(step) => {
+                    return super::point_records::record(py, step, &[]);
+                }
+            };
+            let data = super::point_records::record(py, step, &["evaluation"])?;
+            data.set_item(
+                "evaluation",
+                super::point_records::optional_evaluation(py, evaluation)?,
+            )?;
+            Ok(data)
+        })
+        .transpose()?;
+    item.set_item("diagnostics", diagnostics)?;
     item.set_item(
         "augmented_lagrangian",
         record
@@ -1146,7 +1539,39 @@ pub(super) fn result_to_python<'py>(
         .transpose()?;
     item.set_item("observation_witness", witness)?;
     item.set_item("initial_objective_value", result.initial_objective_value)?;
+    item.set_item(
+        "barrier_kkt",
+        result
+            .barrier_kkt
+            .as_ref()
+            .map(|kkt| super::point_records::record(py, kkt, &[]))
+            .transpose()?,
+    )?;
+    item.set_item(
+        "filter_sqp_kkt",
+        result
+            .filter_sqp_kkt
+            .as_ref()
+            .map(|kkt| super::point_records::record(py, kkt, &[]))
+            .transpose()?,
+    )?;
+    let entries = PyList::empty(py);
+    for entry in &result.filter_entries {
+        entries.append(super::point_records::record(py, entry, &[])?)?;
+    }
+    item.set_item("filter_entries", entries)?;
+    item.set_item("restoration_count", result.restoration_count)?;
+    item.set_item("radius", result.radius)?;
+    item.set_item("reduction_ratio", result.reduction_ratio)?;
     item.set_item("stationarity_threshold", result.stationarity_threshold)?;
+    item.set_item(
+        "kkt",
+        result
+            .kkt
+            .as_ref()
+            .map(|kkt| super::point_records::record(py, kkt, &[]))
+            .transpose()?,
+    )?;
     item.set_item(
         "curvature_modification_count",
         result.curvature_modification_count,
@@ -1208,6 +1633,14 @@ pub(super) fn result_to_python<'py>(
 
 /// The constrained method names, matched under the rule of `designopt_core::choice_names`.
 const CONSTRAINED_METHOD_NAMES: &[&str] = &[
+    "feasible-directions",
+    "interior-point",
+    "trust-region-sqp",
+    "filter-sqp",
+    "reduced-hessian-sqp",
+    "generalized-reduced-gradient",
+    "cobyqa",
+    "gradient-projection",
     "slp",
     "sqp",
     "mma",
@@ -1219,24 +1652,37 @@ const CONSTRAINED_METHOD_NAMES: &[&str] = &[
 /// Minimize a scalar objective subject to nonlinear constraints and bounds.
 ///
 /// Parameters:
-/// - `method`: "slp", "sqp", "mma", "augmented-lagrangian", "penalty", or "barrier".
+/// - `method`: "slp", "sqp", "mma", "augmented-lagrangian", "penalty", "barrier",
+///   "feasible-directions", "gradient-projection", "interior-point", "trust-region-sqp",
+///   "filter-sqp", "reduced-hessian-sqp", "generalized-reduced-gradient" or "cobyqa".
 /// - `objective(x)` returns a scalar; `constraints(x)` returns `ConstraintResiduals`. Each receives a copy of
 ///   the point. With `vectorized=True`, both receive a 2-D array of design rows: the objective returns one
 ///   value per row, and the constraints return one `ConstraintResiduals` per row.
-/// - `initial_point` and `bounds`: the start and the finite box.
+///   The last eight methods accept None for bounds alone. Feasible directions accepts only inequalities.
+///   Feasible directions and gradient projection accept only gradient and Jacobian providers.
+///   Their iteration records include `feasible_directions`
+///   or `gradient_projection`. Projection also returns final multiplier evidence in `kkt` when available.
+/// - `initial_point` and `bounds`: the start and the box of allowed designs.
 /// - `inequality_tolerances` and `equality_tolerances` fix the residual counts. Without both, every residual
 ///   of the first counted evaluation gets the tolerance 1e-6.
 /// - `nonfinite_policy`: "error" (default) or "reject". A positive-infinity objective or residual always
 ///   rejects the design.
 /// - `options`: a `common` dictionary of the controls that every method reads, plus the keys of the method.
 ///   An omitted key keeps the default of the method. A key that the method does not read raises
-///   `ValueError`.
+///   `ValueError`. For MMA, `globalization="conservative"` retries underestimated rows up to
+///   `max_inner_iterations` times (default 30). The default `"none"` solves one subproblem.
+///   MMA uses reciprocal terms by default. `approximation="quadratic"` requires
+///   `globalization="conservative"` and uses a projected Newton solve of the dual.
+///   The iteration's `moving_asymptotes` record contains the original objective change, feasibility,
+///   retry count, curvature parameters (`rho`) and cumulative monotonicity evidence.
 /// - `progress(record)` receives each outer iteration; True stops the run.
 /// - `callbacks`: optional `gradient`, `jacobian`, `hessian`, `hessian_model` ("lagrangian" or "objective"),
-///   `linear_solver`, `quadratic_solver`, `line_search`, `move_limits`, `convergence`,
+///   `lagrangian_hessian`, `linear_solver`, `quadratic_solver`, `line_search`, `move_limits`, `convergence`,
 ///   `convergence_tolerance`, `inner_optimizer`, `penalty_update`, and `mma_solver`. A derivative provider
 ///   returns its array, or is a generator that yields points and receives their counted values. A hook that
-///   the method does not use raises `ValueError`. The native code checks every custom result.
+///   the method does not use raises `ValueError`. For interior-point and trust-region-sqp,
+///   `lagrangian_hessian(x, inequality_multipliers, equality_multipliers)` returns the dense
+///   Hessian of the Lagrangian when `hessian="exact"`.
 ///
 /// Returns the original objective and residuals at the end point, the stationarity and complementarity
 /// checks, the counts, and the optional history. Success of the inner solver alone never makes the
@@ -1274,6 +1720,14 @@ fn optimize_constrained<'py>(
     // Each reader starts from the native default of the selected method and rejects a key that the method
     // does not read.
     enum MethodOptions {
+        FeasibleDirections(FeasibleDirectionsOptions),
+        InteriorPoint(InteriorPointOptions),
+        TrustRegionSqp(TrustRegionSqpOptions),
+        FilterSqp(FilterSqpOptions),
+        ReducedHessianSqp(ReducedHessianSqpOptions),
+        GeneralizedReducedGradient(GeneralizedReducedGradientOptions),
+        Cobyqa(CobyqaOptions),
+        GradientProjection(GradientProjectionOptions),
         AugmentedLagrangian(AugmentedLagrangianOptions),
         Slp(SlpOptions),
         Sqp(SqpOptions),
@@ -1281,6 +1735,26 @@ fn optimize_constrained<'py>(
         Penalty(PenaltyOptions),
     }
     let settings = match method {
+        "feasible-directions" => {
+            MethodOptions::FeasibleDirections(feasible_directions_options(options)?)
+        }
+        "interior-point" => MethodOptions::InteriorPoint(interior_point_options(options)?),
+        "trust-region-sqp" => MethodOptions::TrustRegionSqp(trust_region_sqp_options(options)?),
+        "filter-sqp" => MethodOptions::FilterSqp(filter_sqp_options(options)?),
+        "reduced-hessian-sqp" => {
+            MethodOptions::ReducedHessianSqp(reduced_hessian_sqp_options(options)?)
+        }
+        "generalized-reduced-gradient" => MethodOptions::GeneralizedReducedGradient(
+            generalized_reduced_gradient_options(options)?,
+        ),
+        "cobyqa" => MethodOptions::Cobyqa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::cobyqa_options,
+        )?),
+        "gradient-projection" => {
+            MethodOptions::GradientProjection(gradient_projection_options(options)?)
+        }
         "augmented-lagrangian" => MethodOptions::AugmentedLagrangian(augmented_options(options)?),
         "slp" => MethodOptions::Slp(slp_options(options)?),
         "sqp" => MethodOptions::Sqp(sqp_options(options)?),
@@ -1319,15 +1793,39 @@ fn optimize_constrained<'py>(
             }
         }
     };
-    let mut constraints = super::constrained::apply_nonfinite_policy(
+    let mut empty =
+        |_: ArrayView1<'_, f64>| ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0));
+    let nonlinear = if constraints.is_none() {
+        if !matches!(
+            method,
+            "feasible-directions"
+                | "gradient-projection"
+                | "interior-point"
+                | "trust-region-sqp"
+                | "filter-sqp"
+                | "reduced-hessian-sqp"
+                | "generalized-reduced-gradient"
+                | "cobyqa"
+        ) {
+            return Err(PyValueError::new_err(format!(
+                "{method} requires a constraints callback"
+            )));
+        }
+        if inequality_tolerances.is_some() || equality_tolerances.is_some() {
+            return Err(PyValueError::new_err(
+                "nonlinear tolerances require a constraints callback",
+            ));
+        }
+        NonlinearConstraints::bound_only(&mut empty)
+    } else {
         NonlinearConstraints::with_optional_tolerances(
             &mut residuals,
             inequality_tolerances.map(|array| array.0),
             equality_tolerances.map(|array| array.0),
         )
-        .map_err(native_error)?,
-        nonfinite_policy,
-    )?;
+        .map_err(native_error)?
+    };
+    let mut constraints = apply_nonfinite_policy(nonlinear, nonfinite_policy)?;
     let progress = if progress.is_some() {
         Some(&mut observer as &mut designopt_point::constrained::ConstrainedProgressCallback<'_>)
     } else {
@@ -1339,6 +1837,79 @@ fn optimize_constrained<'py>(
         &bounds,
         &errors,
         |callbacks| match &settings {
+            MethodOptions::FeasibleDirections(options) => feasible_directions_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
+            MethodOptions::InteriorPoint(options) => interior_point_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
+            MethodOptions::TrustRegionSqp(options) => trust_region_sqp_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
+            MethodOptions::FilterSqp(options) => filter_sqp_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
+            MethodOptions::ReducedHessianSqp(options) => reduced_hessian_sqp_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
+            MethodOptions::GeneralizedReducedGradient(options) => {
+                generalized_reduced_gradient_with_callbacks(
+                    &mut scalar,
+                    initial_point.as_array(),
+                    &bounds,
+                    &mut constraints,
+                    options,
+                    callbacks,
+                    progress,
+                )
+            }
+            MethodOptions::Cobyqa(options) => cobyqa(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                progress,
+            ),
+            MethodOptions::GradientProjection(options) => gradient_projection_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
             MethodOptions::AugmentedLagrangian(options) => {
                 designopt_point::constrained::augmented_lagrangian_with_callbacks(
                     &mut scalar,

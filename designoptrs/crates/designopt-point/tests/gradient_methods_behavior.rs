@@ -6,8 +6,9 @@
 use designopt_core::Result;
 use designopt_point::OptimizationStatus;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
-    conjugate_gradient, modified_newton, quasi_newton, steepest_descent,
+    ConjugateGradientOptions, GradientCallbacks, GradientMethod, LocalOptions,
+    ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient, modified_newton, quasi_newton,
+    steepest_descent,
 };
 use designopt_point::{PointBounds, RowBatchObjective};
 use ndarray::{ArrayView1, array};
@@ -51,7 +52,10 @@ fn native_gradient_methods_solve_a_bounded_quadratic() -> Result<()> {
                 &mut objective,
                 initial.view(),
                 &bounds,
-                &options,
+                &ConjugateGradientOptions {
+                    local: options,
+                    ..Default::default()
+                },
                 callbacks,
                 None,
             )?,

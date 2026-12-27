@@ -1,0 +1,455 @@
+{
+  "description": "PatternSearchOptions and pattern_search on sum(x**2), with 0.5 - x[0] <= 0 at zero tolerance only in barrier. Compare OrthoMADS frames, barrier centers, resolution, budget and validation exactly. Scaling uses powers of two.",
+  "cases": [
+    {
+      "name": "refinement",
+      "initial_design": [
+        0,
+        3,
+        0
+      ],
+      "lower": [
+        -1,
+        3,
+        -1
+      ],
+      "upper": [
+        1,
+        3,
+        1
+      ],
+      "options": {
+        "poll": "orthomads",
+        "initial_mesh_size": 0.25,
+        "max_iterations": 4
+      },
+      "evaluation_budget": 100,
+      "point": [
+        0.0,
+        3.0,
+        0.0
+      ],
+      "objective_value": 9.0,
+      "status": "max_iterations",
+      "success": false,
+      "counts": {
+        "objective": 17,
+        "constraints": 0
+      },
+      "history": [
+        {
+          "mesh_size": 0.25,
+          "frame_size": 0.25,
+          "h_max": {
+            "state": "unavailable"
+          },
+          "infeasible_point": {
+            "state": "unavailable"
+          },
+          "accepted": [
+            false,
+            false,
+            false,
+            false
+          ],
+          "poll_points": [
+            [
+              0.5,
+              3.0,
+              0.0
+            ],
+            [
+              0.0,
+              3.0,
+              -0.5
+            ],
+            [
+              -0.5,
+              3.0,
+              0.0
+            ],
+            [
+              0.0,
+              3.0,
+              0.5
+            ]
+          ]
+        },
+        {
+          "mesh_size": 0.0625,
+          "frame_size": 0.125,
+          "h_max": {
+            "state": "unavailable"
+          },
+          "infeasible_point": {
+            "state": "unavailable"
+          },
+          "accepted": [
+            false,
+            false,
+            false,
+            false
+          ],
+          "poll_points": [
+            [
+              -0.125,
+              3.0,
+              0.0
+            ],
+            [
+              0.0,
+              3.0,
+              0.125
+            ],
+            [
+              0.125,
+              3.0,
+              0.0
+            ],
+            [
+              0.0,
+              3.0,
+              -0.125
+            ]
+          ]
+        },
+        {
+          "mesh_size": 0.015625,
+          "frame_size": 0.0625,
+          "h_max": {
+            "state": "unavailable"
+          },
+          "infeasible_point": {
+            "state": "unavailable"
+          },
+          "accepted": [
+            false,
+            false,
+            false,
+            false
+          ],
+          "poll_points": [
+            [
+              0.0,
+              3.0,
+              -0.0625
+            ],
+            [
+              -0.0625,
+              3.0,
+              0.0
+            ],
+            [
+              0.0,
+              3.0,
+              0.0625
+            ],
+            [
+              0.0625,
+              3.0,
+              0.0
+            ]
+          ]
+        },
+        {
+          "mesh_size": 0.00390625,
+          "frame_size": 0.03125,
+          "h_max": {
+            "state": "unavailable"
+          },
+          "infeasible_point": {
+            "state": "unavailable"
+          },
+          "accepted": [
+            false,
+            false,
+            false,
+            false
+          ],
+          "poll_points": [
+            [
+              0.0234375,
+              3.0,
+              -0.03125
+            ],
+            [
+              -0.03125,
+              3.0,
+              -0.0234375
+            ],
+            [
+              -0.0234375,
+              3.0,
+              0.03125
+            ],
+            [
+              0.03125,
+              3.0,
+              0.0234375
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "barrier",
+      "initial_design": [
+        0
+      ],
+      "lower": [
+        0
+      ],
+      "upper": [
+        1
+      ],
+      "options": {
+        "poll": "orthomads",
+        "constraint_handling": "progressive-barrier",
+        "initial_mesh_size": 0.125,
+        "max_iterations": 5,
+        "complete_poll": true
+      },
+      "evaluation_budget": 100,
+      "point": [
+        0.5
+      ],
+      "objective_value": 0.25,
+      "status": "max_iterations",
+      "success": false,
+      "counts": {
+        "objective": 12,
+        "constraints": 12
+      },
+      "history": [
+        {
+          "mesh_size": 0.125,
+          "frame_size": 0.125,
+          "h_max": 0.375,
+          "infeasible_point": [
+            0.125
+          ],
+          "accepted": [
+            true
+          ],
+          "poll_points": [
+            [
+              0.125
+            ]
+          ]
+        },
+        {
+          "mesh_size": 0.125,
+          "frame_size": 0.125,
+          "h_max": 0.25,
+          "infeasible_point": [
+            0.25
+          ],
+          "accepted": [
+            false,
+            true
+          ],
+          "poll_points": [
+            [
+              0.0
+            ],
+            [
+              0.25
+            ]
+          ]
+        },
+        {
+          "mesh_size": 0.125,
+          "frame_size": 0.125,
+          "h_max": 0.125,
+          "infeasible_point": [
+            0.375
+          ],
+          "accepted": [
+            false,
+            true
+          ],
+          "poll_points": [
+            [
+              0.125
+            ],
+            [
+              0.375
+            ]
+          ]
+        },
+        {
+          "mesh_size": 0.125,
+          "frame_size": 0.125,
+          "h_max": 0.125,
+          "infeasible_point": [
+            0.375
+          ],
+          "accepted": [
+            false,
+            true
+          ],
+          "poll_points": [
+            [
+              0.25
+            ],
+            [
+              0.5
+            ]
+          ]
+        },
+        {
+          "mesh_size": 0.125,
+          "frame_size": 0.25,
+          "h_max": 0.125,
+          "infeasible_point": [
+            0.375
+          ],
+          "accepted": [
+            false,
+            false,
+            false,
+            false
+          ],
+          "poll_points": [
+            [
+              0.375
+            ],
+            [
+              0.625
+            ],
+            [
+              0.25
+            ],
+            [
+              0.5
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "resolution",
+      "initial_design": [
+        1,
+        0
+      ],
+      "lower": [
+        1,
+        -1
+      ],
+      "upper": [
+        1.0000000000000002,
+        1
+      ],
+      "options": {
+        "poll": "orthomads",
+        "mesh_tolerance": 0.1
+      },
+      "evaluation_budget": 100,
+      "point": [
+        1.0,
+        0.0
+      ],
+      "objective_value": 1.0,
+      "status": "no_representable_progress",
+      "success": false,
+      "counts": {
+        "objective": 3,
+        "constraints": 0
+      },
+      "history": [
+        {
+          "mesh_size": 0.1,
+          "frame_size": 0.1,
+          "h_max": {
+            "state": "unavailable"
+          },
+          "infeasible_point": {
+            "state": "unavailable"
+          },
+          "accepted": [
+            false,
+            false
+          ],
+          "poll_points": [
+            [
+              1.0,
+              -0.2
+            ],
+            [
+              1.0,
+              0.2
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "budget",
+      "initial_design": [
+        0
+      ],
+      "lower": [
+        -1
+      ],
+      "upper": [
+        1
+      ],
+      "options": {
+        "poll": "orthomads",
+        "constraint_handling": "progressive-barrier",
+        "max_evaluations": 2,
+        "mesh_tolerance": 0.1
+      },
+      "evaluation_budget": 100,
+      "point": [
+        0.0
+      ],
+      "objective_value": 0.0,
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 2,
+        "constraints": 0
+      },
+      "history": [
+        {
+          "mesh_size": 0.1,
+          "frame_size": 0.1,
+          "h_max": {
+            "state": "nonfinite",
+            "value": "positive_infinity"
+          },
+          "infeasible_point": {
+            "state": "unavailable"
+          },
+          "accepted": [
+            false
+          ],
+          "poll_points": [
+            [
+              -0.2
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "factor",
+      "initial_design": [
+        0
+      ],
+      "lower": [
+        -1
+      ],
+      "upper": [
+        1
+      ],
+      "options": {
+        "poll": "orthomads",
+        "mesh_contraction": 0.2
+      },
+      "error": "MADS requires mesh_expansion=2 and mesh_contraction=0.5."
+    }
+  ]
+}

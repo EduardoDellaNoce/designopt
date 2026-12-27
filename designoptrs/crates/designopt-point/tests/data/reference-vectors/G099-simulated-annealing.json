@@ -1,0 +1,208 @@
+{
+  "description": "OptimizationProblem.from_bounds, SimulatedAnnealingOptions and simulated_annealing on sphere with x fixed at 1 and x - 1 <= 0. Compare exactly. Only the schedule and row limits change.",
+  "cases": [
+    {
+      "initial_design": [
+        1.0
+      ],
+      "lower": [
+        1.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "initial_temperature": 4.0,
+        "cooling_rate": 0.5,
+        "reanneal_ratio": 0.4,
+        "block_size": 1,
+        "max_iterations": 5,
+        "max_evaluations": 11
+      },
+      "status": "evaluations_completed",
+      "success": false,
+      "budget_exhausted": false,
+      "n_iterations": 4,
+      "objective_value": 1.0,
+      "counts": {
+        "objective": 5,
+        "constraints": 5
+      },
+      "temperature": [
+        4.0,
+        2.0,
+        4.0,
+        2.0
+      ],
+      "reannealed": [
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "initial_design": [
+        1.0
+      ],
+      "lower": [
+        1.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "initial_temperature": 4.0,
+        "cooling_rate": 0.5,
+        "reanneal_ratio": 0.4,
+        "block_size": 1,
+        "max_iterations": 5,
+        "max_evaluations": 10
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "budget_exhausted": true,
+      "n_iterations": 4,
+      "objective_value": 1.0,
+      "counts": {
+        "objective": 5,
+        "constraints": 5
+      },
+      "temperature": [
+        4.0,
+        2.0,
+        4.0,
+        2.0
+      ],
+      "reannealed": [
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "initial_design": [
+        1.0
+      ],
+      "lower": [
+        1.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "initial_temperature": 4.0,
+        "cooling_rate": 0.5,
+        "reanneal_ratio": 0.4,
+        "block_size": 1,
+        "max_iterations": 4,
+        "max_evaluations": 11
+      },
+      "status": "max_iterations",
+      "success": false,
+      "budget_exhausted": true,
+      "n_iterations": 4,
+      "objective_value": 1.0,
+      "counts": {
+        "objective": 5,
+        "constraints": 5
+      },
+      "temperature": [
+        4.0,
+        2.0,
+        4.0,
+        2.0
+      ],
+      "reannealed": [
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "initial_design": [
+        1.0
+      ],
+      "lower": [
+        1.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "initial_temperature": 4.0,
+        "cooling_rate": 0.5,
+        "reanneal_ratio": 0.4,
+        "block_size": 2,
+        "max_iterations": 5,
+        "max_evaluations": 5
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "budget_exhausted": true,
+      "n_iterations": 0,
+      "objective_value": 1.0,
+      "counts": {
+        "objective": 2,
+        "constraints": 2
+      },
+      "temperature": [],
+      "reannealed": []
+    },
+    {
+      "initial_design": [
+        1.0
+      ],
+      "lower": [
+        1.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "initial_temperature": 4.0,
+        "cooling_rate": 0.5,
+        "reanneal_ratio": 0.4,
+        "block_size": 1,
+        "max_iterations": 5,
+        "max_evaluations": 0
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "budget_exhausted": true,
+      "n_iterations": 0,
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "counts": {
+        "objective": 0,
+        "constraints": 0
+      },
+      "temperature": [],
+      "reannealed": []
+    },
+    {
+      "initial_design": [
+        1.0
+      ],
+      "lower": [
+        1.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "options": {
+        "initial_temperature": 4.0,
+        "cooling_rate": 0.5,
+        "reanneal_ratio": 0.4,
+        "block_size": 0,
+        "max_iterations": 5,
+        "max_evaluations": 10
+      },
+      "error": "block_size must be a positive integer; received 0"
+    }
+  ]
+}

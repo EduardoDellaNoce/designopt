@@ -1382,6 +1382,8 @@ fn sequential_value(options: &SqpOptions) -> Value {
             json!({ "GoldenSection": golden_section_value(golden) })
         }
         LineSearchOptions::Armijo(armijo) => json!({ "Armijo": backtracking_value(armijo) }),
+        LineSearchOptions::StrongWolfe(options) => json!({"StrongWolfe":options}),
+        LineSearchOptions::ApproximateWolfe(options) => json!({"ApproximateWolfe":options}),
     };
     let stationarity = stationarity.as_ref().map_or(Value::Null, |stationarity| {
         let StationarityOptions {
@@ -1457,6 +1459,7 @@ fn simplex_value(options: &SimplexOptions) -> Value {
         optimality_tolerance,
         retain_history,
         retain_tableau,
+        warm_start,
         history_limit,
     } = options;
     json!({
@@ -1466,6 +1469,7 @@ fn simplex_value(options: &SimplexOptions) -> Value {
         "optimality_tolerance": number(*optimality_tolerance),
         "retain_history": retain_history,
         "retain_tableau": retain_tableau,
+        "warm_start": warm_start,
         "history_limit": optional_count(*history_limit),
     })
 }

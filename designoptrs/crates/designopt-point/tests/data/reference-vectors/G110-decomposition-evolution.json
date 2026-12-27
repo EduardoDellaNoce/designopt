@@ -1,0 +1,326 @@
+{
+  "description": "DesignOptPy decomposition_evolution on [0, 1] with prescribed objective batches. The first child changes the ideal point. All improved neighbors fit the replacement limit, so random draws cannot affect these outputs. Compare objective rows, order, counts and flags exactly. Check the invalid weight field.",
+  "cases": [
+    {
+      "initial_design": [
+        [
+          0.0
+        ],
+        [
+          0.2
+        ],
+        [
+          0.6
+        ],
+        [
+          1.0
+        ]
+      ],
+      "observations": [
+        [
+          [
+            3,
+            0
+          ],
+          [
+            9,
+            9
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1.8
+          ]
+        ],
+        [
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "options": {
+        "weights": [
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            9,
+            11
+          ]
+        ],
+        "neighborhood_size": 3,
+        "neighborhood_probability": 0,
+        "scalarization": "tchebycheff",
+        "max_evaluations": 5
+      },
+      "final_population_objectives": [
+        [
+          0.0,
+          2.0
+        ],
+        [
+          9.0,
+          9.0
+        ],
+        [
+          2.0,
+          0.0
+        ],
+        [
+          2.0,
+          1.8
+        ]
+      ],
+      "pareto_objectives": [
+        [
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          2.0
+        ]
+      ],
+      "counts": {
+        "objective": 5,
+        "objective_batches": 2,
+        "subproblems": 4
+      },
+      "n_iterations": 0,
+      "status": "max_evaluations",
+      "success": false
+    },
+    {
+      "initial_design": [
+        [
+          0.0
+        ],
+        [
+          0.2
+        ],
+        [
+          0.6
+        ],
+        [
+          1.0
+        ]
+      ],
+      "observations": [
+        [
+          [
+            3,
+            0
+          ],
+          [
+            9,
+            9
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1.8
+          ]
+        ],
+        [
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "options": {
+        "weights": [
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            9,
+            11
+          ]
+        ],
+        "neighborhood_size": 3,
+        "neighborhood_probability": 0,
+        "scalarization": "weighted-sum",
+        "max_evaluations": 5
+      },
+      "final_population_objectives": [
+        [
+          0.0,
+          2.0
+        ],
+        [
+          9.0,
+          9.0
+        ],
+        [
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          2.0
+        ]
+      ],
+      "pareto_objectives": [
+        [
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          2.0
+        ]
+      ],
+      "counts": {
+        "objective": 5,
+        "objective_batches": 2,
+        "subproblems": 4
+      },
+      "n_iterations": 0,
+      "status": "max_evaluations",
+      "success": false
+    },
+    {
+      "initial_design": [
+        [
+          0.0
+        ],
+        [
+          0.2
+        ],
+        [
+          0.6
+        ],
+        [
+          1.0
+        ]
+      ],
+      "observations": [
+        [
+          [
+            3,
+            0
+          ],
+          [
+            9,
+            9
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1.8
+          ]
+        ],
+        [
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "options": {
+        "weights": [
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            9,
+            11
+          ]
+        ],
+        "neighborhood_size": 3,
+        "neighborhood_probability": 0,
+        "scalarization": "penalty-boundary-intersection",
+        "max_evaluations": 5
+      },
+      "final_population_objectives": [
+        [
+          0.0,
+          2.0
+        ],
+        [
+          9.0,
+          9.0
+        ],
+        [
+          0.0,
+          2.0
+        ],
+        [
+          2.0,
+          1.8
+        ]
+      ],
+      "pareto_objectives": [
+        [
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          2.0
+        ]
+      ],
+      "counts": {
+        "objective": 5,
+        "objective_batches": 2,
+        "subproblems": 4
+      },
+      "n_iterations": 0,
+      "status": "max_evaluations",
+      "success": false
+    },
+    {
+      "options": {
+        "weights": [
+          [
+            1,
+            2
+          ],
+          [
+            3,
+            6
+          ]
+        ]
+      },
+      "error": "weights must differ after normalization."
+    }
+  ]
+}

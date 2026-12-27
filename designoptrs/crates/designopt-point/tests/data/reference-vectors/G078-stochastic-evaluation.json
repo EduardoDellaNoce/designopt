@@ -1,0 +1,204 @@
+{
+  "description": "StochasticProblem and stochastic_gradient at zero epochs for sample losses intercept + slopes[i] * x. Check full means, final stationarity, denial and validation. Compare exactly. Both implementations round the same sums and resolve cutoff ties from the original sample rows.",
+  "cases": [
+    {
+      "slopes": [
+        1e-06,
+        1e-06,
+        1.0000000000000002e-06
+      ],
+      "intercept": 0.0,
+      "n_samples": 3,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 1e-06,
+      "max_evaluations": 100,
+      "status": "stalled",
+      "objective_value": 0.0,
+      "projected_gradient_norm": 1.0000000000000002e-06,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 1,
+        "gradient": 6
+      }
+    },
+    {
+      "slopes": [
+        -1e-06,
+        -1e-06,
+        -1.0000000000000002e-06
+      ],
+      "intercept": 0.0,
+      "n_samples": 3,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 1e-06,
+      "max_evaluations": 100,
+      "status": "stalled",
+      "objective_value": 0.0,
+      "projected_gradient_norm": 1.0000000000000002e-06,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 1,
+        "gradient": 6
+      }
+    },
+    {
+      "slopes": [
+        5e-324,
+        0.0
+      ],
+      "intercept": 0.0,
+      "n_samples": 2,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 0.0,
+      "max_evaluations": 100,
+      "status": "numerical_error",
+      "objective_value": 0.0,
+      "projected_gradient_norm": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      },
+      "counts": {
+        "objective": 2,
+        "objective_batches": 1,
+        "gradient": 4
+      }
+    },
+    {
+      "slopes": [
+        5e-324,
+        -5e-324
+      ],
+      "intercept": 0.0,
+      "n_samples": 2,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 0.0,
+      "max_evaluations": 100,
+      "status": "converged",
+      "objective_value": 0.0,
+      "projected_gradient_norm": 0.0,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 1,
+        "gradient": 4
+      }
+    },
+    {
+      "slopes": [
+        1e+16,
+        3.0,
+        -1e+16
+      ],
+      "intercept": 0.0,
+      "n_samples": 3,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 0.5,
+      "max_evaluations": 100,
+      "status": "stalled",
+      "objective_value": 0.0,
+      "projected_gradient_norm": 1.0,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 1,
+        "gradient": 6
+      }
+    },
+    {
+      "slopes": [
+        1e+308,
+        1e+308,
+        1e-100,
+        -1e+308,
+        -1e+308
+      ],
+      "intercept": 1e+308,
+      "n_samples": 5,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 1e-101,
+      "max_evaluations": 100,
+      "status": "stalled",
+      "objective_value": 1e+308,
+      "projected_gradient_norm": 2e-101,
+      "counts": {
+        "objective": 5,
+        "objective_batches": 1,
+        "gradient": 10
+      }
+    },
+    {
+      "slopes": [
+        2.0,
+        4.0
+      ],
+      "intercept": 0.0,
+      "n_samples": 2,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 1e+308,
+      "max_evaluations": 100,
+      "status": "numerical_error",
+      "objective_value": 0.0,
+      "projected_gradient_norm": 3.0,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 1,
+        "gradient": 4
+      }
+    },
+    {
+      "slopes": [
+        0.0,
+        0.0
+      ],
+      "intercept": 0.0,
+      "n_samples": 2,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 1e-06,
+      "max_evaluations": 5,
+      "status": "max_evaluations",
+      "objective_value": 0.0,
+      "projected_gradient_norm": {
+        "state": "unavailable"
+      },
+      "counts": {
+        "objective": 2,
+        "objective_batches": 1,
+        "gradient": 2
+      }
+    },
+    {
+      "slopes": [],
+      "intercept": 0.0,
+      "n_samples": 0,
+      "initial_design": [
+        0.0
+      ],
+      "max_iterations": 0,
+      "gradient_tolerance": 1e-06,
+      "max_evaluations": 100,
+      "error": "n_samples"
+    }
+  ]
+}

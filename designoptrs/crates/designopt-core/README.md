@@ -36,6 +36,11 @@ fn main() -> Result<()> {
 }
 ```
 
+For a sequence you can extend, use `halton_sample` or `sobol_sample`.
+Start the next block at the number of points already drawn. Keep the same scrambling settings.
+For balanced Sobol blocks, start at zero and double the total sample count at each extension.
+The [Joe–Kuo license](src/_sobol/LICENSE.txt) covers the embedded Sobol direction numbers.
+
 ## Requirement deficits
 
 Every solver in DesignOptRs judges a design through signed requirement deficits, one per requirement:

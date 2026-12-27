@@ -1,0 +1,169 @@
+{
+  "description": "DesignOptPy multistart with f(x)=x^2 and nelder_mead initialization only. Supplied samples test ties, duplicates and exact caps. Use absolute tolerance 1e-14 for critical_distance (logarithm and gamma rounding), exact comparisons otherwise.",
+  "initial_design": [
+    [
+      -1.5
+    ],
+    [
+      -1.0
+    ],
+    [
+      1.0
+    ],
+    [
+      1.5
+    ],
+    [
+      -1.0
+    ]
+  ],
+  "lower": [
+    -2
+  ],
+  "upper": [
+    2
+  ],
+  "max_iterations": 1,
+  "batch_size": 5,
+  "sigma": 1.0,
+  "local_options": {
+    "max_iterations": 0,
+    "initial_step": 0.0625
+  },
+  "cases": [
+    {
+      "start_selection": "all",
+      "max_evaluations": 20,
+      "point": [
+        -0.75
+      ],
+      "objective_value": 0.5625,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 20,
+        "objective_batches": 11,
+        "subproblems": 5
+      },
+      "starts": [
+        [
+          -1.5
+        ],
+        [
+          -1.0
+        ],
+        [
+          1.0
+        ],
+        [
+          1.5
+        ],
+        [
+          -1.0
+        ]
+      ],
+      "candidate_indices": [
+        1,
+        2,
+        0,
+        3
+      ]
+    },
+    {
+      "start_selection": "mlsl",
+      "max_evaluations": 100,
+      "point": [
+        -0.75
+      ],
+      "objective_value": 0.5625,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 14,
+        "objective_batches": 7,
+        "subproblems": 3
+      },
+      "starts": [
+        [
+          -1.0
+        ],
+        [
+          1.0
+        ],
+        [
+          -1.0
+        ]
+      ],
+      "candidate_indices": [
+        0,
+        1
+      ],
+      "critical_distance": 0.64377516497364
+    },
+    {
+      "start_selection": "scatter-search",
+      "max_evaluations": 100,
+      "point": [
+        -0.75
+      ],
+      "objective_value": 0.5625,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 8,
+        "objective_batches": 3,
+        "subproblems": 1
+      },
+      "starts": [
+        [
+          -1.0
+        ]
+      ],
+      "candidate_indices": [
+        0
+      ]
+    },
+    {
+      "start_selection": "all",
+      "max_evaluations": 0,
+      "point": [
+        -1.5
+      ],
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 0,
+        "objective_batches": 0,
+        "subproblems": 0
+      },
+      "starts": [],
+      "candidate_indices": []
+    },
+    {
+      "start_selection": "all",
+      "max_evaluations": 2,
+      "point": [
+        -1.0
+      ],
+      "objective_value": 1.0,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 1,
+        "subproblems": 0
+      },
+      "starts": [],
+      "candidate_indices": []
+    }
+  ]
+}

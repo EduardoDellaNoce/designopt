@@ -55,8 +55,8 @@ class NativeOptimizationUtilityBehavior(unittest.TestCase):
         rejected, applied = bfgs_inverse_update([[1.0]], [1.0], [-2.0])
         self.assertFalse(applied)
         np.testing.assert_array_equal(rejected, [[1.0]])
-        self.assertEqual(fletcher_reeves_coefficient([2.0], [1.0]), 4.0)
-        self.assertEqual(fletcher_reeves_coefficient([2.0], [0.0]), 0.0)
+        self.assertEqual(fletcher_reeves_coefficient([2.0], [1.0], [-1.0]), 4.0)
+        self.assertEqual(fletcher_reeves_coefficient([2.0], [0.0], [0.0]), 0.0)
 
     def test_derivative_exceptions_and_scalar_controls_keep_their_strict_contract(self) -> None:
         """A callback failure keeps identity; Boolean or complex scalar controls cannot coerce silently."""

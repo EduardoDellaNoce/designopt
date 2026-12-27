@@ -83,6 +83,7 @@ pub use acquisition::{
     AcquisitionOptimizerOutput, AcquisitionProblem, FeasibilityModel, expected_improvement,
     probability_of_improvement,
 };
+pub(crate) use acquisition::{expected_gain, normal_improvement, normal_tail, standard_normal_cdf};
 pub use gaussian_process::{
     GaussianBasis, GaussianKernel, GaussianProcess, GaussianProcessFitOptions,
     GaussianProcessPrediction, GaussianProcessSettings, SurrogateModel, UncertaintyKind,
@@ -1336,7 +1337,13 @@ pub fn bayesian_optimization_with_callbacks(
             };
             // A stop request of the completed iteration takes priority.
             let stop = request_stop(&mut callbacks.stop_callback, &record);
-            retain_record(&mut history, record, options);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
             status = if stop {
                 OptimizationStatus::Stopped
             } else {
@@ -1415,7 +1422,13 @@ pub fn bayesian_optimization_with_callbacks(
         };
         completed = iteration;
         let stop = request_stop(&mut callbacks.stop_callback, &record);
-        retain_record(&mut history, record, options);
+        crate::results::retain_record(
+            &mut history,
+            record,
+            options.history_stride,
+            options.history_limit,
+            |r| r.iteration,
+        );
         if stop {
             status = OptimizationStatus::Stopped;
             break;
@@ -2188,25 +2201,6 @@ fn request_stop(
     stop_callback
         .as_deref_mut()
         .is_some_and(|callback| callback(record))
-}
-
-/// Keep the first, the stride-aligned, and the latest records, then apply the optional cap.
-fn retain_record(
-    history: &mut VecDeque<BayesianIteration>,
-    record: BayesianIteration,
-    options: &BayesianOptions,
-) {
-    if history.back().is_some_and(|last| {
-        last.iteration != 1 && !last.iteration.is_multiple_of(options.history_stride)
-    }) {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if let Some(limit) = options.history_limit {
-        while history.len() > limit {
-            history.pop_front();
-        }
-    }
 }
 
 /// Return the result message of a status. `budget_message` describes the denied batch.

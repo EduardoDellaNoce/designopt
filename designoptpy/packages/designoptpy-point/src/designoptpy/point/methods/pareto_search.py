@@ -3,11 +3,9 @@
 
 """Evolutionary search for a feasible Pareto front of several minimized objectives.
 
-The search minimizes two or more objective columns directly, without scalarization. A design
-dominates another when it is no worse in every objective and better by more than ``front_tolerance``
-in at least one. The "no worse" test is exact (weak dominance). This keeps the relation acyclic: a
-chain of dominances cannot return to its first row. A nondominated design has no dominating design,
-and the nondominated designs form the Pareto front.
+The search minimizes two or more objective columns directly, without scalarization.
+:mod:`designoptpy.point.methods.multiobjective` defines dominance and hypervolume.
+The search uses ``front_tolerance`` as the margin of strict improvement.
 
 Ranking (constrained domination, as in NSGA-II, the Non-dominated Sorting Genetic Algorithm II):
 
@@ -20,12 +18,69 @@ Ranking (constrained domination, as in NSGA-II, the Non-dominated Sorting Geneti
   Boundary members get infinite distance; an interior member gets the sum of its normalized
   neighbor gaps over the objectives.
 
-Each generation selects parents by binary tournament (lower rank, then larger crowding distance),
+Each generation selects parents by binary tournament (lower rank, then a within-front comparison),
 builds children by convex crossover and Gaussian mutation, and projects them to the domain. The
 combined parents and children are ranked, and the best ``population_size`` survive (environmental
 selection). A separate archive keeps the feasible nondominated designs evaluated so far: the
 initial population and every child. A size limit keeps the members with the largest crowding
 distance.
+
+By default, the tournament favors larger crowding distances within a feasible front.
+When a feasible front does not fit, NSGA-II keeps its least crowded members. With many
+objectives, most members can be nondominated and many can lie on a boundary. The alternative
+NSGA-III survival rule of Deb and Jain (2014) spreads survivors over reference lines.
+It preserves the same tournaments, variation, constraint ranking and archive.
+
+- Normalize all complete fronts and the split front together. The ideal point and the extreme
+  points come from these rows. :func:`~designoptpy.point.normalize_by_intercepts` describes
+  the hyperplane fit and its fallback for a degenerate front.
+- Assign each row to the nearest line through the origin. Rows on the same line or closest
+  to it form a niche. Count the members from complete fronts in each niche.
+- Pick a least populated niche with remaining candidates at random. For an empty niche,
+  take the closest candidate to its line. Otherwise draw a candidate at random.
+  Update the count and repeat until the population is full.
+
+Reference-point NSGA-II (R-NSGA-II, Deb, Sundar, Udaya Bhaskara Rao and Chaudhuri,
+2006, section IV) focuses the population near desired objective vectors called aspiration
+points. It replaces crowding in survival and parent tournaments. The archive still covers
+the tradeoffs encountered across all regions.
+
+- Divide objective differences by the spans of the feasible population, including
+  offspring during survival. Constant columns do not distinguish members and are omitted.
+- Within each feasible front, rank members by increasing Euclidean distance to each
+  aspiration point. Equal distances share the first tied position. A member's preference
+  rank is its best rank over all points. This gives each point equal priority even when
+  some points lie far from the front.
+- Epsilon clearing spreads the search around the points. Pick a remaining member at random.
+  Clear its remaining neighbors whose sum of absolute normalized differences is at most
+  ``epsilon``. Repeat with the unprocessed members. Uncleared members come first, then
+  cleared members if needed. Within each group, smaller preference ranks win.
+  Survivors carry these preferences into the next tournaments.
+
+Adaptive Geometry Estimation for Multiobjective Evolutionary Algorithms (AGE-MOEA,
+Panichella, 2019, sections 3.2 to 3.4, doi:10.1145/3321707.3321839) replaces crowding
+in survival and tournaments. It models the first feasible front as a surface of constant
+distance to the ideal point. This estimate can be poor on disconnected or asymmetric fronts.
+
+- Translate the ideal point of this front to the origin. Fit a hyperplane through
+  the rows with the largest value of each varying objective. Divide by the axis
+  intercepts. A singular fit or a nonpositive intercept selects the front spans.
+  An objective constant on this front uses the full feasible span for later fronts.
+- Find the normalized member closest to the diagonal of the varying objectives.
+  Its projection has equal coordinates c. For m such objectives, the unit surface
+  through the projection satisfies ``m * c**p = 1``. Thus ``p = -log(m) / log(c)``.
+  An extreme alone cannot identify curvature. An extreme as the nearest member
+  or a projection outside the open unit interval selects the flat model.
+- The L_p length of a vector x is ``sum(abs(x)**p)**(1/p)``.
+  Protect the extreme rows. For each remaining member, add its two shortest L_p
+  distances to protected or already scored members. Divide by its L_p distance
+  to the ideal point. Assign the largest ratio and repeat. Each new neighbor can
+  lower the scores of nearby candidates. For p below one, this length is a
+  quasi-norm and need not satisfy the triangle inequality.
+- Later feasible fronts use inverse distance to the same ideal point. Survivors
+  keep their scores in the next parent tournaments.
+
+Within an infeasible front, only violation determines survival and tournament preference.
 
 The convergence test is the archive stall: the archive objective set changed by at most
 ``front_tolerance`` in ``max_stall_iterations`` successive generations. The change is the
@@ -34,16 +89,6 @@ size counts as a change. A stall shows only that random variation found no mater
 proves neither a complete front nor Pareto stationarity (no feasible direction that improves
 every objective to first order). Dominance and the stall use raw objective units, while crowding
 normalizes each objective span; give the objectives coherent scales.
-
-The hypervolume of an archive is the measure of the objective-space region that the archive
-dominates up to a reference point. It grows when the archive moves toward smaller objectives or
-covers more of the front, so a hypervolume target is a checkable success criterion.
-:func:`pareto_hypervolume` computes it exactly, without sampling. One objective gives the largest
-distance to the reference point, and two objectives give a sum of rectangles (a sweep). Three or
-more objectives use hypervolume by slicing objectives (HSO): the region is cut into slices along
-the last objective, and each cross-section is the hypervolume of the rows that reach the slice.
-Its work grows like ``n**(m - 1) * log(n)`` for n rows and m objectives, so it suits small
-archives or few objectives. :class:`HypervolumeOptions` selects faster forms of the same measure.
 
 After the loop, the returned archive is checked again with new constraint rows, bounds, and
 integer restrictions. Rows that fail this final check are removed.
@@ -63,29 +108,59 @@ Examples
 >>> bool(np.all(nondominated_mask(result.pareto_objectives)))
 True
 >>> archive_after_first_generation = result.history[0].pareto_designs
+>>> spread = pareto_search(problem, options=ParetoSearchOptions(
+...     population_size=4, max_iterations=1, survival="reference-directions", rng=7,
+... ))
+>>> spread.history[0].niche_indices.shape
+(4,)
+>>> focused = pareto_search(problem, options=ParetoSearchOptions(
+...     population_size=4, max_iterations=1, survival="reference-points",
+...     aspiration_points=np.array([[0.25, 0.25]]), epsilon=0.01, rng=7,
+... ))
+>>> focused.history[0].preference_ranks.shape
+(4,)
+>>> adaptive = pareto_search(problem, options=ParetoSearchOptions(
+...     population_size=4, max_iterations=1, survival="adaptive-geometry", rng=7,
+... ))
+>>> adaptive.history[0].geometry_exponent
+0.5
 """
 
 from __future__ import annotations
 
-import bisect
 import copy
-from dataclasses import dataclass
+from bisect import bisect_left
+from dataclasses import dataclass, field
+from fractions import Fraction
+from math import comb, isqrt
 from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
-from numpy.typing import ArrayLike
 from scipy.spatial import cKDTree
 
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+)
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import _domain_excess, account_evaluations
+from designoptpy.point.methods.multiobjective import (
+    HypervolumeOptions,
+    _dominator_counts,
+    _exact_float_values,
+    normalize_by_intercepts,
+    pareto_hypervolume,
+    reference_directions,
+)
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import (
     ConstraintValues,
     OptimizationProblem,
-    _as_real_scalar,
     _normalize_real_fields,
 )
 from designoptpy.point.results import (
@@ -97,53 +172,6 @@ from designoptpy.point.results import (
     ParetoStopCallback,
     _retain_history,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class HypervolumeOptions:
-    """Faster forms of the exact hypervolume computation of :func:`pareto_hypervolume`.
-
-    Both options are off by default, and the default slicing computation stays bit-identical. Each
-    option computes the same measure in exact arithmetic. Its floating-point value can differ in the
-    last bits, because the terms of the sum and their order change. A value within rounding of a
-    hypervolume target can therefore reach the target with one form and miss it with the other. The
-    forms can also differ in availability (None), as each attribute states.
-
-    Attributes
-    ----------
-    remove_contained_rows : bool, default=False
-        True removes from every cross-section, at every depth of the slicing, the
-        boxes that another box of the same cross-section contains. It reuses the previous
-        cross-section measure when the remaining boxes did not change. A contained box adds no
-        measure, and the cross-sections of successive slices are nested, so it adds nothing to a
-        later slice either. Rows that are mutually nondominated in all objectives can still be
-        contained in a cross-section, because the recursion drops the last coordinate. Availability:
-        a contained box no longer contributes a thin slice, so an input whose only slice below the
-        normal float64 range comes from a contained box gives a value, not None.
-    incremental_three_objective_sweep : bool, default=False
-        True replaces the slicing of three objectives (also the last three
-        coordinates of the recursion for more objectives) by a dimension sweep: the boxes enter in
-        the order of their last extent, and the cross-section area grows by the newly covered area
-        of each box, instead of a new two-dimensional sweep per slice. The work is ``O(n log n)``
-        comparisons; the staircase insertions into a Python list move up to ``n`` references each,
-        so the worst case is ``O(n**2)`` fast memory moves. Availability: the value is None when an
-        area term has positive factors and a product below the normal float64 range, or when a slice
-        product is below that range.
-
-    Raises
-    ------
-    TypeError
-        An option is not a boolean.
-    """
-
-    remove_contained_rows: bool = False
-    incremental_three_objective_sweep: bool = False
-
-    def __post_init__(self) -> None:
-        """Validate the fields; the class docstring states their domains."""
-        for name in ("remove_contained_rows", "incremental_three_objective_sweep"):
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(f"{name} must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -221,6 +249,26 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         distribution; the batched form makes about ten array operations per generation instead of
         about ten small calls per child. Tradeoff: the random stream changes, so a seeded run and an
         ``initial_rng_state`` replay give another run than with the default.
+    survival : str, default="crowding"
+        ``"crowding"`` uses crowding distance (NSGA-II). ``"reference-directions"``
+        uses reference lines (NSGA-III). ``"reference-points"`` uses aspiration points
+        (R-NSGA-II). Both reference methods use extra random draws.
+        ``"adaptive-geometry"`` fits the first feasible front (AGE-MOEA).
+        Both ``"reference-points"`` and ``"adaptive-geometry"`` change tournaments.
+    reference_directions : FloatArray | None, default=None
+        Only for ``survival="reference-directions"``. Supply one or more distinct nonzero
+        directions with finite nonnegative coordinates, one column per objective.
+        Lengths do not matter. The first direction wins a distance tie. None uses the
+        largest single Das-Dennis lattice from :func:`~designoptpy.point.reference_directions`
+        that fits the population. If even the axes exceed that size, it uses all axes.
+    aspiration_points : FloatArray | None, default=None
+        Required only for ``survival="reference-points"``. Supply one or more rows
+        of finite desired objective values in raw units, one column per objective.
+        Points can lie outside the attainable range. They set no stopping target.
+    epsilon : float | None, default=None
+        Only for ``survival="reference-points"``. Finite nonnegative clearing radius
+        in normalized Manhattan distance. None uses 0.001. Zero clears only duplicates.
+        A larger radius usually spreads survivors over a wider region.
 
     Raises
     ------
@@ -244,9 +292,15 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     stop_callback: ParetoStopCallback | None = None
     hypervolume_reference_point: FloatArray | None = None
     hypervolume_target: float | None = None
-    hypervolume_options: HypervolumeOptions = HypervolumeOptions()
+    hypervolume_options: HypervolumeOptions = field(default_factory=HypervolumeOptions)
     skip_infeasible_objectives: bool = False
     offspring_sampling: Literal["per_child", "batched"] = "per_child"
+    survival: Literal[
+        "crowding", "reference-directions", "reference-points", "adaptive-geometry"
+    ] = "crowding"
+    reference_directions: FloatArray | None = None
+    aspiration_points: FloatArray | None = None
+    epsilon: float | None = None
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -296,6 +350,51 @@ class ParetoSearchOptions(ImmutableArrayRecord):
                 self.offspring_sampling, ("per_child", "batched"), name="offspring_sampling"
             ),
         )
+        object.__setattr__(
+            self,
+            "survival",
+            parse_choice(
+                self.survival,
+                ("crowding", "reference-directions", "reference-points", "adaptive-geometry"),
+                name="survival",
+            ),
+        )
+        if self.reference_directions is not None:
+            if self.survival != "reference-directions":
+                raise ValueError('reference_directions requires survival="reference-directions".')
+            directions = as_float_array(
+                self.reference_directions, name="reference_directions", ndim=2
+            )
+            if (
+                directions.shape[0] == 0
+                or directions.shape[1] < 2
+                or not np.all(np.isfinite(directions))
+                or np.any(directions < 0)
+                or np.any(np.max(directions, axis=1) == 0)
+            ):
+                raise ValueError(
+                    "reference_directions must have finite, nonnegative, nonzero rows "
+                    "with at least two columns."
+                )
+            scaled = directions / np.max(directions, axis=1, keepdims=True)
+            if np.unique(scaled, axis=0).shape[0] != directions.shape[0]:
+                raise ValueError("reference_directions must specify distinct lines.")
+            object.__setattr__(self, "reference_directions", directions)
+        if self.survival == "reference-points":
+            if self.aspiration_points is None:
+                raise ValueError('survival="reference-points" requires aspiration_points.')
+            points = as_float_array(self.aspiration_points, name="aspiration_points", ndim=2)
+            if points.shape[0] == 0 or points.shape[1] < 2 or not np.all(np.isfinite(points)):
+                raise ValueError(
+                    "aspiration_points must have finite rows with at least two columns."
+                )
+            object.__setattr__(self, "aspiration_points", points)
+            if self.epsilon is None:
+                object.__setattr__(self, "epsilon", 0.001)
+            elif not np.isfinite(self.epsilon) or self.epsilon < 0:
+                raise ValueError("epsilon must be finite and nonnegative.")
+        elif self.aspiration_points is not None or self.epsilon is not None:
+            raise ValueError('aspiration_points and epsilon require survival="reference-points".')
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -346,9 +445,9 @@ def pareto_search(
     ------
     ValueError
         The bounds are not finite, there are more initial designs than ``population_size``, the
-        objective has fewer than two columns or changes its column count, the reference point has
-        another length than the objective rows, or the span of an objective column in a ranked front
-        exceeds the float64 range (rescale the objectives).
+        objective has fewer than two columns or changes its column count, the reference point,
+        directions or aspiration points have the wrong width, or objective spans, normalized
+        values, distances or adaptive geometry scores exceed the float64 range.
     """
 
     options = ParetoSearchOptions() if options is None else options
@@ -363,6 +462,21 @@ def pareto_search(
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     population = _initial_population(problem, options.population_size, generator)
     skip_infeasible = options.skip_infeasible_objectives
+    reference_point = options.hypervolume_reference_point
+    directions = options.reference_directions
+    points = options.aspiration_points
+
+    def check_reference_widths(columns: int) -> None:
+        """Check reference data once the first objective evaluation gives its width."""
+        if directions is not None and directions.shape[1] != columns:
+            raise ValueError("reference_directions must hold one column per objective.")
+        if points is not None and points.shape[1] != columns:
+            raise ValueError("aspiration_points must hold one column per objective.")
+        if reference_point is not None and reference_point.shape[0] != columns:
+            raise ValueError(
+                "hypervolume_reference_point must hold one value per objective column."
+            )
+
     try:
         if skip_infeasible:
             # Constraints first: the objective runs only at the feasible designs.
@@ -421,14 +535,9 @@ def pareto_search(
     offspring_size = (
         options.population_size if options.offspring_size is None else options.offspring_size
     )
-    reference_point = options.hypervolume_reference_point
+    if objective_columns is not None:
+        check_reference_widths(objective_columns)
     target = options.hypervolume_target
-    if (
-        reference_point is not None
-        and objective_columns is not None
-        and reference_point.shape[0] != objective_columns
-    ):
-        raise ValueError("hypervolume_reference_point must hold one value per objective column.")
 
     def archive_hypervolume(archive: FloatArray) -> float | None:
         """Return the hypervolume of archive objective rows; 0 for an empty archive.
@@ -452,22 +561,18 @@ def pareto_search(
         message = "The initial archive reached the hypervolume target."
 
     try:
-        # Ranks and crowding of the current population; the first generation ranks it here.
-        ranks: np.ndarray | None = None
-        crowding: FloatArray | None = None
+        ranks: IntArray | None = None
+        scores: FloatArray | None = None
         for iteration in range(1, options.max_iterations + 1):
             if status is OptimizationStatus.OBJECTIVE_THRESHOLD:
                 break
-            if ranks is None or crowding is None:
-                ranks, crowding = _constrained_ranking(
-                    objectives,
-                    constraints,
-                    None,  # Preserve source tolerances when ranking feasible members.
-                    options.front_tolerance,
+            if ranks is None or scores is None:
+                ranks, scores, _, _, _ = _constrained_ranking(
+                    objectives, constraints, options, generator
                 )
             offspring = (
                 _offspring if options.offspring_sampling == "per_child" else _batched_offspring
-            )(problem, population, ranks, crowding, offspring_size, options, generator)
+            )(problem, population, ranks, scores, offspring_size, options, generator)
             if skip_infeasible:
                 offspring_constraints = _constraint_values(problem, offspring)
                 offspring_objectives = _feasible_objective_values(
@@ -483,10 +588,7 @@ def pareto_search(
                 objective_columns = offspring_objectives.shape[1]
                 if objective_columns < 2:
                     raise ValueError("pareto_search requires at least two objective columns.")
-                if reference_point is not None and reference_point.shape[0] != objective_columns:
-                    raise ValueError(
-                        "hypervolume_reference_point must hold one value per objective column."
-                    )
+                check_reference_widths(objective_columns)
                 objectives = np.full((population.shape[0], objective_columns), np.nan)
                 archive_objectives = np.empty((0, objective_columns))
             if offspring_objectives.shape[1] != objectives.shape[1]:
@@ -502,14 +604,36 @@ def pareto_search(
                 inequality_tolerance=constraints.inequality_tolerance,
                 equality_tolerance=constraints.equality_tolerance,
             )
-            combined_ranks, combined_crowding = _constrained_ranking(
-                combined_objectives,
-                combined_constraints,
-                None,
-                options.front_tolerance,
+            combined_ranks, combined_scores, preference_ranks, cleared, exponent = (
+                _constrained_ranking(combined_objectives, combined_constraints, options, generator)
             )
-            order = np.lexsort((-combined_crowding, combined_ranks))
-            selected = order[: options.population_size]
+            order = np.lexsort((-combined_scores, combined_ranks))
+            size = options.population_size
+            selected = order[:size]
+            niche_indices = niche_distances = None
+            niche_selection_count = 0
+            if (
+                options.survival == "reference-directions"
+                and combined_ranks[order[size - 1]] == combined_ranks[order[size]]
+                and combined_constraints.feasible()[order[size]]
+            ):
+                if directions is None:
+                    m = combined_objectives.shape[1]
+                    partitions = 1
+                    while comb(partitions + m, m - 1) <= size:
+                        partitions += 1
+                    directions = reference_directions(m, partitions)
+                split_rank = combined_ranks[order[size]]
+                accepted = selected[combined_ranks[selected] < split_rank]
+                split = np.flatnonzero(combined_ranks == split_rank)
+                pool = np.concatenate((accepted, split))
+                normalized = normalize_by_intercepts(combined_objectives[pool])
+                niches, distances = _associate_directions(normalized, directions)
+                keep = _select_niches(niches, distances, accepted.size, size, generator)
+                selected = pool[keep]
+                niche_indices = niches[keep]
+                niche_distances = distances[keep]
+                niche_selection_count = size - accepted.size
             # Fancy indexing returns new arrays, so these rows are independent of the batch.
             population = combined_population[selected]
             objectives = combined_objectives[selected]
@@ -521,10 +645,18 @@ def pareto_search(
             )
             # Selection takes complete lower fronts first, and infeasible survivors are a prefix
             # of the sorted violations. Every dominator of a survivor therefore survives, so the
-            # survivor ranks equal the combined ranks. The crowding distance depends on the front
-            # members, so it is recomputed on the survivors.
+            # survivor ranks equal the combined ranks.
             ranks = combined_ranks[selected]
-            crowding = _crowding_values(objectives, constraints, ranks, None)
+            if preference_ranks is not None and cleared is not None:
+                # Preserve the same random clearing decisions for parent selection.
+                scores = combined_scores[selected]
+                preference_ranks = preference_ranks[selected]
+                cleared = cleared[selected]
+            elif options.survival == "adaptive-geometry":
+                scores = combined_scores[selected]
+            else:
+                # A split changes the neighbor gaps used by crowding.
+                scores = _crowding_values(objectives, constraints, ranks, None)
             previous_front = archive_objectives.copy()
             archive_designs, archive_objectives = _update_archive(
                 archive_designs,
@@ -563,6 +695,13 @@ def pareto_search(
                     pareto_designs=archive_designs,
                     pareto_objectives=archive_objectives,
                     hypervolume=hypervolume,
+                    niche_indices=niche_indices,
+                    niche_distances=niche_distances,
+                    niche_selection_count=niche_selection_count,
+                    preference_ranks=preference_ranks,
+                    cleared=cleared,
+                    geometry_exponent=exponent,
+                    survival_scores=scores if options.survival == "adaptive-geometry" else None,
                 )
             )
             _retain_history(history, options.history_stride, options.history_limit)
@@ -661,350 +800,6 @@ def pareto_search(
         hypervolume_reference_point=reference_point,
         objective_threshold=target,
     )
-
-
-def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.ndarray:
-    """Return the mask of the nondominated rows of a minimization objective matrix.
-
-    The module docstring defines dominance. Equal rows do not dominate each other, so both stay
-    nondominated.
-
-    Parameters
-    ----------
-    objectives : array_like
-        Finite objective values, one row per sample and one column per objective.
-    tolerance : float
-        Margin of a strict improvement, finite and at least 0, default 0.
-
-    Returns
-    -------
-    np.ndarray
-        Boolean mask, shape (n_samples,), True for each nondominated row.
-
-    Raises
-    ------
-    ValueError
-        ``objectives`` is not a nonempty finite matrix, or ``tolerance`` is negative or not finite.
-    """
-
-    values = as_float_array(objectives, name="objectives")
-    tolerance = _as_real_scalar(tolerance, name="tolerance")
-    if values.ndim != 2 or values.shape[1] == 0:
-        raise ValueError("objectives must be a nonempty sample-major matrix.")
-    if not np.all(np.isfinite(values)):
-        raise ValueError("objectives must contain only finite values.")
-    if tolerance < 0.0 or not np.isfinite(tolerance):
-        raise ValueError("tolerance must be finite and nonnegative.")
-    # A row never dominates itself, so every row can compete with every row, itself included.
-    mask: np.ndarray = _dominator_counts(values, values, tolerance) == 0
-    return mask
-
-
-_DOMINANCE_BLOCK_PAIRS = 2**20
-"""Largest number of competitor-candidate pairs that one dominance block compares at once."""
-
-
-def _dominator_counts(
-    competitors: FloatArray, candidates: FloatArray, tolerance: float
-) -> np.ndarray:
-    """Count, for each candidate row, the competitor rows that dominate it.
-
-    The relation is built one objective column at a time: a weak matrix accumulates
-    ``competitor <= candidate`` with a logical and, and a strict matrix accumulates
-    ``competitor < candidate - tolerance`` with a logical or. A pair is a dominance when both hold.
-    A row never dominates itself, because ``value < value - tolerance`` is false. Blocks of
-    competitor rows keep each pairwise matrix at about ``_DOMINANCE_BLOCK_PAIRS`` entries.
-
-    Parameters
-    ----------
-    competitors : FloatArray
-        Rows that can dominate, shape (n_competitors, n_objectives).
-    candidates : FloatArray
-        Rows that can be dominated, shape (n_candidates, n_objectives).
-    tolerance : float
-        Margin of a strict improvement, at least 0.
-
-    Returns
-    -------
-    np.ndarray
-        Integer count of dominating competitors per candidate, shape (n_candidates,).
-    """
-    counts = np.zeros(candidates.shape[0], dtype=np.int64)
-    if competitors.shape[0] == 0 or candidates.shape[0] == 0:
-        return counts
-    shifted = candidates - tolerance
-    block_size = max(1, _DOMINANCE_BLOCK_PAIRS // candidates.shape[0])
-    for start in range(0, competitors.shape[0], block_size):
-        block = competitors[start : start + block_size]
-        weakly_better = np.ones((block.shape[0], candidates.shape[0]), dtype=bool)
-        strictly_better = np.zeros_like(weakly_better)
-        for column in range(candidates.shape[1]):
-            # Exact weak dominance keeps the relation acyclic. The tolerance only decides
-            # whether a strict improvement is large enough.
-            weakly_better &= block[:, column, None] <= candidates[None, :, column]
-            strictly_better |= block[:, column, None] < shifted[None, :, column]
-        counts += np.count_nonzero(weakly_better & strictly_better, axis=0)
-    return counts
-
-
-_SMALLEST_NORMAL = float(np.finfo(np.float64).tiny)
-"""Smallest positive normal float64; a smaller positive value has lost significand bits."""
-
-
-def pareto_hypervolume(
-    objectives: ArrayLike,
-    reference_point: ArrayLike,
-    *,
-    options: HypervolumeOptions | None = None,
-) -> float | None:
-    """Return the hypervolume that minimized objective rows dominate up to a reference point.
-
-    The hypervolume is the measure of the points ``z`` with ``row <= z <= reference_point`` for at
-    least one row. A row that is not strictly below the reference point in every objective adds
-    nothing, and an input without such a row gives 0. The module docstring describes the exact
-    computation; :class:`HypervolumeOptions` selects faster forms of it.
-
-    Parameters
-    ----------
-    objectives : array_like of shape (n_rows, n_objectives)
-        Finite minimized objective rows. Integer data must have magnitudes of at most ``2**53``, so
-        that its float64 conversion is exact.
-    reference_point : array_like of shape (n_objectives,)
-        Finite reference point in the units of the objectives, with the same integer rule.
-    options : HypervolumeOptions | None
-        Form of the computation. None uses the slicing computation.
-
-    Returns
-    -------
-    float | None
-        Hypervolume in the product of the objective units. None means unavailable: a distance to the
-        reference point or the measure exceeds the float64 range, or a scaled distance, a partial
-        product, or the measure falls below the normal float64 range, where measure can be lost.
-
-    Raises
-    ------
-    ValueError
-        The objectives are not a finite matrix with at least one column, the reference point is not
-        a finite vector with one value per objective, or integer data exceeds ``2**53`` in
-        magnitude.
-
-    Notes
-    -----
-    The distances to the reference point of each objective are scaled by a power of two, so that
-    their largest value lies in [0.5, 1). A power-of-two scaling is exact, so it changes no
-    rounding, and the scale factor returns exactly at the end. It keeps a thin box from underflowing
-    in an intermediate product: one row at the distances ``2**-600``, ``2**-600``, and ``2**500``
-    has the hypervolume ``2**-700``, but the unscaled cross-section ``2**-1200`` is below the
-    smallest float64 value. The same scaling prevents an intermediate overflow. It cannot help a row
-    whose distance is more than about ``2**1021`` times smaller than the largest distance of its
-    objective, or a slice whose product falls below the normal float64 range. Such a contribution
-    would be lost or rounded without a bound, so the function returns None instead of a value that
-    is too small. Tradeoff: a front with one such extreme row gives None, even when that row adds a
-    negligible share.
-
-    Examples
-    --------
-    >>> pareto_hypervolume([[1.0, 3.0], [2.0, 1.0]], [4.0, 4.0])
-    7.0
-    """
-
-    values = _exact_float_values(objectives, "objectives")
-    reference = _exact_float_values(reference_point, "reference_point")
-    if values.ndim != 2 or values.shape[1] == 0:
-        raise ValueError("objectives must be a matrix with at least one objective column.")
-    if reference.shape != (values.shape[1],):
-        raise ValueError("reference_point must hold one value per objective column.")
-    if not (np.all(np.isfinite(values)) and np.all(np.isfinite(reference))):
-        raise ValueError("objectives and reference_point must be finite.")
-    covering = np.all(values < reference, axis=1)
-    if not np.any(covering):
-        return 0.0
-    with np.errstate(over="ignore", invalid="ignore"):
-        distances = reference[None, :] - values[covering]
-    if not np.all(np.isfinite(distances)):
-        return None
-    # Scale each objective by a power of two, so the scaled products cannot overflow.
-    _, exponents = np.frexp(np.max(distances, axis=0))
-    with np.errstate(under="ignore"):
-        scaled = np.ldexp(distances, -exponents[None, :])
-    if np.any(scaled < _SMALLEST_NORMAL):
-        return None
-    scaled_measure = _dominated_measure(scaled, options or HypervolumeOptions())
-    if scaled_measure is None:
-        return None
-    with np.errstate(over="ignore", under="ignore"):
-        measure = float(np.ldexp(scaled_measure, int(np.sum(exponents))))
-    if not np.isfinite(measure) or measure < _SMALLEST_NORMAL:
-        return None
-    return measure
-
-
-def _exact_float_values(value: ArrayLike | None, name: str) -> FloatArray:
-    """Return a float64 copy of real data and reject integers that the conversion would round.
-
-    A float64 value has a 53-bit significand, so it represents every integer of magnitude at most
-    ``2**53`` exactly and rounds some larger integers.
-
-    Raises
-    ------
-    ValueError
-        The data is missing or complex, or integer data exceeds ``2**53`` in magnitude.
-    """
-    if value is None:
-        raise ValueError(f"{name} is required.")
-    array = np.asarray(value)
-    if array.dtype.kind in "iu" and array.size:
-        limit = 2**53
-        if np.any(array > limit) or (array.dtype.kind == "i" and np.any(array < -limit)):
-            raise ValueError(
-                f"{name} holds integers beyond 2**53 in magnitude; their float64 conversion is "
-                "inexact."
-            )
-    return np.array(as_float_array(array, name=name), dtype=np.float64)
-
-
-def _dominated_measure(extents: FloatArray, options: HypervolumeOptions) -> float | None:
-    """Return the measure of the union of the origin-anchored boxes ``[0, extents[i]]``.
-
-    The boxes are sorted by their last extent in descending order. Between the levels ``L[i]`` and
-    ``L[i+1]`` of the last coordinate, exactly the boxes ``0..i`` reach the slice. The slice measure
-    is its thickness times the union measure of those boxes in the other coordinates. In two
-    dimensions, that cross-section is the running maximum of the first extent.
-
-    Parameters
-    ----------
-    extents : FloatArray
-        Positive box extents, shape (n_boxes, n_dimensions), with at least one box and one
-        dimension.
-    options : HypervolumeOptions
-        Form of the computation.
-
-    Returns
-    -------
-    float | None
-        Measure of the union. None when a positive slice product falls below the normal float64
-        range, because its contribution can be lost.
-
-    Notes
-    -----
-    With ``options.remove_contained_rows``, the slice loop keeps only the boxes of the cross-section
-    that no other box of it contains. Each box enters the cross-section before the slice of its
-    level is measured, also when it ties with the next level. A new box that a kept box contains
-    changes nothing, and the slice reuses the previous cross-section measure. Otherwise the new box
-    removes the kept boxes that it contains. With ``options.incremental_three_objective_sweep``,
-    three dimensions use :func:`_three_dimension_sweep`.
-    """
-    if extents.shape[1] == 1:
-        return float(np.max(extents[:, 0]))
-    if extents.shape[1] == 3 and options.incremental_three_objective_sweep:
-        return _three_dimension_sweep(extents)
-    ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
-    levels = ordered[:, -1]
-    thickness = levels - np.append(levels[1:], 0.0)
-    if extents.shape[1] == 2:
-        with np.errstate(under="ignore"):
-            slices = thickness * np.maximum.accumulate(ordered[:, 0])
-        if np.any((thickness > 0.0) & (slices < _SMALLEST_NORMAL)):
-            return None
-        return float(np.sum(slices))
-    measure = 0.0
-    if not options.remove_contained_rows:
-        for index in np.flatnonzero(thickness > 0.0):
-            section = _dominated_measure(ordered[: index + 1, :-1], options)
-            if section is None:
-                return None
-            product = float(thickness[index]) * section
-            if product < _SMALLEST_NORMAL:
-                return None
-            measure += product
-        return measure
-    # The cross-sections are nested: a box that another box contains adds nothing to this
-    # slice or to a later one, so only the uncontained boxes enter the recursion.
-    kept = np.empty((0, extents.shape[1] - 1), dtype=np.float64)
-    kept_section: float | None = None
-    changed = False
-    for position in range(ordered.shape[0]):
-        box = ordered[position, :-1]
-        if not np.any(np.all(kept >= box, axis=1)):
-            kept = np.vstack((kept[~np.all(kept <= box, axis=1)], box))
-            changed = True
-        if thickness[position] > 0.0:
-            if changed:
-                kept_section = _dominated_measure(kept, options)
-                changed = False
-            if kept_section is None:
-                return None
-            product = float(thickness[position]) * kept_section
-            if product < _SMALLEST_NORMAL:
-                return None
-            measure += product
-    return measure
-
-
-def _three_dimension_sweep(extents: FloatArray) -> float | None:
-    """Return the measure of a union of origin-anchored boxes in three dimensions by a sweep.
-
-    The boxes enter in the descending order of their last extent. The cross-section below the level
-    of a box is the union of the rectangles ``[0, x] x [0, y]`` of the boxes that entered so far.
-    The function keeps it as a staircase: the rectangles that no other rectangle contains, sorted by
-    ascending ``x``, which then have descending ``y``. A new rectangle ``(a, b)`` that a staircase
-    rectangle contains adds no area. Otherwise it adds ``(x_j - x_previous) * (b - y_j)`` above each
-    staircase rectangle that it contains, plus ``(a - x_last) * (b - y_next)`` up to its own ``a``.
-    Here ``x_last`` is the right edge of the last contained rectangle (or of the rectangle before
-    them), and ``y_next`` is the height of the next staircase rectangle (0 when none). The contained
-    rectangles then leave the staircase. Each slice adds its thickness times the current area.
-    Binary searches keep the work at ``O(n log n)`` comparisons.
-
-    Parameters
-    ----------
-    extents : FloatArray
-        Positive box extents, shape (n_boxes, 3), with at least one box.
-
-    Returns
-    -------
-    float | None
-        Measure of the union. None when an area term with two positive factors, or a slice product,
-        falls below the normal float64 range, because measure can be lost.
-    """
-    ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
-    levels = ordered[:, -1]
-    thickness = levels - np.append(levels[1:], 0.0)
-    # The staircase: ascending x with descending y.
-    xs: list[float] = []
-    ys: list[float] = []
-    area = 0.0
-    measure = 0.0
-    for index in range(ordered.shape[0]):
-        a, b = float(ordered[index, 0]), float(ordered[index, 1])
-        first_wider = bisect.bisect_left(xs, a)
-        if not (first_wider < len(xs) and ys[first_wider] >= b):
-            # The new rectangle contains the staircase rectangles with x <= a and y <= b. They
-            # form the index range [first_contained, end), because y descends.
-            end = bisect.bisect_right(xs, a)
-            first_contained = end
-            while first_contained > 0 and ys[first_contained - 1] <= b:
-                first_contained -= 1
-            left = xs[first_contained - 1] if first_contained > 0 else 0.0
-            # Python float products underflow silently, so the test below sees every loss.
-            for position in range(first_contained, end):
-                width, height = xs[position] - left, b - ys[position]
-                if width > 0.0 and height > 0.0 and width * height < _SMALLEST_NORMAL:
-                    return None
-                area += width * height
-                left = xs[position]
-            next_height = ys[end] if end < len(ys) else 0.0
-            width, height = a - left, b - next_height
-            if width > 0.0 and height > 0.0 and width * height < _SMALLEST_NORMAL:
-                return None
-            area += width * height
-            xs[first_contained:end] = [a]
-            ys[first_contained:end] = [b]
-        if thickness[index] > 0.0:
-            product = float(thickness[index]) * area
-            if product < _SMALLEST_NORMAL:
-                return None
-            measure += product
-    return measure
 
 
 def _initial_population(
@@ -1110,7 +905,7 @@ def _offspring(
     problem: OptimizationProblem,
     population: FloatArray,
     ranks: np.ndarray,
-    crowding: FloatArray,
+    scores: FloatArray,
     offspring_size: int,
     options: ParetoSearchOptions,
     generator: Generator,
@@ -1130,8 +925,8 @@ def _offspring(
         Current population, shape (n_population, n_variables).
     ranks : np.ndarray
         Integer rank per member, shape (n_population,); lower is better.
-    crowding : FloatArray
-        Crowding value per member, shape (n_population,); larger is better within a rank.
+    scores : FloatArray
+        Within-front score per member, shape (n_population,). Larger is better.
     offspring_size : int
         Number of children, at least 0.
     options : ParetoSearchOptions
@@ -1146,8 +941,8 @@ def _offspring(
     """
     children = np.empty((offspring_size, problem.bounds.dimension), dtype=np.float64)
     for index in range(offspring_size):
-        first = _tournament(ranks, crowding, generator)
-        second = _tournament(ranks, crowding, generator)
+        first = _tournament(ranks, scores, generator)
+        second = _tournament(ranks, scores, generator)
         child = population[first].copy()
         if generator.random() < options.crossover_rate:
             factor = generator.random(problem.bounds.dimension)
@@ -1166,7 +961,7 @@ def _batched_offspring(
     problem: OptimizationProblem,
     population: FloatArray,
     ranks: np.ndarray,
-    crowding: FloatArray,
+    scores: FloatArray,
     offspring_size: int,
     options: ParetoSearchOptions,
     generator: Generator,
@@ -1187,8 +982,8 @@ def _batched_offspring(
         ranks[member] != ranks[rival],
         ranks[member] < ranks[rival],
         np.where(
-            crowding[member] != crowding[rival],
-            crowding[member] > crowding[rival],
+            scores[member] != scores[rival],
+            scores[member] > scores[rival],
             tie_breaks < 0.5,
         ),
     )
@@ -1204,30 +999,30 @@ def _batched_offspring(
     return problem.project(np.where(mutate, children + steps, children))
 
 
-def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -> int:
+def _tournament(ranks: np.ndarray, scores: FloatArray, generator: Generator) -> int:
     """Return the index of the better of two members drawn with replacement.
 
-    The lower rank wins, then the larger crowding distance; a full tie is broken with probability
+    The lower rank wins, then the larger score. A full tie is broken with probability
     one half. The two draws can give the same member.
     """
     candidates = generator.integers(0, ranks.size, size=2)
     first, second = int(candidates[0]), int(candidates[1])
     if ranks[first] != ranks[second]:
         return first if ranks[first] < ranks[second] else second
-    if crowding[first] != crowding[second]:
-        return first if crowding[first] > crowding[second] else second
+    if scores[first] != scores[second]:
+        return first if scores[first] > scores[second] else second
     return first if generator.random() < 0.5 else second
 
 
 def _constrained_ranking(
     objectives: FloatArray,
     constraints: ConstraintValues,
-    constraint_tolerance: float | None,
-    front_tolerance: float,
-) -> tuple[np.ndarray, FloatArray]:
-    """Return member ranks and crowding values, feasible members first.
+    options: ParetoSearchOptions,
+    generator: Generator,
+) -> tuple[IntArray, FloatArray, IntArray | None, BoolArray | None, float | None]:
+    """Return front ranks, within-front scores and optional survival diagnostics.
 
-    Feasible rows get nondominated-sorting ranks and crowding distances. Infeasible rows rank after
+    Feasible rows get nondominated-sorting ranks. Infeasible rows rank after
     every feasible row by their summed violation (``ConstraintValues.total_violation``). Sorted
     violations that ``numpy.isclose`` accepts with its default tolerances share a dense rank: the
     rank grows by one at each new violation level, without gaps.
@@ -1238,24 +1033,28 @@ def _constrained_ranking(
         Objective rows, shape (n_population, n_objectives); finite at feasible rows.
     constraints : ConstraintValues
         Residuals of the same rows.
-    constraint_tolerance : float | None
-        Feasibility tolerance of every column, or None for the tolerance of each source.
-    front_tolerance : float
-        Margin of a strict improvement in the dominance test, at least 0.
+    options : ParetoSearchOptions
+        Dominance tolerance and preference settings.
+    generator : Generator
+        Source of the clearing order.
 
     Returns
     -------
-    ranks : np.ndarray
+    ranks : IntArray
         Integer rank per row, starting at zero.
-    crowding : FloatArray
-        Crowding values, as :func:`_crowding_values` returns them.
+    scores : FloatArray
+        Larger scores win within a rank.
+    preference_ranks, cleared : IntArray | None, BoolArray | None
+        As in ParetoIteration, for all rows before selection.
+    geometry_exponent : float | None
+        As in ParetoIteration.
     """
-    feasible = constraints.feasible(constraint_tolerance)
-    violation = constraints.total_violation(constraint_tolerance)
+    feasible = constraints.feasible()
+    violation = constraints.total_violation()
     ranks = np.empty(objectives.shape[0], dtype=np.int64)
     next_rank = 0
     if np.any(feasible):
-        feasible_ranks = _nondominated_ranks(objectives[feasible], front_tolerance)
+        feasible_ranks = _nondominated_ranks(objectives[feasible], options.front_tolerance)
         ranks[feasible] = feasible_ranks
         next_rank = int(np.max(feasible_ranks)) + 1
     infeasible_indices = np.flatnonzero(~feasible)
@@ -1265,7 +1064,218 @@ def _constrained_ranking(
         # A sorted violation that is not close to its predecessor starts a new dense level.
         new_level = ~np.isclose(sorted_violation[1:], sorted_violation[:-1])
         ranks[order] = next_rank + np.concatenate(([0], np.cumsum(new_level)))
-    return ranks, _crowding_values(objectives, constraints, ranks, constraint_tolerance)
+    if options.survival == "adaptive-geometry":
+        scores = -violation
+        exponent = None
+        if np.any(feasible):
+            scores[feasible], exponent = _adaptive_scores(objectives[feasible], ranks[feasible])
+        return ranks, scores, None, None, exponent
+    if options.aspiration_points is None:
+        return ranks, _crowding_values(objectives, constraints, ranks, None), None, None, None
+
+    assert options.epsilon is not None
+    preferences = np.zeros(len(ranks), dtype=np.int64)
+    cleared = np.zeros(len(ranks), dtype=bool)
+    scores = -violation
+    if np.any(feasible):
+        preferences[feasible], cleared[feasible] = _reference_preferences(
+            objectives[feasible],
+            ranks[feasible],
+            options.aspiration_points,
+            options.epsilon,
+            generator,
+        )
+        # A penalty of one population size puts every cleared member after every
+        # uncleared member of its front while preserving the order within each group.
+        scores[feasible] = -preferences[feasible] - len(ranks) * cleared[feasible]
+    return ranks, scores, preferences, cleared, None
+
+
+def _normalize_geometry(
+    objectives: FloatArray, first: BoolArray
+) -> tuple[FloatArray, BoolArray, float | None]:
+    """Fit the first front and use its origin, intercepts and exponent for all ranks."""
+    with np.errstate(over="ignore"):
+        shifted = objectives - np.min(objectives[first], axis=0)
+    if not np.all(np.isfinite(shifted)):
+        raise ValueError("Objective spans exceed the float64 range. Rescale the objectives.")
+    spans = np.max(shifted[first], axis=0)
+    varying = spans > 0
+    scales = np.where(varying, spans, np.max(shifted, axis=0))
+    with np.errstate(over="ignore", under="ignore"):
+        normalized = np.divide(shifted, scales, out=np.zeros_like(shifted), where=scales > 0)
+    if not np.all(np.isfinite(normalized)) or np.any((shifted != 0) & (normalized == 0)):
+        raise ValueError("Normalized objectives exceed the float64 range. Rescale the objectives.")
+
+    front = normalized[first][:, varying]
+    size, dimensions = front.shape
+    extreme = np.zeros(size, dtype=bool)
+    if dimensions == 0:
+        return normalized, extreme, None
+    # Work in units of column spans so objective units cannot bias the rank test.
+    axes = np.argmax(front, axis=0)
+    extreme[axes] = True
+    if dimensions == 1:
+        return normalized, extreme, None
+    if np.count_nonzero(extreme) == dimensions:
+        try:
+            coefficients, _, rank, _ = np.linalg.lstsq(front[axes], np.ones(dimensions), rcond=None)
+            full_rank = rank == dimensions
+        except np.linalg.LinAlgError:
+            full_rank = False
+        # A coefficient is the reciprocal of the intercept in these units.
+        if full_rank and np.all(np.isfinite(coefficients)) and np.all(coefficients > 0):
+            with np.errstate(over="ignore", under="ignore"):
+                normalized[:, varying] *= coefficients
+            if not np.all(np.isfinite(normalized)) or np.any((shifted != 0) & (normalized == 0)):
+                raise ValueError("Normalized objectives exceed the float64 range.")
+            front = normalized[first][:, varying]
+
+    # The mean gives the coordinate of the orthogonal projection onto the diagonal.
+    means = np.mean(front, axis=1)
+    distance = np.hypot.reduce(front - means[:, None], axis=1)
+    center = int(np.argmin(distance))
+    coordinate = means[center]
+    if extreme[center] or not 0 < coordinate < 1:
+        return normalized, extreme, None
+    exponent = -np.log(dimensions) / np.log(coordinate)
+    return normalized, extreme, float(exponent)
+
+
+def _lp_lengths(rows: FloatArray, exponent: float) -> FloatArray:
+    """Scale each row before raising it to a power so large exponents stay usable."""
+    absolute = np.abs(rows)
+    scale = np.max(absolute, axis=1)
+    with np.errstate(under="ignore", over="ignore"):
+        relative = absolute / np.where(scale > 0, scale, 1)[:, None]
+        total = np.sum(relative**exponent, axis=1)
+        lengths = scale * total ** (1 / exponent)
+        # A small exponent can overflow the power before a tiny scale cancels it.
+        overflow = np.isinf(lengths)
+        if overflow.any():
+            lengths[overflow] = np.exp(np.log(scale[overflow]) + np.log(total[overflow]) / exponent)
+    if not np.all(np.isfinite(lengths)):
+        raise ValueError("Adaptive geometry distances exceed the float64 range.")
+    return lengths
+
+
+def _adaptive_scores(objectives: FloatArray, ranks: IntArray) -> tuple[FloatArray, float | None]:
+    """Assign AGE-MOEA scores to feasible members, one first-front neighbor at a time."""
+    first = ranks == 0
+    normalized, extreme, estimate = _normalize_geometry(objectives, first)
+    exponent = 1.0 if estimate is None else estimate
+    proximity = _lp_lengths(normalized, exponent)
+    # A tolerance can put the ideal point and nearby rows in the same front.
+    priority = np.finfo(float).max
+    scores = np.full(len(ranks), priority)
+    with np.errstate(over="ignore"):
+        scores[~first] = 1 / proximity[~first]
+
+    front = normalized[first]
+    radii = proximity[first]
+    protected = extreme | (radii == 0)
+    assigned = np.full(len(front), priority)
+    remaining = np.flatnonzero(~protected)
+    nearest = np.full(len(front), np.inf)
+    second = np.full(len(front), np.inf)
+    neighbors = np.flatnonzero(protected)
+    # Only the newest neighbors can improve either minimum. This avoids a full
+    # distance matrix and visits each pair of interior members once.
+    while remaining.size:
+        for neighbor in neighbors:
+            distances = _lp_lengths(front[remaining] - front[neighbor], exponent)
+            previous = nearest[remaining]
+            second[remaining] = np.minimum(second[remaining], np.maximum(previous, distances))
+            nearest[remaining] = np.minimum(previous, distances)
+        with np.errstate(over="ignore"):
+            diversity = nearest[remaining]
+            # With a positive tolerance one row can be extreme on every axis.
+            if len(front) - remaining.size >= 2:
+                diversity += second[remaining]
+            values = diversity / radii[remaining]
+        winner = int(np.argmax(values))
+        chosen = remaining[winner]
+        assigned[chosen] = values[winner]
+        neighbors = remaining[winner : winner + 1]
+        remaining = np.delete(remaining, winner)
+    scores[first] = assigned
+    if not np.all(np.isfinite(scores)):
+        raise ValueError("Adaptive geometry scores exceed the float64 range.")
+    return scores, estimate
+
+
+def _distance_ranks(front: FloatArray, point: FloatArray, spans: FloatArray) -> IntArray:
+    """Rank normalized distances, resolving close comparisons before rounding.
+
+    A distant aspiration point can make two different norms round to the same float.
+    In that case compare squared distances as exact ratios of the supplied floats.
+    """
+    with np.errstate(over="ignore"):
+        distances = np.hypot.reduce((front - point) / spans, axis=1)
+    if not np.all(np.isfinite(distances)):
+        raise ValueError("Normalized distances to aspiration_points exceed the float64 range.")
+    order = np.argsort(distances)
+    ordered = distances[order]
+    # Subtraction, division and the accumulated norm each contribute rounding error.
+    # This guard selects the comparison method. It never declares two rows tied.
+    margin = (len(point) + 4) * np.finfo(float).eps * ordered[1:]
+    close = np.flatnonzero(np.diff(ordered) <= margin)
+    if close.size and np.any(front[order[close]] != front[order[close + 1]]):
+        target = [Fraction(float(x)) for x in point]
+        widths = [Fraction(float(x)) for x in spans]
+        squared = [
+            sum(
+                ((Fraction(float(x)) - y) / width) ** 2
+                for x, y, width in zip(row, target, widths, strict=True)
+            )
+            for row in front
+        ]
+        sorted_squared = sorted(squared)
+        return np.array([bisect_left(sorted_squared, d) + 1 for d in squared], dtype=np.int64)
+    return np.asarray(np.searchsorted(ordered, distances), dtype=np.int64) + 1
+
+
+def _reference_preferences(
+    objectives: FloatArray,
+    ranks: IntArray,
+    points: FloatArray,
+    epsilon: float,
+    generator: Generator,
+) -> tuple[IntArray, BoolArray]:
+    """Rank and clear each feasible front using common feasible population spans."""
+    with np.errstate(over="ignore"):
+        spans = np.ptp(objectives, axis=0)
+    if not np.all(np.isfinite(spans)):
+        raise ValueError("Objective spans exceed the float64 range. Rescale the objectives.")
+    varying = spans > 0
+    spans = spans[varying]
+    values = objectives[:, varying]
+    points = points[:, varying]
+    preferences = np.full(len(ranks), len(ranks), dtype=np.int64)
+    cleared = np.zeros(len(ranks), dtype=bool)
+    for rank in np.unique(ranks):
+        members = np.flatnonzero(ranks == rank)
+        if members.size == 1:
+            preferences[members] = 1
+            continue
+        front = values[members]
+        for point in points:
+            positions = _distance_ranks(front, point, spans)
+            preferences[members] = np.minimum(preferences[members], positions)
+
+        # A random permutation lets us skip cleared members without redrawing.
+        order = generator.permutation(members)
+        for position, center in enumerate(order):
+            if cleared[center]:
+                continue
+            remaining = order[position + 1 :]
+            gaps = np.abs(values[remaining] - values[center])
+            if epsilon == 0:
+                # Compare before scaling so underflow cannot create duplicates.
+                cleared[remaining] |= np.all(gaps == 0, axis=1)
+            else:
+                cleared[remaining] |= np.sum(gaps / spans, axis=1) <= epsilon
+    return preferences, cleared
 
 
 def _crowding_values(
@@ -1352,6 +1362,124 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     if np.any(ranks < 0):
         raise FloatingPointError("Pareto ranking failed to produce a removable front.")
     return ranks
+
+
+def _nearest_line_exact(row: FloatArray, directions: FloatArray) -> tuple[int, float]:
+    """Recover the nearest line when scaling would erase a small coordinate.
+
+    Maximizing the squared projection minimizes the squared perpendicular distance.
+    Subtract the best squared projection from the squared length in exact arithmetic.
+    """
+    values = [Fraction(float(x)) for x in row]
+    best = Fraction(-1)
+    best_index = 0
+    for index, direction in enumerate(directions):
+        line = [Fraction(float(x)) for x in direction]
+        dot = sum((x * y for x, y in zip(values, line, strict=True)), Fraction())
+        weight = dot / sum((y * y for y in line), Fraction())
+        if dot * weight > best:
+            best = dot * weight
+            best_index = index
+    squared = sum((x * x for x in values), Fraction()) - best
+    if not squared:
+        return best_index, 0.0
+
+    # Round the length once. Even a rounded intermediate norm can put a distance
+    # on the wrong side of half the smallest subnormal unit.
+    exponent = squared.numerator.bit_length() - squared.denominator.bit_length()
+    if squared < Fraction(2) ** exponent:
+        exponent -= 1
+    # Binary64 has 52 stored fraction bits. Subnormal spacing is 2**-1074.
+    unit = Fraction(2) ** max(exponent // 2 - 52, -1074)
+    units_squared = squared / (unit * unit)
+    lower = isqrt(int(units_squared))
+    # Compare against the squared midpoint. An exact tie goes to the even neighbor.
+    midpoint_squared = Fraction((2 * lower + 1) ** 2, 4)
+    if units_squared > midpoint_squared or (units_squared == midpoint_squared and lower % 2):
+        lower += 1
+    if lower == 0:
+        raise ValueError("Reference line distance is too small for float64.")
+    try:
+        distance = float(lower * unit)
+    except OverflowError as error:
+        raise ValueError("Reference line distances exceed the float64 range.") from error
+    return best_index, distance
+
+
+def _associate_directions(
+    normalized: FloatArray, directions: FloatArray
+) -> tuple[IntArray, FloatArray]:
+    """Return each normalized row's nearest line index and perpendicular distance.
+
+    Both matrices have one column per objective. Scale by each row's largest
+    coordinate to bound dot products. The projection residual keeps small distances
+    that subtraction of squared lengths could lose.
+    """
+    lines = directions / np.max(directions, axis=1, keepdims=True)
+    tiny = np.finfo(float).tiny
+    extreme_lines = np.any((directions != 0) & (lines < tiny))
+    squared_lengths = np.sum(lines**2, axis=1)
+    indices = np.empty(len(normalized), dtype=np.int64)
+    distances = np.empty(len(normalized))
+    # Limit the size of the pairwise distance matrix when many lines are supplied.
+    block_size = max(1, 262144 // len(lines))
+    for start in range(0, len(normalized), block_size):
+        block = slice(start, start + block_size)
+        rows = normalized[block]
+        scales = np.max(rows, axis=1)
+        scaled = rows / np.where(scales > 0, scales, 1.0)[:, None]
+        projection = np.einsum("ij,kj->ik", scaled, lines) / squared_lengths
+        perpendicular = np.zeros_like(projection)
+        for axis in range(rows.shape[1]):
+            residual = scaled[:, axis, None] - projection * lines[:, axis]
+            np.hypot(perpendicular, residual, out=perpendicular)
+        indices[block] = np.argmin(perpendicular, axis=1)
+        with np.errstate(over="ignore"):
+            distances[block] = perpendicular[np.arange(len(rows)), indices[block]] * scales
+        extreme_rows = np.any((rows != 0) & (scaled < tiny), axis=1)
+        for offset in np.flatnonzero(extreme_rows | extreme_lines):
+            indices[start + offset], distances[start + offset] = _nearest_line_exact(
+                rows[offset], directions
+            )
+    if not np.all(np.isfinite(distances)):
+        raise ValueError("Reference line distances exceed the float64 range.")
+    return indices, distances
+
+
+def _select_niches(
+    niches: IntArray,
+    distances: FloatArray,
+    accepted: int,
+    size: int,
+    generator: Generator,
+) -> IntArray:
+    """Keep the accepted prefix and fill the remaining places from the split front.
+
+    The line indices and distances share the row order of the selection pool.
+    Return indices into that pool in selection order.
+    """
+    counts = np.bincount(niches[:accepted], minlength=int(niches.max()) + 1)
+    candidates: list[list[int]] = [[] for _ in range(len(counts))]
+    for row in range(accepted, len(niches)):
+        candidates[niches[row]].append(row)
+
+    # Exhausted niches cannot compete, even if they have the smallest count.
+    available = np.flatnonzero([len(group) for group in candidates])
+    keep = np.arange(size, dtype=np.int64)
+    for position in range(accepted, size):
+        occupancy = counts[available]
+        least = available[occupancy == occupancy.min()]
+        niche = least[generator.integers(len(least))]
+        group = candidates[niche]
+        if counts[niche] == 0:
+            choice = int(np.argmin(distances[group]))
+        else:
+            choice = int(generator.integers(len(group)))
+        keep[position] = group.pop(choice)
+        counts[niche] += 1
+        if not group:
+            available = available[available != niche]
+    return keep
 
 
 def _crowding_distance(objectives: FloatArray) -> FloatArray:

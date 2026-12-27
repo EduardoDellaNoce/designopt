@@ -637,6 +637,7 @@ def plot_population_progress(
             resolved_stage,
             names,
             styles,
+            animate=animate,
             show_contour=show_contour,
             landscape=landscape,
             include_legend=include_legend,
@@ -1160,6 +1161,7 @@ def _progress_figure(
     names: tuple[str, ...],
     styles: ProgressStyleOptions,
     *,
+    animate: bool,
     show_contour: bool,
     landscape: _LandscapeSettings,
     include_legend: bool,
@@ -1181,6 +1183,8 @@ def _progress_figure(
         Retained generation records, in history order.
     resolved_stage : PopulationStage
         ``"none"`` or an algorithm stage, as resolved by :func:`_resolve_population_stage`.
+    animate : bool
+        True uses one panel layout for all frames.
     names : tuple[str, ...]
         One axis label per design variable.
     styles : ProgressStyleOptions
@@ -1247,6 +1251,7 @@ def _progress_figure(
             resolved_stage,
             names,
             styles,
+            animate=animate,
             show_contour=show_contour,
             landscape=landscape,
             include_legend=include_legend,

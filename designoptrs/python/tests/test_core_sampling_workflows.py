@@ -16,6 +16,19 @@ BoolArray = NDArray[np.bool_]
 class CoreSamplingWorkflows(unittest.TestCase):
     """Keep sampling work counts, optional evidence, copied callbacks, and ordinary partial outcomes truthful."""
 
+    def test_low_discrepancy_blocks_preserve_order_and_seed(self) -> None:
+        """Check sequence selection, start index and scrambling through the Python binding."""
+        from designoptrs import halton_sample, sobol_sample
+
+        box = DesignBox([0.0], [1.0])
+        for sample, expected in ((halton_sample, 0.25), (sobol_sample, 0.75)):
+            self.assertEqual(sample(box, 1, start_index=2)[0, 0], expected)
+            rows = sample(box, 5, scramble=True, seed=7)
+            np.testing.assert_array_equal(rows[2:], sample(box, 3, start_index=2, scramble=True, seed=7))
+            self.assertFalse(np.array_equal(rows, sample(box, 5, scramble=True, seed=8)))
+            with self.assertRaises(TypeError):
+                sample(box, 2, start_index=True)
+
     def test_modified_lloyd_keeps_actual_geometry_work_and_nonconverged_resource_caps(self) -> None:
         """Native vertex means retain outside vertices while rejected proposals and zero-work caps preserve valid samples."""
         from designoptrs import relax_lloyd_unit

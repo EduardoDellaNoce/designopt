@@ -160,7 +160,7 @@ from numpy.random import Generator
 from numpy.typing import ArrayLike
 from scipy.linalg import cho_factor, cho_solve, solve_triangular
 from scipy.optimize import OptimizeResult, minimize
-from scipy.special import ndtr
+from scipy.special import erfcx, ndtr
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
@@ -2673,37 +2673,70 @@ def expected_improvement(
     Returns
     -------
     FloatArray
-        EI of each design in objective units, at least 0, shape (n_points,). Finite inputs give
-        finite scores, unless ``current_best - mean - exploration`` overflows.
+        EI of each design in objective units, at least 0, shape (n_points,). The score can
+        overflow if the expected gain exceeds the floating-point range.
 
     Notes
     -----
-    The function returns ``max(I * Phi(z) + s * phi(z), 0)``. Below about ``z = -37`` the two
-    terms are subnormal numbers of almost equal size and opposite sign, and the exact value is
-    smaller than their rounding error. A distribution function that keeps subnormal tail values can
-    then give a tiny negative sum, for example ``-1.24e-322`` at ``z = -38.4``. The true value is
-    nonnegative, so the clamp changes only such a residue. SciPy ``ndtr`` returns 0 below about
-    ``z = -37.7``, so with it the sum is nonnegative already; the clamp makes the result
-    independent of this tail behavior. A NaN stays NaN.
+    For a large negative standardized gain, the two Gaussian terms nearly cancel.
+    The calculation combines their logarithmic tail factor with the deviation before
+    exponentiation. This preserves measurable gains even when the density rounds to zero.
     """
 
     current_best = _as_real_scalar(current_best, name="current_best")
     exploration = _as_real_scalar(exploration, name="exploration")
     prediction = model.predict(points, uncertainty_kind="latent")
-    improvement = current_best - prediction.mean - exploration
-    standard_deviation = prediction.standard_deviation
-    # Zero deviation: the deterministic limit max(I, 0).
-    result = np.maximum(improvement, 0.0)
-    positive = standard_deviation > 0.0
-    with np.errstate(over="ignore", divide="ignore"):
-        z = improvement[positive] / standard_deviation[positive]
-        # EI = I * Phi(I / s) + s * phi(I / s), with improvement I and deviation s. The exact
-        # value is nonnegative; the clamp removes a negative rounding residue of the far tail.
-        result[positive] = np.maximum(
-            improvement[positive] * _standard_normal_cdf(z)
-            + standard_deviation[positive] * _standard_normal_pdf(z),
-            0.0,
+    return _expected_gain(current_best, prediction.mean, prediction.standard_deviation, exploration)
+
+
+def _expected_gain(
+    best: float, mean: FloatArray, deviation: FloatArray, exploration: float
+) -> FloatArray:
+    """Scale only rows where subtracting finite costs overflows."""
+    with np.errstate(over="ignore"):
+        delta = best - mean - exploration
+        overflow = np.isinf(delta)
+        if not overflow.any():
+            return _normal_improvement(delta, deviation)
+        # Three finite terms fit after division by four. Expected gain scales
+        # with both the mean improvement and its standard deviation.
+        delta[overflow] = best / 4 - mean[overflow] / 4 - exploration / 4
+        gains = np.empty_like(delta)
+        gains[~overflow] = _normal_improvement(delta[~overflow], deviation[~overflow])
+        gains[overflow] = _normal_improvement(delta[overflow], deviation[overflow] / 4, unit=4.0)
+        return gains
+
+
+def _log_normal_shortfall(t: FloatArray) -> FloatArray:
+    """Return log expected improvement in standard units for shortfalls above six deviations."""
+    # The scaled complementary error function gives Phi(-t) / phi(t) without
+    # rounding either probability to zero. Beyond 60 deviations even a product
+    # with two maximal float scales vanishes.
+    with np.errstate(over="ignore"):
+        bounded = np.minimum(t, 60.0)
+        ratio = np.sqrt(np.pi / 2) * erfcx(bounded / np.sqrt(2))
+        return np.asarray(
+            -0.5 * (t**2 + np.log(2 * np.pi)) + np.log1p(-bounded * ratio), dtype=np.float64
         )
+
+
+def _normal_improvement(
+    improvement: FloatArray, standard_deviation: FloatArray, *, unit: float = 1.0
+) -> FloatArray:
+    """Return expected positive gains in the original objective units."""
+    # Zero deviation gives the deterministic limit max(I, 0).
+    result = unit * np.maximum(improvement, 0.0)
+    positive = standard_deviation > 0.0
+    with np.errstate(over="ignore", divide="ignore", under="ignore"):
+        z = improvement[positive] / standard_deviation[positive]
+        scale = standard_deviation[positive]
+        gains = unit * np.maximum(
+            improvement[positive] * _standard_normal_cdf(z) + scale * _standard_normal_pdf(z), 0.0
+        )
+        tail = z < -6.0
+        if tail.any():
+            gains[tail] = np.exp(np.log(unit * scale[tail]) + _log_normal_shortfall(-z[tail]))
+        result[positive] = gains
     return result
 
 
@@ -3204,15 +3237,19 @@ def _negative_acquisition_and_gradient(
     has the partial derivatives ``dEI/dI = Phi(z)`` and ``dEI/ds = phi(z)``, so
     ``dEI/dx = -Phi(z) * dmean/dx + phi(z) * ds/dx``. PI has
     ``dPI/dx = phi(z) * (dI/dx - z * ds/dx) / s``. For ``s = 0``, EI is ``max(I, 0)`` with the
-    gradient ``-dmean/dx`` where ``I > 0``, and PI is a step with the gradient zero. A zero
-    density (``|z|`` above about 38.6) removes the deviation term, also when ``ds/dx`` is very
-    large. Where the clamp of :func:`expected_improvement` acts, the value is zero near the design,
-    so the gradient is zero.
+    gradient ``-dmean/dx`` where ``I > 0``, and PI is a step with the gradient zero.
+    When expected improvement rounds to zero, the search uses a zero gradient.
+    Otherwise a large derivative can offset a small density.
     """
     mean, deviation, mean_gradient, deviation_gradient = model._latent_prediction_and_gradient(
         point
     )
     improvement = current_best - mean - exploration
+    scale = 1.0
+    if acquisition is expected_improvement and np.isinf(improvement):
+        scale = 4.0
+        improvement = current_best / scale - mean / scale - exploration / scale
+        deviation /= scale
     improvement_gradient = -mean_gradient
     no_gradient = np.zeros_like(mean_gradient)
     if deviation > 0.0:
@@ -3221,15 +3258,24 @@ def _negative_acquisition_and_gradient(
         cdf = float(_standard_normal_cdf(z))
         pdf = float(_standard_normal_pdf(z))
         if acquisition is expected_improvement:
-            # The clamp of expected_improvement keeps this value equal to its score. Where the
-            # rounded sum is negative, the clamped value is zero near this design, so its
-            # gradient is zero. A NaN sum fails the comparison and stays NaN.
-            raw = improvement * cdf + deviation * pdf
-            if raw < 0.0:
-                value = 0.0
+            value = float(
+                _normal_improvement(np.array([improvement]), np.array([deviation]), unit=scale)[0]
+            )
+            if value == 0.0:
                 gradient = no_gradient
+            elif abs(z) > 35.0:
+                # Apply the density in two factors. The density alone can round to
+                # zero before multiplication by a large derivative. In the lower
+                # tail, the Mills ratio gives the probability divided by density.
+                with np.errstate(over="ignore", under="ignore"):
+                    root_pdf = np.exp(-0.25 * z**2) / (2 * np.pi) ** 0.25
+                    gradient = root_pdf * (root_pdf * deviation_gradient)
+                    if z < 0:
+                        ratio = np.sqrt(np.pi / 2) * erfcx(-z / np.sqrt(2))
+                        gradient += (root_pdf * ratio) * (root_pdf * improvement_gradient)
+                    else:
+                        gradient += improvement_gradient
             else:
-                value = raw
                 gradient = cdf * improvement_gradient + (
                     pdf * deviation_gradient if pdf > 0.0 else no_gradient
                 )
@@ -3241,7 +3287,7 @@ def _negative_acquisition_and_gradient(
                 else no_gradient
             )
     elif acquisition is expected_improvement:
-        value = max(improvement, 0.0)
+        value = scale * max(improvement, 0.0)
         gradient = improvement_gradient if improvement > 0.0 else no_gradient
     else:
         value = float(improvement > 0.0)

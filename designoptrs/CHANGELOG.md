@@ -4,6 +4,140 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added illustrated Rust examples for StoGO box selection and ESCH mutation.
+
+- Added `stogo` for smooth box objectives. Sampled gradients rank boxes without certifying a global minimum.
+- Added `esch` with bounded Cauchy mutation and integer coordinates to population search.
+
+- Added six illustrated Rust examples for simplex warm starts, integer search, cuts, bounds and cone geometry.
+
+- Recheck affine constraints from their coefficients when cancellation can hide a violation in `solve`.
+
+- Added integer variable indices to linear programs. Continuous solvers require an explicit relaxation.
+- Added simplex warm starts with dual pivots after bound changes.
+- Added branch-and-bound for mixed-integer linear programs.
+- Added optional Gomory cuts for mixed-integer linear programs.
+- Added nonlinear branch-and-bound with conditional convexity bounds.
+- Added outer approximation with a mixed-integer linear master.
+- Added interval arithmetic and Hessian eigenvalue bounds.
+- Added spatial branch-and-bound with separate rigorous and estimated bounds.
+- Added conic programs with nonnegative, second-order and positive semidefinite blocks.
+- Added an interior-point conic solver with checked bounds and infeasibility certificates.
+
+- Added six examples of grid refinement, model-based trial selection and Hyperband promotions.
+- Preserved small expected improvements when a large prediction uncertainty offsets a tiny tail probability.
+- Reported numerical failure when every sampled hypervolume gain rounds to zero despite a positive total.
+- Added `MultiFidelityProblem` with separate limits on rows and cumulative resource charges.
+- Added `simplicial_homology_global_optimization` with grid refinement and local Nelder-Mead searches.
+- Added `radial_basis_optimization` with global and local trials by default.
+- Added `tree_parzen_estimator` with joint density kernels by default.
+- Added `random_forest_optimization` with a uniform draw every fifth iteration by default.
+- Added `successive_halving` with all Hyperband brackets by default.
+- Added `multiobjective_bayesian_optimization` with ParEGO by default and optional expected hypervolume improvement.
+- Added `pool_size_stable` for a stable count of candidate minima without a convergence claim.
+
+- Added eight runnable figures for constrained solvers and convex programs.
+- Added progress callbacks for interior-point linear programs and all quadratic program methods in the language interfaces.
+- Added `interior-point` for smooth constraints with positive slack variables.
+- Added `trust-region-sqp` for normal and tangential steps inside a shared radius.
+- Added `filter-sqp` for trial acceptance by objective and constraint violation.
+- Added `reduced-hessian-sqp` with dense working bases and elastic subproblems.
+- Added `generalized-reduced-gradient` with Newton feasibility restoration.
+- Added `cobyqa` for quadratic models of nonlinear constraints without derivatives.
+- Added the interior-point method for linear and convex quadratic programs. Simplex and active set remain the defaults.
+- Added ADMM for convex quadratic programs with polishing enabled by default.
+- Added `dual_infeasible` for a verified improving direction without a verified feasible point.
+- Added the Hock–Schittkowski reference cases 71, 72, 76, 100 and 106.
+
+- Added runnable figures that explain interpolation, retained curvature and constrained steps in five derivative-free solvers.
+- Added `cobyla` for constrained search with linear interpolation.
+- Added `uobyqa` for unconstrained search with a full quadratic model.
+- Added `newuoa` for unconstrained search with minimum-change curvature updates.
+- Added `bobyqa` for quadratic interpolation inside a finite box.
+- Added `lincoa` and `NonlinearConstraints::from_linear` for search with explicit affine constraints.
+- Fixed Moré–Sorensen steps when nearby eigenvalues mask a solution at the singular shift.
+- Added runnable figures for global search, population updates, Pareto selection and scalarization. Each example explains one solver decision.
+- Scalarized Pareto runs count interrupted transformed callbacks and flag incomplete local work.
+- Pareto search results now report whether an iteration or evaluation limit stopped the search.
+- Added shared row accounting for nested local runs and `PointSolver::is_local`.
+- Added `dividing_rectangles` with DIRECT by default, optional DIRECT-L and an optional Lipschitz gap certificate.
+- Added `simulated_annealing` with Gaussian visits and geometric cooling by default. Local search is optional.
+- Added `basin_hopping` with limited-memory BFGS by default and separate local results.
+- Added `multistart` with all starts by default and optional single-linkage and scatter-search filters.
+- Added `controlled_random_search` with simplex reflection and local mutation.
+- Added `stochastic_ranking_evolution_strategy` with the improved variant by default.
+- Added `natural_evolution_strategy` with full covariance by default and a separable option.
+- Added `artificial_bee_colony` with feasible-first selection by default.
+- Added `ant_colony` for continuous variables with rotated kernels by default.
+- Added adaptive geometry survival and its scores to `pareto_search`. Crowding remains the default.
+- Added `strength_pareto_evolution` with a fixed mating archive.
+- Added `hypervolume_evolution` with exact contributions by default.
+- Added `decomposition_evolution` with Tchebycheff scalarization and crossover by default.
+- Added `scalarized_pareto_front` with augmented Chebyshev subproblems by default, objective limits and achievement scalarization.
+- Added normal boundary intersection with archive dominance checks.
+- Added goal attainment, per-goal checks and smooth minimax transformations.
+
+- Extended `OPTIMAL` to verified global gap certificates within tolerance.
+- Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
+- Added examples that compare reflection, a rectangular dogleg and refitting after a coefficient reaches a bound.
+- Added examples of derivative-free searches, momentum restarts, batch losses and evidence for equation solvers.
+- Added examples of negative curvature, spectral acceptance, Lanczos subspaces and constrained search directions and models.
+- Added square equation problems. A stationary non-root now reports `residual_stationary` with `success=false`.
+- Added composite objectives and proximal operators for absolute values, boxes, nonnegative coordinates and Euclidean balls. Validated domain exclusions survive nested evaluators.
+- Added finite-sample objectives that count each loss and gradient sample against the row budget.
+- Added truncated Newton steps with projected line search and Hessian-vector products.
+- Added the dense Moré–Sorensen trust-region solver with a check of the final step over the ball.
+- Added the generalized Lanczos trust-region solver with a separate convergence check in the reduced space.
+- Added spectral projected gradients with a nonmonotone line search.
+- Added proximal gradient steps with optional acceleration and adaptive restarts.
+- Added stochastic gradient updates with learning-rate schedules and a final full-gradient check.
+- Added feasible directions for inequalities with a feasible start.
+- Added gradient projection with active-set restoration and multiplier checks.
+- Added quadratic models to conservative moving asymptotes. Reciprocal models remain the default.
+- Added Powell direction sets and signed Brent line minimization.
+- Added mesh adaptive polls and a progressive barrier to pattern search. Coordinate polling remains the default.
+- Added Subplex for simplex searches in adaptive subspaces.
+- Added implicit filtering for objectives with small-scale noise.
+- Added reflective trust-region steps for bounded nonlinear least squares.
+- Added Dogbox for nonlinear least squares with rectangular trust regions.
+- Added nonnegative and bounded linear least squares.
+- Added Powell hybrid steps for square equations.
+- Added direct and inverse Broyden updates for square equations.
+- Constrained methods now count completed objective gradients even when the Jacobian budget runs out.
+- Constrained stationarity tests now withhold success when the descent rate or threshold overflows.
+
+- Differential evolution plots show the recorded mutation strategy, donor sources and adaptive controls for jDE and SaDE.
+- Added the `cma_covariance` lesson. Compare the sampling ellipses of full and diagonal covariance adaptation.
+- Added the `cma_restarts` lesson. Compare how increasing and bi-population restarts spend the evaluation budget.
+- Added the `mixed_integer_operators` lesson. Follow two children through Laplace crossover, power mutation and randomized truncation.
+- Added the `pareto_survival` lesson. Compare survival by crowding, reference directions and aspiration points.
+- Added the `trust_region_dogleg` lesson. Follow the path from the Cauchy point toward the Newton point until it meets the trust boundary.
+- Added the `trust_region_sr1` lesson. See how a rejected step changes a symmetric rank-one model.
+- Added the `robust_fit` lesson. Compare how a shifted observation affects least squares and a Huber fit.
+- Added the `quasi_newton_updates` lesson. Compare the contours and steps predicted by two inverse Hessian updates.
+- Added the `conjugate_gradient_restarts` lesson. See why Powell’s test discards the previous direction.
+- Added the `conservative_mma` lesson. Follow the retry when a moving-asymptote model underestimates a trial value.
+- `multiobjective` generates reference directions, normalizes objectives and measures individual hypervolume contributions.
+- Quasi-Newton search supports the Davidon–Fletcher–Powell (DFP) inverse update. The existing BFGS update remains the default.
+- Trust-region search can learn a symmetric rank-one or BFGS model from trial gradients, including rejected trials.
+- Conjugate-gradient search adds four coefficient formulas and optional Powell restarts. Coefficient callbacks now take the previous direction as a third argument.
+- Trust-region search can follow a dogleg path. A failed Cholesky factorization selects the Cauchy step.
+- The method of moving asymptotes can retry a step until its model bounds the measured values.
+- Covariance matrix adaptation adds increasing and bi-population restarts with a summary for each run.
+- Diagonal covariance adaptation stores one variance per variable for separable problems.
+- Differential evolution adds individual control parameters (jDE) and learned strategy probabilities (SaDE).
+- Pareto search can preserve diversity along reference directions for many objectives.
+- Pareto search can favor solutions near specified aspiration points.
+- The genetic algorithm adds Laplace crossover and power mutation for mixed-integer designs.
+- Gauss–Newton and Levenberg–Marquardt support robust losses and report inlier and outlier counts.
+- The sampling lesson shows how cell counts change when Halton and Sobol samples double.
+- `halton_sample` and `sobol_sample` generate repeatable blocks. Scrambling is off by default. Existing samplers are unchanged.
+- `bunch_kaufman` factors symmetric matrices for inertia counts and solves. `trust_region_secular_equation` gives the residual and derivative.
+- `hessian_vector_product` applies a Hessian without forming it. Trust region still uses a dense matrix by default. Counts now include `hessian_vector_products`.
+- `wolfe_conditions_svg` shows which retained trials pass the decrease and curvature tests.
+- `strong_wolfe_search` and `approximate_wolfe_search` record acceptance and gradient use. Existing solver defaults are unchanged.
+- `benchmarks` adds reference minima, active sets and Pareto fronts for testing optimization methods.
+
 - The plotting crate and Python wheel keep font credits beside the font licenses. Each `NOTICE` has three lines.
 - The static checks validate local Markdown links, images and heading fragments.
 - The pre-commit hook runs Ruff when the Python bindings or their configuration change.

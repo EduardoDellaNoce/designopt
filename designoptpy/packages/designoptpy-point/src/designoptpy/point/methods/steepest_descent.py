@@ -46,8 +46,8 @@ from designoptpy.point.methods._gradient import (
     _budget_message,
     _evaluate_design,
     _first_trial_options,
-    _gradient,
     _has_converged,
+    _LineGradients,
     _normalize_if_requested,
     _project_direction,
     _projected_gradient,
@@ -126,7 +126,7 @@ def steepest_descent(
     current_record: ObjectiveEvaluation | None = None
     history: list[GradientIteration] = []
     completed_iterations = 0
-    gradient_evaluations = 0
+    gradients = _LineGradients(evaluator, problem.bounds, options, gradient_function)
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
@@ -143,22 +143,7 @@ def steepest_descent(
         # After the stop rule fires, one more pass tests stationarity at the accepted design.
         while completed_iterations < options.max_iterations or stagnant:
             # Differentiate the scalar objective at the start of this step.
-            gradient, gradient_record = _gradient(
-                evaluator.scalar,
-                current,
-                options.gradient_step,
-                gradient_function,
-                problem.bounds,
-                value_at_point=current_value,
-                typical_x=options.typical_x,
-                objective_rows=evaluator.values,
-                stencil=options.first_derivative_stencil,
-                relative_points=options.gradient_relative_points,
-                use_relative_step_size=options.use_relative_step_size,
-                evaluation_batch_size=options.evaluation_batch_size,
-                retain_record=options.retain_derivative_records,
-            )
-            gradient_evaluations += 1
+            gradient, gradient_record = gradients.at_iterate(current, current_value)
             # Converge at first-order stationarity: a small projected gradient.
             projected_gradient, _ = _projected_gradient(gradient, current, problem.bounds)
             stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
@@ -187,7 +172,7 @@ def steepest_descent(
             )
             direction = _normalize_if_requested(direction, options.normalize_direction)
             maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
-            trials = _TrialRecorder(evaluator, options.retain_evaluations)
+            trials = _TrialRecorder(evaluator, options.retain_evaluations, gradients)
             slope = float(gradient @ direction)
             search = (
                 golden_section_search(
@@ -213,6 +198,8 @@ def steepest_descent(
                     maximum_step,
                     starting_value=current_value,
                     directional_derivative=slope,
+                    trial_gradient=trials.gradient,
+                    bounds=problem.bounds,
                 )
             )
             search = _validated_line_search(search, maximum_step)
@@ -286,7 +273,7 @@ def steepest_descent(
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=gradient_evaluations,
+            gradient=gradients.calls,
         ),
         initial_point=initial_point,
         initial_objective_value=initial_value,

@@ -542,6 +542,7 @@ def penalty_barrier(
     history: list[ConstrainedIteration] = []
     completed_iterations = 0
     gradient_unavailable = hessian_unavailable = False
+    hessian_vector_products = 0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum outer iterations reached."
     try:
@@ -576,6 +577,7 @@ def penalty_barrier(
             subresult = inner_optimizer(subproblem)
             if not isinstance(subresult, OptimizationResult):
                 raise TypeError("base_optimizer must return OptimizationResult")
+            hessian_vector_products += subresult.counts.hessian_vector_products
             if subresult.counts.gradient is None:
                 gradient_unavailable = True
             else:
@@ -696,6 +698,7 @@ def penalty_barrier(
             result.counts,
             gradient=None if gradient_unavailable else result.counts.gradient,
             hessian=None if hessian_unavailable else result.counts.hessian,
+            hessian_vector_products=hessian_vector_products,
         ),
         initial_rng_state=initial_rng_state,
     )

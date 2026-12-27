@@ -734,9 +734,8 @@ def _constrained_result(
                 objective_rows=evaluator.values,
                 known_gradient=None if reused is None else reused[1],
                 known_jacobians=None if reused is None else (reused[2], reused[3]),
+                work=evaluator,
             )
-            # Zero when the check reused the last linearization of the unchanged design.
-            evaluator.gradient_evaluations += checked.gradient_evaluations
         except EvaluationBudgetExceededError as error:
             # An unverified claim is not convergence evidence: report the budget stop.
             status = OptimizationStatus.MAX_EVALUATIONS
@@ -749,7 +748,15 @@ def _constrained_result(
         else:
             evidence = checked
             # A failed check always solved its LP: a blocked direction set is stationary.
-            if not checked.stationary and checked.linear_program is not None:
+            if checked.linear_program is not None and (
+                not np.isfinite(checked.threshold)
+                or (checked.measure is not None and not np.isfinite(checked.measure))
+            ):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = (
+                    "The stationarity check could not represent the descent rate or threshold."
+                )
+            elif not checked.stationary and checked.linear_program is not None:
                 lp_status = checked.linear_program.status
                 measure = float("nan") if checked.measure is None else checked.measure
                 status = OptimizationStatus.STALLED
@@ -1031,6 +1038,7 @@ def _stationarity_evidence(
     objective_rows: Callable[[FloatArray], FloatArray] | None = None,
     known_gradient: FloatArray | None = None,
     known_jacobians: tuple[FloatArray, FloatArray] | None = None,
+    work: ObjectiveEvaluator | None = None,
 ) -> StationarityEvidence:
     """Run the stationarity check of the module docstring at one design, without input validation.
 
@@ -1069,6 +1077,8 @@ def _stationarity_evidence(
         Objective gradient at ``point`` that the caller holds, or None to estimate it.
     known_jacobians : tuple[FloatArray, FloatArray] | None
         Inequality and equality Jacobians at ``point`` that the caller holds, or None.
+    work : ObjectiveEvaluator | None
+        Solver counters for completed gradients. None for an independent check.
 
     Returns
     -------
@@ -1107,6 +1117,10 @@ def _stationarity_evidence(
         if known_gradient is None
         else known_gradient
     )
+    # A denied constraint probe must not erase a completed objective gradient.
+    gradient_evaluations = int(known_gradient is None)
+    if work is not None:
+        work.gradient_evaluations += gradient_evaluations
     jacobian_evaluations = 0
     if values.inequality.shape[1] + values.equality.shape[1] == 0:
         inequality = equality = np.empty((0, point.size))
@@ -1133,7 +1147,6 @@ def _stationarity_evidence(
     # the allowed parts; a blocked part is zero.
     positive = ~active_upper
     negative = ~active_lower
-    gradient_evaluations = int(known_gradient is None)
     if not np.any(positive) and not np.any(negative):
         # Every coordinate is blocked in both directions: d = 0 is the only direction.
         return StationarityEvidence(
@@ -1174,7 +1187,11 @@ def _stationarity_evidence(
     slope = float(result.objective_value)
     measure = max(0.0, -slope) / options.radius if np.isfinite(slope) else None
     stationary = (
-        result.status is OptimizationStatus.OPTIMAL and measure is not None and measure <= threshold
+        result.status is OptimizationStatus.OPTIMAL
+        and measure is not None
+        and np.isfinite(measure)
+        and np.isfinite(threshold)
+        and measure <= threshold
     )
     # d = p - q: the LP point holds the allowed p parts, then the allowed q parts.
     direction = np.zeros(point.size)

@@ -135,7 +135,9 @@ mod number_format;
 pub mod choice_names;
 pub use number_format::format_general;
 // Opt-in parallel loops with results in input order. Callers name it as `designopt_core::parallel`.
+pub mod low_discrepancy;
 pub mod parallel;
+pub use low_discrepancy::{LowDiscrepancyOptions, halton_sample, sobol_sample};
 mod sampling;
 mod scoring_policy;
 // Rename staged output onto its destination, with a short retry of a rename that Windows refuses.

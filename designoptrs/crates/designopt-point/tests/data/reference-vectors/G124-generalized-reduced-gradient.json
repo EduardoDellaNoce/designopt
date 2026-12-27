@@ -1,0 +1,179 @@
+{
+  "description": "DesignOptPy generalized_reduced_gradient with analytic derivatives. Minimize y - 1.5x + 0.5 subject to 2y - x^2 - x = 0 on [-3,3]^2. Compare the tangent step, Newton correction, initial restoration, budget denial and restoration failure. The binary fractions are exact. Counts, statuses and basis indices must match.",
+  "cases": [
+    {
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "max_evaluations": null,
+      "max_restorations": 20,
+      "status": "converged",
+      "success": true,
+      "feasible": true,
+      "point": [
+        1.0,
+        1.0
+      ],
+      "objective_value": 0.0,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 2,
+        "constraints": 4,
+        "gradient": 2,
+        "subproblems": 0
+      },
+      "history": [
+        {
+          "point": [
+            1.0,
+            1.0
+          ],
+          "basic": [
+            1
+          ],
+          "superbasic": [
+            0
+          ],
+          "reduced_gradient_norm": 1.0,
+          "newton_iterations": 1,
+          "basis_changes": 0,
+          "step_length": 1.0
+        },
+        {
+          "point": [
+            1.0,
+            1.0
+          ],
+          "basic": [
+            0
+          ],
+          "superbasic": [
+            1
+          ],
+          "reduced_gradient_norm": 0.0,
+          "newton_iterations": 0,
+          "basis_changes": 1,
+          "step_length": 0.0
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "max_evaluations": 4,
+      "max_restorations": 20,
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "point": [
+        0.0,
+        0.0
+      ],
+      "objective_value": 0.5,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "constraints": 3,
+        "gradient": 1,
+        "subproblems": 0
+      },
+      "history": []
+    },
+    {
+      "initial_design": [
+        0.0,
+        -1.0
+      ],
+      "max_evaluations": null,
+      "max_restorations": 20,
+      "status": "converged",
+      "success": true,
+      "feasible": true,
+      "point": [
+        1.0,
+        1.0
+      ],
+      "objective_value": 0.0,
+      "n_iterations": 3,
+      "counts": {
+        "objective": 3,
+        "constraints": 5,
+        "gradient": 3,
+        "subproblems": 0
+      },
+      "history": [
+        {
+          "point": [
+            0.0,
+            0.0
+          ],
+          "basic": [],
+          "superbasic": [],
+          "reduced_gradient_norm": null,
+          "newton_iterations": 1,
+          "basis_changes": 0,
+          "step_length": 0.0
+        },
+        {
+          "point": [
+            1.0,
+            1.0
+          ],
+          "basic": [
+            1
+          ],
+          "superbasic": [
+            0
+          ],
+          "reduced_gradient_norm": 1.0,
+          "newton_iterations": 1,
+          "basis_changes": 0,
+          "step_length": 1.0
+        },
+        {
+          "point": [
+            1.0,
+            1.0
+          ],
+          "basic": [
+            0
+          ],
+          "superbasic": [
+            1
+          ],
+          "reduced_gradient_norm": 0.0,
+          "newton_iterations": 0,
+          "basis_changes": 1,
+          "step_length": 0.0
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0,
+        -1.0
+      ],
+      "max_evaluations": null,
+      "max_restorations": 0,
+      "status": "no_feasible_step",
+      "success": false,
+      "feasible": false,
+      "point": [
+        0.0,
+        -1.0
+      ],
+      "objective_value": -0.5,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "constraints": 2,
+        "gradient": 0,
+        "subproblems": 0
+      },
+      "history": []
+    }
+  ]
+}

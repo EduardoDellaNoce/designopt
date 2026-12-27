@@ -91,6 +91,12 @@ fn operator(value: Option<&Value>, name: &str) -> BridgeResult<Option<CallbackRe
 /// Canonical names of the domain population methods, matched under the choice-name rule of
 /// `designopt_core::choice_names`.
 const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
+    "controlled-random-search",
+    "esch",
+    "stochastic-ranking-evolution-strategy",
+    "natural-evolution-strategy",
+    "artificial-bee-colony",
+    "ant-colony",
     "covariance-matrix-adaptation",
     "genetic-algorithm",
     "sampling",
@@ -155,6 +161,31 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let convergence_options = args.optional("convergence_options");
     if let Some(value) = convergence_options {
         value.as_record()?;
+    }
+    if matches!(
+        method,
+        "controlled-random-search"
+            | "esch"
+            | "stochastic-ranking-evolution-strategy"
+            | "natural-evolution-strategy"
+            | "artificial-bee-colony"
+            | "ant-colony"
+    ) {
+        if convergence.is_some() || convergence_options.is_some() {
+            return Err(BridgeError::invalid(format!(
+                "{method} does not accept convergence or convergence_options"
+            )));
+        }
+        if args.optional("velocity_sampling_options").is_some() {
+            return Err(BridgeError::invalid(
+                "velocity_sampling_options requires particle-swarm",
+            ));
+        }
+    }
+    if matches!(method, "ant-colony" | "esch") && sampling.is_some() {
+        return Err(BridgeError::invalid(format!(
+            "{method} does not accept a sampling callback"
+        )));
     }
     if convergence_options.is_some() && method == "sampling" {
         return Err(BridgeError::invalid(
@@ -366,16 +397,61 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let progress = progress.map(|_| &mut observer as &mut FeasiblePopulationProgressCallback<'_>);
     let seed = optional(args, "seed")?.unwrap_or(0);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let result = match designopt_core::choice!(
-        method,
-        [
-            "differential-evolution",
-            "particle-swarm",
-            "genetic-algorithm",
-            "covariance-matrix-adaptation"
-        ]
-    ) {
-        Some("differential-evolution") => differential_evolution_with_callbacks(
+    let result = match method {
+        "esch" => esch(
+            &mut problem,
+            initial.as_ref().map(|array| array.view()),
+            &mut rng,
+            &options::<EschOptions>(args)?,
+            &feasibility,
+            &mut hooks,
+            progress,
+        ),
+        "controlled-random-search" => controlled_random_search(
+            &mut problem,
+            initial.as_ref().map(|array| array.view()),
+            &mut rng,
+            &options::<ControlledRandomSearchOptions>(args)?,
+            &feasibility,
+            &mut hooks,
+            progress,
+        ),
+        "stochastic-ranking-evolution-strategy" => stochastic_ranking_evolution_strategy(
+            &mut problem,
+            initial.as_ref().map(|array| array.view()),
+            &mut rng,
+            &options::<StochasticRankingEvolutionStrategyOptions>(args)?,
+            &feasibility,
+            &mut hooks,
+            progress,
+        ),
+        "natural-evolution-strategy" => natural_evolution_strategy(
+            &mut problem,
+            initial.as_ref().map(|array| array.view()),
+            &mut rng,
+            &options::<NaturalEvolutionStrategyOptions>(args)?,
+            &feasibility,
+            &mut hooks,
+            progress,
+        ),
+        "artificial-bee-colony" => artificial_bee_colony(
+            &mut problem,
+            initial.as_ref().map(|array| array.view()),
+            &mut rng,
+            &options::<ArtificialBeeColonyOptions>(args)?,
+            &feasibility,
+            &mut hooks,
+            progress,
+        ),
+        "ant-colony" => ant_colony(
+            &mut problem,
+            initial.as_ref().map(|array| array.view()),
+            &mut rng,
+            &options::<AntColonyOptions>(args)?,
+            &feasibility,
+            progress,
+        ),
+        "differential-evolution" => differential_evolution_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -384,7 +460,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
-        Some("particle-swarm") => particle_swarm_with_callbacks(
+        "particle-swarm" => particle_swarm_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -393,7 +469,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
-        Some("genetic-algorithm") => genetic_algorithm_with_callbacks(
+        "genetic-algorithm" => genetic_algorithm_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -403,7 +479,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut genetic_operators,
             progress,
         ),
-        Some("covariance-matrix-adaptation") => covariance_matrix_adaptation_with_callbacks(
+        "covariance-matrix-adaptation" => covariance_matrix_adaptation_with_callbacks(
             &mut problem,
             mean.as_ref().expect("validated mean").view(),
             &mut rng,
@@ -412,7 +488,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
-        _ => brute_force_sampling_with_callbacks(
+        "sampling" => brute_force_sampling_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -422,6 +498,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
+        _ => unreachable!("validated domain population method"),
     };
     Ok(super::population::result(
         callbacks.finish(result)?.value(),

@@ -104,7 +104,43 @@ const SOLVER_NAMES: &[&str] = &[
     "augmented-lagrangian",
     "mma",
     "pattern-search",
+    "truncated-newton",
+    "spectral-projected-gradient",
+    "powell-conjugate-directions",
+    "subplex",
+    "cobyla",
+    "uobyqa",
+    "newuoa",
+    "bobyqa",
+    "lincoa",
+    "implicit-filtering",
+    "feasible-directions",
+    "interior-point",
+    "trust-region-sqp",
+    "filter-sqp",
+    "reduced-hessian-sqp",
+    "generalized-reduced-gradient",
+    "cobyqa",
+    "gradient-projection",
     "nelder-mead",
+    "nonlinear-branch-and-bound",
+    "outer-approximation",
+    "spatial-branch-and-bound",
+    "dividing-rectangles",
+    "simulated-annealing",
+    "basin-hopping",
+    "multistart",
+    "simplicial-homology",
+    "radial-basis",
+    "tree-parzen",
+    "random-forest",
+    "controlled-random-search",
+    "esch",
+    "stogo",
+    "stochastic-ranking-evolution-strategy",
+    "natural-evolution-strategy",
+    "artificial-bee-colony",
+    "ant-colony",
     "differential-evolution",
     "particle-swarm",
     "genetic-algorithm",
@@ -143,8 +179,198 @@ pub(super) fn point_solver(
         Some("pattern-search") => {
             PointSolver::PatternSearch(super::pattern_constraints::options_from_python(options)?)
         }
+        Some("truncated-newton") => {
+            let record = wrapper(options, name, &gradient)?;
+            PointSolver::TruncatedNewton(GradientSolver {
+                options: super::truncated_newton::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                evaluation: evaluation_field(record.as_ref(), errors)?,
+            })
+        }
+        Some("spectral-projected-gradient") => {
+            let record = wrapper(options, name, &gradient)?;
+            PointSolver::SpectralProjectedGradient(GradientSolver {
+                options: super::spectral_projected_gradient::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                evaluation: evaluation_field(record.as_ref(), errors)?,
+            })
+        }
+        Some("powell-conjugate-directions") => PointSolver::PowellConjugateDirections(
+            super::powell_conjugate_directions::read_options(options, errors)?,
+        ),
+        Some("subplex") => PointSolver::Subplex(super::subplex::read_options(options, errors)?),
+        Some("cobyla") => PointSolver::Cobyla(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::cobyla_options,
+        )?),
+        Some("uobyqa") => PointSolver::Uobyqa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::uobyqa_options,
+        )?),
+        Some("newuoa") => PointSolver::Newuoa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::newuoa_options,
+        )?),
+        Some("bobyqa") => PointSolver::Bobyqa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::bobyqa_options,
+        )?),
+        Some("lincoa") => PointSolver::Lincoa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::lincoa_options,
+        )?),
+        Some("implicit-filtering") => PointSolver::ImplicitFiltering(
+            super::implicit_filtering::options_from_python(options, errors)?,
+        ),
+        Some("feasible-directions") => PointSolver::FeasibleDirections(
+            super::constrained::feasible_directions_options(options)?,
+        ),
+        Some("interior-point") => {
+            PointSolver::InteriorPoint(super::constrained::interior_point_options(options)?)
+        }
+        Some("trust-region-sqp") => {
+            PointSolver::TrustRegionSqp(super::constrained::trust_region_sqp_options(options)?)
+        }
+        Some("filter-sqp") => {
+            PointSolver::FilterSqp(super::constrained::filter_sqp_options(options)?)
+        }
+        Some("reduced-hessian-sqp") => PointSolver::ReducedHessianSqp(
+            super::constrained::reduced_hessian_sqp_options(options)?,
+        ),
+        Some("generalized-reduced-gradient") => PointSolver::GeneralizedReducedGradient(
+            super::constrained::generalized_reduced_gradient_options(options)?,
+        ),
+        Some("cobyqa") => PointSolver::Cobyqa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::cobyqa_options,
+        )?),
+        Some("gradient-projection") => PointSolver::GradientProjection(
+            super::constrained::gradient_projection_options(options)?,
+        ),
         Some("nelder-mead") => {
             PointSolver::NelderMead(super::local_methods::simplex_options(options)?)
+        }
+        Some("nonlinear-branch-and-bound") => PointSolver::NonlinearBranchAndBound(
+            super::integer_search::nonlinear_options(py, options, errors)?,
+        ),
+        Some("outer-approximation") => PointSolver::OuterApproximation(
+            super::integer_search::outer_options(py, options, errors)?,
+        ),
+        Some("spatial-branch-and-bound") => PointSolver::SpatialBranchAndBound(
+            super::integer_search::spatial_options(py, options, errors)?,
+        ),
+        Some("dividing-rectangles") => PointSolver::DividingRectangles(
+            super::dividing_rectangles::options_from_python(py, options, errors)?,
+        ),
+        Some("simulated-annealing") => PointSolver::SimulatedAnnealing(
+            super::simulated_annealing::options_from_python(py, options, errors)?,
+        ),
+        Some("basin-hopping") => PointSolver::BasinHopping(
+            super::basin_hopping::options_from_python(py, options, errors)?,
+        ),
+        Some("simplicial-homology") => PointSolver::SimplicialHomology(
+            super::simplicial_homology_global_optimization::options_from_python(
+                py, options, errors,
+            )?,
+        ),
+        Some("radial-basis") => PointSolver::RadialBasis(
+            super::sequential_model::radial_options_from_python(py, options, errors)?,
+        ),
+        Some("tree-parzen") => PointSolver::TreeParzenEstimator(
+            super::sequential_model::parzen_options_from_python(py, options, errors)?,
+        ),
+        Some("random-forest") => PointSolver::RandomForest(
+            super::sequential_model::forest_options_from_python(py, options, errors)?,
+        ),
+        Some("multistart") => {
+            PointSolver::Multistart(super::multistart::options_from_python(py, options, errors)?)
+        }
+        Some("esch") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::Esch(PopulationSolver {
+                options: super::esch::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("stogo") => PointSolver::Stogo(super::stogo::options_from_python(options)?),
+        Some("controlled-random-search") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::ControlledRandomSearch(PopulationSolver {
+                options: super::controlled_random_search::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("stochastic-ranking-evolution-strategy") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::StochasticRankingEvolutionStrategy(PopulationSolver {
+                options: super::stochastic_ranking_evolution_strategy::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("natural-evolution-strategy") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::NaturalEvolutionStrategy(PopulationSolver {
+                options: super::natural_evolution_strategy::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("artificial-bee-colony") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::ArtificialBeeColony(PopulationSolver {
+                options: super::artificial_bee_colony::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("ant-colony") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::AntColony(PopulationSolver {
+                options: super::ant_colony::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
         }
         Some("differential-evolution" | "particle-swarm" | "genetic-algorithm") => {
             let record = wrapper(options, name, &population)?;
@@ -291,6 +517,19 @@ pub(super) fn point_solver(
 /// Return the seed of a seeded native variant, or 0 for a solver without a random stream.
 fn solver_seed(solver: &PointSolver) -> u64 {
     match solver {
+        PointSolver::SimulatedAnnealing(solver) => solver.seed,
+        PointSolver::Stogo(solver) => solver.seed,
+        PointSolver::Esch(solver) => solver.seed,
+        PointSolver::BasinHopping(solver) => solver.seed,
+        PointSolver::RadialBasis(solver) => solver.seed,
+        PointSolver::TreeParzenEstimator(solver) => solver.seed,
+        PointSolver::RandomForest(solver) => solver.seed,
+        PointSolver::Multistart(solver) => solver.seed,
+        PointSolver::ControlledRandomSearch(solver) => solver.seed,
+        PointSolver::StochasticRankingEvolutionStrategy(solver) => solver.seed,
+        PointSolver::NaturalEvolutionStrategy(solver) => solver.seed,
+        PointSolver::ArtificialBeeColony(solver) => solver.seed,
+        PointSolver::AntColony(solver) => solver.seed,
         PointSolver::DifferentialEvolution(solver) => solver.seed,
         PointSolver::ParticleSwarm(solver) => solver.seed,
         PointSolver::GeneticAlgorithm(solver) => solver.seed,
@@ -302,7 +541,7 @@ fn solver_seed(solver: &PointSolver) -> u64 {
 }
 
 /// Read start rows: one design vector (one row) or a matrix with one design per row.
-fn design_rows(value: RealArrayDyn) -> PyResult<Array2<f64>> {
+pub(super) fn design_rows(value: RealArrayDyn) -> PyResult<Array2<f64>> {
     match value.0.ndim() {
         1 => Ok(Array1::from_iter(value.0.iter().copied()).insert_axis(Axis(0))),
         2 => value
@@ -321,21 +560,7 @@ fn objective_log_to_python<'py>(
     py: Python<'py>,
     log: &ObjectiveLog,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    let inputs = PyList::empty(py);
-    for rows in &log.inputs {
-        inputs.append(rows.to_owned().into_pyarray(py))?;
-    }
-    let values = PyList::empty(py);
-    for row_values in &log.values {
-        values.append(row_values.to_owned().into_pyarray(py))?;
-    }
-    item.set_item("inputs", inputs)?;
-    item.set_item("values", values)?;
-    item.set_item("number_of_calls", log.number_of_calls)?;
-    item.set_item("number_of_evaluations", log.number_of_evaluations)?;
-    item.set_item("truncated", log.truncated)?;
-    Ok(item)
+    super::point_records::record(py, log, &[])
 }
 
 /// Copy the constraint calls of a solve log: one design matrix and one residual list per retained
@@ -344,11 +569,7 @@ fn constraint_log_to_python<'py>(
     py: Python<'py>,
     log: &ConstraintLog,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    let inputs = PyList::empty(py);
-    for rows in &log.inputs {
-        inputs.append(rows.to_owned().into_pyarray(py))?;
-    }
+    let item = super::point_records::record(py, log, &["values"])?;
     let values = PyList::empty(py);
     for records in &log.values {
         let call = PyList::empty(py);
@@ -359,17 +580,15 @@ fn constraint_log_to_python<'py>(
         }
         values.append(call)?;
     }
-    item.set_item("inputs", inputs)?;
     item.set_item("values", values)?;
-    item.set_item("number_of_calls", log.number_of_calls)?;
-    item.set_item("number_of_evaluations", log.number_of_evaluations)?;
-    item.set_item("truncated", log.truncated)?;
     Ok(item)
 }
 
 /// Copy the native record of a solve phase as `{kind, result}`.
 ///
 /// `kind` is `constrained`, `pattern-search`, `unconstrained-pattern-search`, `nelder-mead`,
+/// `truncated-newton`, `spectral-projected-gradient`, `powell-conjugate-directions`, `subplex`, `implicit-filtering`,
+/// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,
 /// `population`, `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential` (a
 /// two-phase solve; its phases are `search_result` and `refinement_result`), or `custom`. `result`
 /// is the record of the matching standalone function, or None for `sequential` and `custom`.
@@ -392,10 +611,160 @@ fn details_to_python<'py>(
             "unconstrained-pattern-search",
             Some(super::pattern::result_to_python(py, record)?),
         ),
+        SolverDetails::TruncatedNewton(record) => (
+            "truncated-newton",
+            Some(super::truncated_newton::result(py, record)?),
+        ),
+        SolverDetails::SpectralProjectedGradient(record) => (
+            "spectral-projected-gradient",
+            Some(super::spectral_projected_gradient::result_to_python(
+                py, record,
+            )?),
+        ),
+        SolverDetails::PowellConjugateDirections(record) => (
+            "powell-conjugate-directions",
+            Some(super::powell_conjugate_directions::result(py, record)?),
+        ),
+        SolverDetails::Subplex(record) => (
+            "subplex",
+            Some(super::subplex::result_converter(py, record)?),
+        ),
+        SolverDetails::Cobyla(record) => {
+            ("cobyla", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Uobyqa(record) => {
+            ("uobyqa", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Newuoa(record) => {
+            ("newuoa", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Bobyqa(record) => {
+            ("bobyqa", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Lincoa(record) => {
+            ("lincoa", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::ImplicitFiltering(record) => (
+            "implicit-filtering",
+            Some(super::implicit_filtering::result_to_python(py, record)?),
+        ),
         SolverDetails::NelderMead(record) => (
             "nelder-mead",
             Some(super::local_methods::simplex_result(py, record)?),
         ),
+        SolverDetails::NonlinearBranchAndBound(record) => {
+            let PointSolver::NonlinearBranchAndBound(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected nonlinear-branch-and-bound options for solver details",
+                ));
+            };
+            (
+                "nonlinear-branch-and-bound",
+                Some(super::integer_search::nonlinear_result(
+                    py, record, options,
+                )?),
+            )
+        }
+        SolverDetails::OuterApproximation(record) => {
+            let PointSolver::OuterApproximation(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected outer-approximation options for solver details",
+                ));
+            };
+            (
+                "outer-approximation",
+                Some(super::integer_search::outer_result(py, record, options)?),
+            )
+        }
+        SolverDetails::SpatialBranchAndBound(record) => {
+            let PointSolver::SpatialBranchAndBound(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected spatial-branch-and-bound options for solver details",
+                ));
+            };
+            (
+                "spatial-branch-and-bound",
+                Some(super::integer_search::spatial_result(py, record, options)?),
+            )
+        }
+        SolverDetails::DividingRectangles(record) => {
+            let PointSolver::DividingRectangles(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected dividing-rectangles options for solver details",
+                ));
+            };
+            (
+                "dividing-rectangles",
+                Some(super::dividing_rectangles::result_to_python(
+                    py, record, options,
+                )?),
+            )
+        }
+        SolverDetails::SimulatedAnnealing(record) => {
+            let PointSolver::SimulatedAnnealing(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected simulated-annealing options for solver details",
+                ));
+            };
+            (
+                "simulated-annealing",
+                Some(super::simulated_annealing::result_to_python(
+                    py, record, options,
+                )?),
+            )
+        }
+        SolverDetails::Stogo(record) => {
+            ("stogo", Some(super::stogo::result_to_python(py, record)?))
+        }
+        SolverDetails::BasinHopping(record) => {
+            let PointSolver::BasinHopping(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected basin-hopping options for solver details",
+                ));
+            };
+            (
+                "basin-hopping",
+                Some(super::basin_hopping::result_to_python(py, record, options)?),
+            )
+        }
+        SolverDetails::SimplicialHomology(record) => {
+            let PointSolver::SimplicialHomology(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected simplicial-homology options for solver details",
+                ));
+            };
+            (
+                "simplicial-homology",
+                Some(
+                    super::simplicial_homology_global_optimization::result_to_python(
+                        py, record, options,
+                    )?,
+                ),
+            )
+        }
+        SolverDetails::RadialBasis(record) => (
+            "radial-basis",
+            Some(super::sequential_model::result_to_python(py, record)?),
+        ),
+        SolverDetails::TreeParzenEstimator(record) => (
+            "tree-parzen",
+            Some(super::sequential_model::result_to_python(py, record)?),
+        ),
+        SolverDetails::RandomForest(record) => (
+            "random-forest",
+            Some(super::sequential_model::result_to_python(py, record)?),
+        ),
+        SolverDetails::Multistart(record) => {
+            let PointSolver::Multistart(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected multistart options for solver details",
+                ));
+            };
+            (
+                "multistart",
+                Some(super::multistart::result_to_python(py, record, options)?),
+            )
+        }
         SolverDetails::Population(record) => (
             "population",
             Some(super::population_domain::result_to_python(
@@ -439,7 +808,7 @@ fn details_to_python<'py>(
 ///
 /// Inputs: the native envelope, the solver of its phase (or of the search phase of a two-phase
 /// solve), and the refinement solver of a two-phase solve. Output: the `SolveResult` dictionary.
-fn solve_result_to_python<'py>(
+pub(super) fn solve_result_to_python<'py>(
     py: Python<'py>,
     result: &SolveResult,
     solver: &PointSolver,
@@ -533,7 +902,8 @@ fn solve_result_to_python<'py>(
 /// Parameters:
 /// - `objective` (callable): `f(x) -> float`, or `f(rows) -> values` with `vectorized=True`.
 /// - `initial_design` (1D or 2D array of float): one design, or one design per row. The local
-///   solvers and "covariance-matrix-adaptation" need exactly one row.
+///   solvers, "simulated-annealing", "basin-hopping", "stogo", "natural-evolution-strategy" and
+///   "covariance-matrix-adaptation" need exactly one row.
 /// - `bounds` (`PointBounds` or `DesignBox`).
 /// - `solver` (str): one solver name (see Options records). Default "sqp", sequential quadratic
 ///   programming.
@@ -543,7 +913,9 @@ fn solve_result_to_python<'py>(
 /// - `nonfinite_policy`, `inequality_tolerances`, `equality_tolerances`: those of
 ///   `optimize_constrained`. The tolerances need `constraints`.
 /// - `integer_variables` (list of int or None): zero-based integer coordinates, only for
-///   "differential-evolution", "particle-swarm", "genetic-algorithm", and "sampling". Default None.
+///   "differential-evolution", "particle-swarm", "genetic-algorithm", "controlled-random-search",
+///   "esch", "artificial-bee-colony", "sampling", "tree-parzen", "random-forest",
+///   "nonlinear-branch-and-bound", "outer-approximation" and "spatial-branch-and-bound". Default None.
 /// - `evaluation_budget` (int or None): maximum objective plus constraint rows of the whole solve.
 ///   Default None, no limit.
 /// - `vectorized` (bool): the callbacks take a matrix of rows. Default False.
@@ -570,17 +942,26 @@ fn solve_result_to_python<'py>(
 /// - `backoff_tolerance` (float or None): residual tolerance of the tightened problem. Default
 ///   None, the smallest back-off divided by 10. It needs a positive back-off.
 ///
-/// Options records: `sqp`, `slp`, `augmented-lagrangian`, and `mma` take the options of
+/// Options records: `sqp`, `slp`, `augmented-lagrangian`, `mma`, `feasible-directions`,
+/// `gradient-projection`, `interior-point`, `trust-region-sqp`, `filter-sqp`, `reduced-hessian-sqp`,
+/// `generalized-reduced-gradient` and `cobyqa` take the options of
 /// `optimize_constrained` (an optional `common` dictionary plus the method keys). `pattern-search`
-/// takes the options of `pattern_search_with_constraints`, and `nelder-mead` those of
-/// `nelder_mead`. The other solvers take a record of wrapper fields, where each inner `options` is
+/// takes the options of `pattern_search_with_constraints`. `nelder-mead`, `subplex`,
+/// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,
+/// `nonlinear-branch-and-bound`, `outer-approximation`, `spatial-branch-and-bound`,
+/// `implicit-filtering`, `powell-conjugate-directions`, `dividing-rectangles`, `simulated-annealing`,
+/// `basin-hopping`, `stogo`, `multistart`, `simplicial-homology`, `radial-basis`, `tree-parzen` and `random-forest` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
 /// the record of the matching standalone function and `seed` defaults to 0:
 /// - `{options, feasibility, seed}` for `differential-evolution`, `particle-swarm`,
-///   `genetic-algorithm`, and `covariance-matrix-adaptation`;
+///   `genetic-algorithm`, `controlled-random-search`, `esch`, `stochastic-ranking-evolution-strategy`,
+///   `natural-evolution-strategy`, `artificial-bee-colony`, `ant-colony` and `covariance-matrix-adaptation`;
 /// - `{options, direct, feasibility, points, seed}` for `sampling`;
 /// - `{options, seed}` for `bayesian`;
 /// - `{options, evaluation}` for `steepest-descent`, `conjugate-gradient`, `quasi-newton`,
-///   `modified-newton`, `limited-memory-bfgs`, and `trust-region`.
+///   `modified-newton`, `limited-memory-bfgs`, `truncated-newton`, `spectral-projected-gradient` and `trust-region`.
+///
+/// Use `linear_constraints` instead of a callback for affine rows, as in `lincoa`.
+/// The absolute `linear_tolerance` applies to all rows and defaults to 1e-6.
 ///
 /// Returns a dictionary with the fields of the native `SolveResult` (designopt-point), which
 /// documents each field and status: `point`, `objective_value`, `status`, `solver_status`,
@@ -595,7 +976,7 @@ fn solve_result_to_python<'py>(
 /// - `ValueError` for an unknown solver, an unknown options key, `refinement_options` without
 ///   `refinement`, tolerances without `constraints`, or another invalid input.
 /// - The first exception of a Python callback, unchanged.
-#[pyfunction(signature = (objective, initial_design, bounds, *, solver="sqp", options=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, evaluation_budget=None, vectorized=false, log_evaluations=false, log_history_limit=None, return_best_feasible=false, reuse_history_residuals=true, refinement=None, refinement_options=None, feasible_start=None, return_constraint_tolerance=None, constraint_backoff=0.0, backoff_tolerance=None))]
+#[pyfunction(signature = (objective, initial_design, bounds, *, solver="sqp", options=None, constraints=None, linear_constraints=None, linear_tolerance=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, evaluation_budget=None, vectorized=false, log_evaluations=false, log_history_limit=None, return_best_feasible=false, reuse_history_residuals=true, refinement=None, refinement_options=None, feasible_start=None, return_constraint_tolerance=None, constraint_backoff=0.0, backoff_tolerance=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python exposes the problem, the solver selection, and every workflow policy as keywords."
@@ -608,6 +989,8 @@ fn solve<'py>(
     solver: &str,
     options: Option<&Bound<'py, PyDict>>,
     constraints: Option<Bound<'py, PyAny>>,
+    linear_constraints: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] linear_tolerance: Option<f64>,
     nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
@@ -670,20 +1053,30 @@ fn solve<'py>(
             errors: &errors,
             vectorized,
         });
-    let mut nonlinear = residuals
-        .as_mut()
-        .map(|residuals| {
-            super::constrained::apply_nonfinite_policy(
-                NonlinearConstraints::with_optional_tolerances(
-                    residuals,
-                    inequality_tolerances.map(|array| array.0),
-                    equality_tolerances.map(|array| array.0),
+    let mut linear = super::interpolation::linear_rows(
+        bounds.dimension(),
+        linear_constraints,
+        linear_tolerance,
+        constraints.is_some(),
+    )?;
+    let mut nonlinear = if let Some(rows) = &mut linear {
+        Some(super::interpolation::bind_linear(rows, linear_tolerance)?)
+    } else {
+        residuals
+            .as_mut()
+            .map(|residuals| {
+                super::constrained::apply_nonfinite_policy(
+                    NonlinearConstraints::with_optional_tolerances(
+                        residuals,
+                        inequality_tolerances.map(|array| array.0),
+                        equality_tolerances.map(|array| array.0),
+                    )
+                    .map_err(native_error)?,
+                    nonfinite_policy,
                 )
-                .map_err(native_error)?,
-                nonfinite_policy,
-            )
-        })
-        .transpose()?;
+            })
+            .transpose()?
+    };
     let mut problem = PointProblem {
         objective: &mut scalar,
         constraints: nonlinear.as_mut(),
@@ -836,17 +1229,7 @@ fn response_to_python<'py>(
     py: Python<'py>,
     record: &ResponseRecord,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("designs", record.designs.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "performance",
-        record.performance.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "physical_feasibility",
-        record.physical_feasibility.to_owned().into_pyarray(py),
-    )?;
-    Ok(item)
+    super::point_records::record(py, record, &[])
 }
 
 /// Copy the retained mapping records in call order.

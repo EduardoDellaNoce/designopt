@@ -1,0 +1,131 @@
+{
+  "description": "DesignOptPy basin_hopping minimizes x squared from 0.5 on [-1, 1] with LimitedMemoryBFGSOptions(evaluation_batch_size=None). No random draws. Match row reservations, status and local evidence exactly. Allow 1e-10 absolute error near zero for finite differences and cancellation.",
+  "cases": [
+    {
+      "options": {
+        "max_iterations": 2,
+        "max_evaluations": 0
+      },
+      "point": [
+        0.5
+      ],
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": {
+        "state": "unavailable"
+      },
+      "n_iterations": 0,
+      "best_run_index": {
+        "state": "unavailable"
+      },
+      "counts": {
+        "objective": 0,
+        "gradient": 0,
+        "subproblems": 0
+      },
+      "local_statuses": []
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "max_evaluations": 1
+      },
+      "point": [
+        0.5
+      ],
+      "objective_value": 0.25,
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "best_run_index": {
+        "state": "unavailable"
+      },
+      "counts": {
+        "objective": 1,
+        "gradient": 0,
+        "subproblems": 0
+      },
+      "local_statuses": []
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "max_evaluations": 2
+      },
+      "point": [
+        0.5
+      ],
+      "objective_value": 0.25,
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "best_run_index": 0,
+      "counts": {
+        "objective": 2,
+        "gradient": 0,
+        "subproblems": 1
+      },
+      "local_statuses": [
+        "max_evaluations"
+      ]
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "max_evaluations": 3
+      },
+      "point": [
+        0.5
+      ],
+      "objective_value": 0.25,
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "best_run_index": 0,
+      "counts": {
+        "objective": 2,
+        "gradient": 0,
+        "subproblems": 1
+      },
+      "local_statuses": [
+        "max_evaluations"
+      ]
+    },
+    {
+      "options": {
+        "max_iterations": 0,
+        "max_evaluations": 100
+      },
+      "point": [
+        8.277822871605167e-13
+      ],
+      "objective_value": 6.852235149366962e-25,
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "best_run_index": 0,
+      "counts": {
+        "objective": 8,
+        "gradient": 2,
+        "subproblems": 1
+      },
+      "local_statuses": [
+        "converged"
+      ]
+    },
+    {
+      "options": {
+        "target_acceptance_rate": 1.0
+      },
+      "error": "target_acceptance_rate"
+    }
+  ]
+}

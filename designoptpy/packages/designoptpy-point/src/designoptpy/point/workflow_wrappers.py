@@ -22,6 +22,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.point._accounting import account_evaluations
+from designoptpy.point._linear_witness import linear_violation
 from designoptpy.point.adapters import (
     ScipyDifferentialEvolutionOptions,
     ScipyMinimizeOptions,
@@ -29,7 +30,34 @@ from designoptpy.point.adapters import (
     scipy_minimize,
 )
 from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.methods._nonlinear_relaxation import checked_linear_witness
+from designoptpy.point.methods._sequential_model import SequentialModelResult
+from designoptpy.point.methods.basin_hopping import BasinHoppingResult
+from designoptpy.point.methods.dividing_rectangles import DividingRectanglesResult
+from designoptpy.point.methods.filter_sqp import FilterSqpResult
+from designoptpy.point.methods.gradient_projection import GradientProjectionResult
+from designoptpy.point.methods.interior_point import InteriorPointResult
+from designoptpy.point.methods.multistart import MultistartResult
+from designoptpy.point.methods.nonlinear_branch_and_bound import NonlinearBranchAndBoundResult
+from designoptpy.point.methods.outer_approximation import (
+    OuterApproximationResult,
+    _restore_outer_callbacks,
+)
 from designoptpy.point.methods.pattern_search import PatternSearchResult
+from designoptpy.point.methods.scalarized_pareto_front import (
+    ScalarizedParetoFrontResult,
+    _restore_scalarized_callbacks,
+)
+from designoptpy.point.methods.simplicial_homology_global_optimization import (
+    SimplicialHomologyResult,
+)
+from designoptpy.point.methods.simulated_annealing import SimulatedAnnealingResult
+from designoptpy.point.methods.spatial_branch_and_bound import (
+    SpatialBranchAndBoundResult,
+    _restore_spatial_callbacks,
+)
+from designoptpy.point.methods.stogo import StogoResult
+from designoptpy.point.methods.trust_region_sqp import TrustRegionSqpResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
     DEFAULT_CONSTRAINT_TOLERANCE,
@@ -441,7 +469,8 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     """Give the retained sub-results of a workflow result the callbacks of the caller's problem.
 
     The retained sub-results are the ``search_result`` and ``refinement_result`` phases and each
-    recovery ``feasibility_result``. They hold problems with counted callbacks. The module docstring
+    recovery ``feasibility_result``, local runs and scalarized subproblems.
+    They hold problems with counted callbacks. The module docstring
     of :mod:`designoptpy.point.workflow_dispatch` explains why they get the caller's callbacks. A
     phase result keeps its own start, bounds, linear constraints, and metadata, and gets the
     caller's objective and nonlinear constraints. A recovery result gets the violation of the
@@ -511,11 +540,69 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
 
     if result.feasibility_result is not None:
         result = replace(result, feasibility_result=recovery(result.feasibility_result))
+    if isinstance(result, ScalarizedParetoFrontResult):
+        return _restore_scalarized_callbacks(result, problem)
+    if isinstance(
+        result,
+        (
+            SimulatedAnnealingResult,
+            BasinHoppingResult,
+            MultistartResult,
+            SimplicialHomologyResult,
+            StogoResult,
+            NonlinearBranchAndBoundResult,
+            SpatialBranchAndBoundResult,
+        ),
+    ):
+        result = replace(
+            result,
+            local_runs=tuple(replace(run, result=phase(run.result)) for run in result.local_runs),
+        )
+    if isinstance(result, OuterApproximationResult):
+        return _restore_outer_callbacks(result, problem)
+    if isinstance(result, SpatialBranchAndBoundResult):
+        source = replace(
+            problem,
+            constraints=_caller_constraints(result.problem.constraints, problem.constraints),
+        )
+        return _restore_spatial_callbacks(result, source)
     if isinstance(result, SequentialOptimizationResult):
         result = replace(
             result,
             search_result=phase(result.search_result),
             refinement_result=phase(result.refinement_result),
+        )
+    return result
+
+
+def _has_global_bound(result: OptimizationResult) -> bool:
+    """Check all phases before restoring the wider domain of a custom workflow."""
+    if isinstance(result, SequentialOptimizationResult):
+        return _has_global_bound(result.search_result) or _has_global_bound(
+            result.refinement_result
+        )
+    if isinstance(result, SpatialBranchAndBoundResult):
+        return result.bound_rigorous
+    return isinstance(result, DividingRectanglesResult) and result.lower_bound is not None
+
+
+def _check_schedule_limit(
+    problem: OptimizationProblem, result: OptimizationResult, prior_rows: int
+) -> OptimizationResult:
+    """Resolve a row tie at schedule completion, before selection and final checks."""
+    budget = problem.evaluation_budget
+    if (
+        prior_rows
+        and budget is not None
+        and result.status == OptimizationStatus.EVALUATIONS_COMPLETED
+        and isinstance(result, (SimulatedAnnealingResult, PopulationOptimizationResult))
+        and prior_rows + result.counts.objective + result.counts.constraints == budget.total
+    ):
+        return replace(
+            result,
+            status=OptimizationStatus.MAX_EVALUATIONS,
+            solver_status=OptimizationStatus.MAX_EVALUATIONS,
+            message="The final observation used the last shared evaluation row.",
         )
     return result
 
@@ -531,6 +618,7 @@ def _run_scalar_workflow(
     reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
+    prior_rows: int = 0,
     return_constraint_tolerance: float | None = None,
     constraint_backoff: float = 0.0,
     backoff_tolerance: float | None = None,
@@ -563,6 +651,8 @@ def _run_scalar_workflow(
         records; False evaluates every candidate again.
     recovery_generator : np.random.Generator | None
         Shared random generator for integer recovery, or None.
+    prior_rows : int
+        Rows spent by the preceding search before this phase. Zero for the first phase.
     evaluation_policy : EvaluationOptions
         Merit policy of the solver options: their ``evaluation`` field, or the default policy. A
         result that records no policy, such as that of a custom solver, receives it, as the final
@@ -589,7 +679,7 @@ def _run_scalar_workflow(
         logged, objective_logger, constraint_logger = _logged_problem(
             problem, enabled=log_evaluations, history_limit=log_history_limit
         )
-        result = run(logged)
+        result = _check_schedule_limit(problem, run(logged), prior_rows)
         return replace(
             result,
             problem=problem,
@@ -607,6 +697,7 @@ def _run_scalar_workflow(
         reuse_history_residuals=reuse_history_residuals,
         recovery_generator=recovery_generator,
         evaluation_policy=evaluation_policy,
+        prior_rows=prior_rows,
         return_constraint_tolerance=return_constraint_tolerance,
         constraint_backoff=constraint_backoff,
         backoff_tolerance=backoff_tolerance,
@@ -632,6 +723,7 @@ def _run_scalar_policies(
     reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
+    prior_rows: int = 0,
     return_constraint_tolerance: float | None = None,
     constraint_backoff: float = 0.0,
     backoff_tolerance: float | None = None,
@@ -660,7 +752,7 @@ def _run_scalar_policies(
         judges the tightened problem with its own tolerance instead.
     run, log_evaluations, log_history_limit, feasible_start, return_best_feasible
         As for :func:`_run_scalar_workflow`.
-    reuse_history_residuals, recovery_generator, evaluation_policy
+    reuse_history_residuals, recovery_generator, evaluation_policy, prior_rows
         As for :func:`_run_scalar_workflow`.
     constraint_backoff, backoff_tolerance
         As for :func:`_run_scalar_workflow`.
@@ -686,7 +778,18 @@ def _run_scalar_policies(
         prepared, feasibility = _find_feasible_initial(
             prepared, options=feasible_start, generator=recovery_generator
         )
-    solved = run(prepared)
+        if problem.constraints is not None:
+            # The initial check and each recovery objective call evaluate every
+            # nonlinear source. Linear constraints require no callback rows.
+            checked = len(problem.initial_design)
+            if feasibility is not None:
+                checked += feasibility.counts.objective
+            prior_rows += checked * problem.constraints.callback_count
+    solved = _check_schedule_limit(problem, run(prepared), prior_rows)
+    # A custom specification can supply exact derivatives and interval bounds
+    # inside its callable. Only the result reveals that it certified a subset.
+    if constraint_backoff > 0.0 and _has_global_bound(solved):
+        raise ValueError("constraint_backoff would restrict the domain of the global gap test.")
     result = replace(
         solved,
         problem=problem,
@@ -696,6 +799,47 @@ def _run_scalar_policies(
         feasibility_options=None if feasibility is None else feasibility.feasibility_options,
         evaluation_options=_recorded_policy(solved, evaluation_policy),
     )
+    if (
+        isinstance(
+            result,
+            (NonlinearBranchAndBoundResult, OuterApproximationResult, SpatialBranchAndBoundResult),
+        )
+        and return_constraint_tolerance is not None
+        and problem.linear_constraints is not None
+        and result.final_constraints is not None
+        and constraint_backoff == 0.0
+    ):
+        # A linear residual that passed the source tolerance can fail the return tolerance.
+        result = replace(
+            result,
+            final_constraints=checked_linear_witness(
+                problem.linear_constraints,
+                result.point,
+                result.final_constraints,
+                return_constraint_tolerance,
+            ),
+        )
+    if (
+        isinstance(
+            result,
+            (
+                DividingRectanglesResult,
+                NonlinearBranchAndBoundResult,
+                OuterApproximationResult,
+                SpatialBranchAndBoundResult,
+            ),
+        )
+        and return_constraint_tolerance is not None
+        and result.final_constraints is not None
+        and not result.final_constraints.feasible(return_constraint_tolerance)[0]
+    ):
+        # The lower bound still holds on a subset. Its upper bound needs a feasible design.
+        if isinstance(result, DividingRectanglesResult):
+            result = replace(result, gap=None)
+        elif isinstance(result, SpatialBranchAndBoundResult):
+            result = replace(result, absolute_gap=None, relative_gap=None)
+        else:
+            result = replace(result, absolute_gap=None, relative_gap=None, heuristic_gap=None)
     if not return_best_feasible:
         return result
     return _return_best_feasible(
@@ -793,6 +937,7 @@ def _run_sequential_workflow(
         reuse_history_residuals=reuse_history_residuals,
         recovery_generator=refinement_generator,
         evaluation_policy=refinement_policy,
+        prior_rows=search.counts.objective + search.counts.constraints,
         return_constraint_tolerance=return_constraint_tolerance,
         constraint_backoff=refinement_backoff,
         backoff_tolerance=backoff_tolerance,
@@ -825,6 +970,9 @@ def _run_sequential_workflow(
         counts=EvaluationCounts(
             gradient=_sum_available_counts(search.counts.gradient, refinement.counts.gradient),
             hessian=_sum_available_counts(search.counts.hessian, refinement.counts.hessian),
+            hessian_vector_products=(
+                search.counts.hessian_vector_products + refinement.counts.hessian_vector_products
+            ),
             subproblems=search.counts.subproblems + refinement.counts.subproblems,
         ),
         initial_point=search.initial_point.copy(),
@@ -884,9 +1032,15 @@ def _phase_feasible(
     if not problem.has_constraints:
         return True
     try:
-        return bool(problem.evaluate_constraints(result.point).feasible(tolerance)[0])
+        passed = bool(problem.evaluate_constraints(result.point).feasible(tolerance)[0])
     except EvaluationBudgetExceededError:
         return None
+    linear = problem.linear_constraints
+    if linear is None or not passed:
+        return passed
+    return linear_violation(linear, result.point) <= (
+        linear.tolerance if tolerance is None else tolerance
+    )
 
 
 def _refinement_is_returned(
@@ -1162,8 +1316,8 @@ def _return_best_feasible(
     A candidate is feasible when its residuals meet their tolerances (the source tolerances, or
     ``tolerance``) and it lies in the problem domain: inside the bounds, with integer values for the
     integer variables. A final design that violates either rule, for example a sampling point
-    outside the bounds, is infeasible. The function returns a feasible candidate when it has a lower
-    objective than the final design, or when the final design is infeasible. Evaluation logs add no
+    outside the bounds, is infeasible. Only finite objectives compete for selection. A qualifying
+    candidate can replace an infeasible design or one with unavailable merit. Evaluation logs add no
     candidate and no callback call. The retained history limits the earlier candidates.
 
     The function evaluates the candidate constraints in one batch. With ``reuse_history_residuals``,
@@ -1194,7 +1348,8 @@ def _return_best_feasible(
         ``projected_gradient_norm=None``, because that norm belongs to the solver design. A
         trust-region copy keeps ``final_radius``, which describes the run. A pattern-search,
         constrained, or population copy gets the residuals of the selected design in
-        ``final_constraints``.
+        ``final_constraints``. The copy drops stationarity and multiplier checks that apply
+        only to the solver design.
     """
 
     points = [result.initial_point, *(item.point for item in result.history), result.point]
@@ -1205,7 +1360,7 @@ def _return_best_feasible(
     ]
     samples = as_points(as_float_array(points, name="points"), dimension=problem.bounds.dimension)
     objectives = as_float_array(values, name="values").reshape(-1)
-    if objectives.size != samples.shape[0]:
+    if objectives.size != samples.shape[0] or not np.any(np.isfinite(objectives)):
         return result
     # Rows 1..H are the history records, and the last row is the final design.
     stored: dict[int, ConstraintValues] = {}
@@ -1240,7 +1395,14 @@ def _return_best_feasible(
     residuals = ConstraintValues(
         inequality, equality, batch.inequality_tolerance, batch.equality_tolerance
     )
-    feasible = residuals.feasible(tolerance) & problem.domain_contains(samples)
+    feasible = (
+        np.isfinite(objectives) & residuals.feasible(tolerance) & problem.domain_contains(samples)
+    )
+    linear = problem.linear_constraints
+    if linear is not None:
+        limit = linear.tolerance if tolerance is None else tolerance
+        for candidate in np.flatnonzero(feasible):
+            feasible[candidate] = linear_violation(linear, samples[candidate]) <= limit
     if not np.any(feasible):
         return result
     indices = np.flatnonzero(feasible)
@@ -1261,9 +1423,37 @@ def _return_best_feasible(
     if isinstance(selected, GradientOptimizationResult):
         # The final gradient norm belongs to the solver design, not to the selected design.
         return replace(selected, projected_gradient_norm=None)
+    if isinstance(selected, BasinHoppingResult):
+        selected = replace(selected, best_run_index=None)
+    if isinstance(selected, (NonlinearBranchAndBoundResult, OuterApproximationResult)):
+        selected = replace(
+            selected, lower_bound=None, absolute_gap=None, relative_gap=None, heuristic_gap=None
+        )
+    if isinstance(selected, SpatialBranchAndBoundResult):
+        selected = replace(
+            selected, lower_bound=None, absolute_gap=None, relative_gap=None, bound_rigorous=False
+        )
+    if isinstance(selected, DividingRectanglesResult):
+        selected = replace(selected, lower_bound=None, gap=None)
     if isinstance(
         selected,
-        (PatternSearchResult, ConstrainedOptimizationResult, PopulationOptimizationResult),
+        (GradientProjectionResult, InteriorPointResult, FilterSqpResult, TrustRegionSqpResult),
+    ):
+        selected = replace(selected, kkt=None)
+    if isinstance(selected, ConstrainedOptimizationResult):
+        selected = replace(selected, stationarity_evidence=None)
+    if isinstance(
+        selected,
+        (
+            PatternSearchResult,
+            ConstrainedOptimizationResult,
+            PopulationOptimizationResult,
+            DividingRectanglesResult,
+            BasinHoppingResult,
+            MultistartResult,
+            SimplicialHomologyResult,
+            SequentialModelResult,
+        ),
     ):
         # Replace the residual record of the solver design by that of the selected design.
         return replace(

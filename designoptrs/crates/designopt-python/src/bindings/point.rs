@@ -1,6 +1,7 @@
 //! Bind projected limited-memory BFGS (L-BFGS) and the Python objective and constraint adapters.
 
 use super::constrained::PyConstraintResiduals;
+use super::point_records;
 use super::{RealArray1, callback_failure, native_error};
 use designopt_point::{
     Gradient, LimitedMemoryBfgsIteration, LimitedMemoryBfgsOptions, LineSearchResult, Objective,
@@ -23,6 +24,13 @@ pub(super) fn options_from_python(
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match name.as_str() {
+                "line_search" => {
+                    options.line_search = if value.is_none() {
+                        None
+                    } else {
+                        Some(super::gradient::line_options(value.cast::<PyDict>()?)?)
+                    }
+                }
                 "memory_size" => options.memory_size = super::scalars::checked_extract(&value)?,
                 "max_iterations" => {
                     options.max_iterations = super::scalars::checked_extract(&value)?
@@ -87,7 +95,8 @@ pub(super) fn options_from_python(
 /// Return a new dictionary with the default options of `limited_memory_bfgs`.
 ///
 /// The keys are the fields of the native `LimitedMemoryBfgsOptions` (designopt-point), which
-/// documents their meanings: `memory_size`, `max_iterations`, `max_evaluations`,
+/// documents their meanings. The optional line_search dictionary takes the same kind
+/// and controls as optimize_gradient. None uses the Armijo controls. Other fields are `memory_size`, `max_iterations`, `max_evaluations`,
 /// `gradient_tolerance`, `gradient_step`, `typical_x`, `curvature_tolerance`,
 /// `gradient_relative_points`, `use_relative_step_size`, `evaluation_batch_size`,
 /// `retain_derivative_records`, `sufficient_decrease_fraction`, `step_contraction_factor`,
@@ -97,6 +106,7 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let options = LimitedMemoryBfgsOptions::default();
     let dictionary = PyDict::new(py);
     dictionary.set_item("memory_size", options.memory_size)?;
+    dictionary.set_item("line_search", py.None())?;
     dictionary.set_item("max_iterations", options.max_iterations)?;
     dictionary.set_item("max_evaluations", options.max_evaluations)?;
     dictionary.set_item("gradient_tolerance", options.gradient_tolerance)?;
@@ -138,24 +148,30 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 }
 
 /// Copy evaluated line-search trials and their acceptance record into a dictionary.
-fn line_search_to_python<'py>(
+pub(super) fn line_search_to_python<'py>(
     py: Python<'py>,
     search: &LineSearchResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = PyDict::new(py);
-    dictionary.set_item("step_size", search.step_size)?;
-    dictionary.set_item("converged", search.converged)?;
-    dictionary.set_item("n_trials", search.n_trials)?;
+    let dictionary = point_records::record(
+        py,
+        search,
+        &["iterations", "accepted_trial", "last_rejected_trial"],
+    )?;
+    for (name, trial) in [
+        ("accepted_trial", &search.accepted_trial),
+        ("last_rejected_trial", &search.last_rejected_trial),
+    ] {
+        dictionary.set_item(
+            name,
+            trial
+                .as_ref()
+                .map(|item| point_records::line_trial(py, item))
+                .transpose()?,
+        )?;
+    }
     let iterations = PyList::empty(py);
     for trial in &search.iterations {
-        let item = PyDict::new(py);
-        item.set_item("iteration", trial.iteration)?;
-        item.set_item("phase", trial.phase.as_str())?;
-        item.set_item("step_size", trial.step_size)?;
-        item.set_item("point", trial.point.to_owned().into_pyarray(py))?;
-        item.set_item("objective_value", trial.objective_value)?;
-        item.set_item("working_interval", trial.working_interval)?;
-        iterations.append(item)?;
+        iterations.append(point_records::line_trial(py, trial)?)?;
     }
     dictionary.set_item("iterations", iterations)?;
     Ok(dictionary)
@@ -166,46 +182,12 @@ fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &LimitedMemoryBfgsIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = PyDict::new(py);
-    dictionary.set_item("iteration", record.iteration)?;
-    dictionary.set_item(
-        "starting_point",
-        record.starting_point.to_owned().into_pyarray(py),
-    )?;
-    dictionary.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    dictionary.set_item("objective_value", record.objective_value)?;
-    dictionary.set_item("gradient", record.gradient.to_owned().into_pyarray(py))?;
-    dictionary.set_item(
-        "search_direction",
-        record.search_direction.to_owned().into_pyarray(py),
-    )?;
-    dictionary.set_item("step_size", record.step_size)?;
-    dictionary.set_item(
+    let item = point_records::record(py, record, &["line_search", "discarded_line_search"])?;
+    item.set_item(
         "line_search",
         line_search_to_python(py, &record.line_search)?,
     )?;
-    let memory = PyList::empty(py);
-    for pair in &record.memory {
-        let item = PyDict::new(py);
-        item.set_item("step", pair.step.to_owned().into_pyarray(py))?;
-        item.set_item(
-            "gradient_change",
-            pair.gradient_change.to_owned().into_pyarray(py),
-        )?;
-        memory.append(item)?;
-    }
-    dictionary.set_item("memory", memory)?;
-    dictionary.set_item("initial_inverse_scale", record.initial_inverse_scale)?;
-    dictionary.set_item("memory_reset", record.memory_reset)?;
-    dictionary.set_item("descent_fallback", record.descent_fallback)?;
-    dictionary.set_item(
-        "discarded_search_direction",
-        record
-            .discarded_search_direction
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    dictionary.set_item(
+    item.set_item(
         "discarded_line_search",
         record
             .discarded_line_search
@@ -213,18 +195,7 @@ fn iteration_to_python<'py>(
             .map(|search| line_search_to_python(py, search))
             .transpose()?,
     )?;
-    dictionary.set_item("curvature", record.curvature)?;
-    dictionary.set_item("update_applied", record.update_applied)?;
-    dictionary.set_item("next_memory_size", record.next_memory_size)?;
-    dictionary.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
-    dictionary.set_item(
-        "gradient_record",
-        super::point_records::derivative_record(py, record.gradient_record.as_ref())?,
-    )?;
-    let counts = super::counts_to_python(py, &record.counts)?;
-    dictionary.set_item("counts", counts)?;
-    dictionary.set_item("elapsed_seconds", record.elapsed_seconds)?;
-    Ok(dictionary)
+    point_records::move_before(item, &["gradient_record"], "counts")
 }
 
 /// Copy a point result; unavailable scalars stay None and never become zero.
@@ -232,31 +203,7 @@ pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &OptimizationResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = PyDict::new(py);
-    dictionary.set_item("point", result.point.to_owned().into_pyarray(py))?;
-    dictionary.set_item("objective_value", result.objective_value)?;
-    dictionary.set_item(
-        "initial_point",
-        result.initial_point.to_owned().into_pyarray(py),
-    )?;
-    dictionary.set_item("initial_objective_value", result.initial_objective_value)?;
-    dictionary.set_item("status", result.status.as_str())?;
-    dictionary.set_item("solver_status", result.solver_status.as_str())?;
-    dictionary.set_item("success", result.success)?;
-    dictionary.set_item("feasible", result.feasible)?;
-    dictionary.set_item("constraint_violation", result.constraint_violation)?;
-    dictionary.set_item("message", &result.message)?;
-    dictionary.set_item("n_iterations", result.n_iterations)?;
-    let counts = super::counts_to_python(py, &result.counts)?;
-    dictionary.set_item("counts", counts)?;
-    dictionary.set_item("projected_gradient_norm", result.projected_gradient_norm)?;
-    dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
-    let history = PyList::empty(py);
-    for record in &result.history {
-        history.append(iteration_to_python(py, record)?)?;
-    }
-    dictionary.set_item("history", history)?;
-    Ok(dictionary)
+    point_records::with_history(py, result, &result.history, iteration_to_python)
 }
 
 /// Minimize a finite scalar objective inside bounds with projected limited-memory BFGS (L-BFGS).

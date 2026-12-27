@@ -2,35 +2,34 @@
 
 from __future__ import annotations
 
-from typing import cast
+from typing import cast, get_args
 import unittest
 
 import numpy as np
 
 from designoptrs import ConstraintResiduals, DesignBox, PointBounds, solve
 from designoptrs.contracts import (
-    BayesianSolverOptions, FeasiblePopulationResult, FloatArray, PopulationSolverOptions, SolverName,
+    BayesianSolverOptions, FeasiblePopulationResult, FloatArray, PopulationSolverOptions, ScalarDomainMethod, SolverName,
 )
 
-EXPECTED_DETAILS: dict[SolverName, str] = {
+SHARED_DETAILS: dict[SolverName, str] = {
+    "feasible-directions": "constrained",
+    "gradient-projection": "constrained",
+    "interior-point": "constrained",
+    "trust-region-sqp": "constrained",
+    "filter-sqp": "constrained",
+    "reduced-hessian-sqp": "constrained",
+    "generalized-reduced-gradient": "constrained",
+    "cobyqa": "constrained",
     "sqp": "constrained",
     "slp": "constrained",
     "augmented-lagrangian": "constrained",
     "mma": "constrained",
-    "pattern-search": "pattern-search",
-    "nelder-mead": "nelder-mead",
-    "differential-evolution": "population",
-    "particle-swarm": "population",
-    "genetic-algorithm": "population",
-    "covariance-matrix-adaptation": "population",
-    "sampling": "population",
-    "bayesian": "bayesian",
+    **dict.fromkeys(get_args(ScalarDomainMethod), "population"),
     "steepest-descent": "gradient",
     "conjugate-gradient": "gradient",
     "quasi-newton": "gradient",
     "modified-newton": "gradient",
-    "limited-memory-bfgs": "limited-memory-bfgs",
-    "trust-region": "trust-region",
 }
 
 
@@ -53,16 +52,23 @@ class SolveWorkflowBehavior(unittest.TestCase):
     """Keep every native solver name, its options record, and the workflow policies reachable from Python."""
 
     def test_every_solver_name_runs_its_native_variant_and_keeps_the_native_record(self) -> None:
-        """Each of the 18 solver names runs its native solver and returns that solver's record in details."""
+        """Each public solver name returns its native record in details."""
         bounds = PointBounds([-1.0, -1.0], [1.0, 1.0])
         options: dict[SolverName, BayesianSolverOptions] = {
             "bayesian": {"options": {"max_iterations": 2, "initial_evaluations": 3, "trial_batch_size": 2}, "seed": 1},
         }
-        for name, kind in EXPECTED_DETAILS.items():
+        for name in get_args(SolverName):
+            kind = SHARED_DETAILS.get(name, name)
             with self.subTest(solver=name):
+                unconstrained = name in {"uobyqa", "newuoa"}
                 result = solve(
-                    shifted_bowl, [0.5, 0.5], bounds, solver=name, options=options.get(name),
-                    constraints=loose_sum_limit, evaluation_budget=400,
+                    shifted_bowl, [0.5, 0.5], PointBounds.unbounded(2) if unconstrained else bounds,
+                    solver=name, options=options.get(name), evaluation_budget=400,
+                    integer_variables=[0] if name in {"nonlinear-branch-and-bound", "outer-approximation"} else None,
+                    constraints=None if unconstrained or name in {"bobyqa", "lincoa", "stogo"} else loose_sum_limit,
+                    linear_constraints=(
+                        {"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [1.5]} if name == "lincoa" else None
+                    ),
                 )
                 self.assertEqual(result["details"]["kind"], kind)
                 self.assertIsNotNone(result["details"]["result"])

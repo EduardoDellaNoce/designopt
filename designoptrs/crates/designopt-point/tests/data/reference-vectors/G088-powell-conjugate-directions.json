@@ -1,0 +1,242 @@
+{
+  "description": "powell_conjugate_directions on (x-y)^2+(y-1)^2 from [0,0] in [-3,3]^2 and brent_search on (x+0.125)^2 from 0 along 1. Check replacement, limits, and signed intervals. Absolute tolerance 1e-14 for cancellation near the minima. Counts, phases, statuses, and flags are exact.",
+  "cases": [
+    {
+      "options": {
+        "max_iterations": 2,
+        "max_evaluations": 10000,
+        "line_search": {
+          "max_iterations": 100
+        }
+      },
+      "status": "max_iterations",
+      "solver_status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 46,
+        "subproblems": 6
+      },
+      "point": [
+        1.0,
+        1.0000000006
+      ],
+      "objective_value": 7.200001191461392e-19,
+      "history": [
+        {
+          "replaced_direction": 1,
+          "line_searches": [
+            {
+              "n_evaluations": 5,
+              "converged": false,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 10,
+              "converged": true,
+              "interval_converged": true
+            }
+          ]
+        },
+        {
+          "replaced_direction": 0,
+          "line_searches": [
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "options": {
+        "max_iterations": 5,
+        "max_evaluations": 10000,
+        "line_search": {
+          "max_iterations": 100
+        }
+      },
+      "status": "converged",
+      "solver_status": "converged",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 3,
+      "counts": {
+        "objective": 58,
+        "subproblems": 8
+      },
+      "point": [
+        1.0,
+        0.9999999999999999
+      ],
+      "objective_value": 2.465190328815662e-32,
+      "history": [
+        {
+          "replaced_direction": 1,
+          "line_searches": [
+            {
+              "n_evaluations": 5,
+              "converged": false,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 10,
+              "converged": true,
+              "interval_converged": true
+            }
+          ]
+        },
+        {
+          "replaced_direction": 0,
+          "line_searches": [
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 7,
+              "converged": true,
+              "interval_converged": true
+            }
+          ]
+        },
+        {
+          "replaced_direction": {
+            "state": "unavailable"
+          },
+          "line_searches": [
+            {
+              "n_evaluations": 6,
+              "converged": true,
+              "interval_converged": true
+            },
+            {
+              "n_evaluations": 5,
+              "converged": false,
+              "interval_converged": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "options": {
+        "max_iterations": 5,
+        "max_evaluations": 2,
+        "line_search": {
+          "max_iterations": 100
+        }
+      },
+      "status": "max_evaluations",
+      "solver_status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 2,
+        "subproblems": 0
+      },
+      "point": [
+        0.0,
+        0.0
+      ],
+      "objective_value": 1.0,
+      "history": []
+    },
+    {
+      "options": {
+        "max_iterations": 5,
+        "max_evaluations": 10000,
+        "line_search": {
+          "max_iterations": 1
+        }
+      },
+      "status": "max_iterations",
+      "solver_status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 4,
+        "subproblems": 1
+      },
+      "point": [
+        0.0,
+        0.0
+      ],
+      "objective_value": 1.0,
+      "history": []
+    },
+    {
+      "minimum_step": -1.0,
+      "maximum_step": 1.0,
+      "step_size": -0.125,
+      "converged": true,
+      "interval_converged": true,
+      "n_evaluations": 8,
+      "final_interval": [
+        -0.12500000196264516,
+        -0.12499999803735486
+      ],
+      "iterations": [
+        "start",
+        "endpoint",
+        "endpoint",
+        "golden_section",
+        "quadratic_interpolation",
+        "quadratic_interpolation",
+        "quadratic_interpolation",
+        "selection"
+      ]
+    },
+    {
+      "minimum_step": 0.0,
+      "maximum_step": 0.0,
+      "step_size": 0.0,
+      "converged": false,
+      "interval_converged": true,
+      "n_evaluations": 1,
+      "final_interval": [
+        0.0,
+        0.0
+      ],
+      "iterations": [
+        "zero_length"
+      ]
+    },
+    {
+      "minimum_step": 1.0,
+      "maximum_step": 1.0,
+      "error": "minimum_step <= 0 <= maximum_step is required."
+    }
+  ]
+}

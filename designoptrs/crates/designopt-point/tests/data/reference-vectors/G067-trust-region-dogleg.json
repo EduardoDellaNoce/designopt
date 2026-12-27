@@ -1,0 +1,203 @@
+{
+  "description": "trust_region with TrustRegionOptions on 0.5 x^T diag(diagonal) x - 2 sum(x), from zero in [-5,5]^2. One trial tests both dogleg segments, Newton, Cholesky failure and option errors. Absolute tolerance 1e-14 scaled by min(1, initial_radius) covers rounding in the small dense solves and the sphere intersection. Status, choices, flags and counts are exact.",
+  "cases": [
+    {
+      "diagonal": [
+        2.5e-308,
+        1e+20
+      ],
+      "initial_radius": 1e-19,
+      "minimum_radius": 1e-30,
+      "subproblem": "dogleg",
+      "status": "max_iterations",
+      "success": false,
+      "point": [
+        9.16515138991168e-20,
+        4.0000000000000004e-20
+      ],
+      "counts": {
+        "gradient": 2,
+        "hessian": 1,
+        "subproblems": 1,
+        "objective": 2
+      },
+      "predicted_reduction": 1.833030277982336e-19,
+      "next_trust_radius": 2e-19,
+      "cg_iterations": 0,
+      "cg_stop_reason": "not_run",
+      "used_cauchy_step": false,
+      "subproblem_fallback": false
+    },
+    {
+      "diagonal": [
+        1.0,
+        4.0
+      ],
+      "initial_radius": 0.5,
+      "minimum_radius": 1e-30,
+      "subproblem": "dogleg",
+      "status": "max_iterations",
+      "success": false,
+      "point": [
+        0.35355339059327373,
+        0.35355339059327373
+      ],
+      "counts": {
+        "gradient": 2,
+        "hessian": 1,
+        "subproblems": 1,
+        "objective": 2
+      },
+      "predicted_reduction": 1.101713562373095,
+      "next_trust_radius": 1.0,
+      "cg_iterations": 0,
+      "cg_stop_reason": "not_run",
+      "used_cauchy_step": false,
+      "subproblem_fallback": false
+    },
+    {
+      "diagonal": [
+        1.0,
+        4.0
+      ],
+      "initial_radius": 1.5,
+      "minimum_radius": 1e-30,
+      "subproblem": "dogleg",
+      "status": "max_iterations",
+      "success": false,
+      "point": [
+        1.3451742508301885,
+        0.6637064372924528
+      ],
+      "counts": {
+        "gradient": 2,
+        "hessian": 1,
+        "subproblems": 1,
+        "objective": 2
+      },
+      "predicted_reduction": 2.2320020238901215,
+      "next_trust_radius": 3.0,
+      "cg_iterations": 0,
+      "cg_stop_reason": "not_run",
+      "used_cauchy_step": false,
+      "subproblem_fallback": false
+    },
+    {
+      "diagonal": [
+        1.0,
+        4.0
+      ],
+      "initial_radius": 3.0,
+      "minimum_radius": 1e-30,
+      "subproblem": "dogleg",
+      "status": "converged",
+      "success": true,
+      "point": [
+        2.0,
+        0.5
+      ],
+      "counts": {
+        "gradient": 2,
+        "hessian": 1,
+        "subproblems": 1,
+        "objective": 2
+      },
+      "predicted_reduction": 2.5,
+      "next_trust_radius": 3.0,
+      "cg_iterations": 0,
+      "cg_stop_reason": "not_run",
+      "used_cauchy_step": false,
+      "subproblem_fallback": false
+    },
+    {
+      "diagonal": [
+        -1.0,
+        4.0
+      ],
+      "initial_radius": 3.0,
+      "minimum_radius": 1e-30,
+      "subproblem": "dogleg",
+      "status": "max_iterations",
+      "success": false,
+      "point": [
+        1.3333333333333337,
+        1.3333333333333337
+      ],
+      "counts": {
+        "gradient": 2,
+        "hessian": 1,
+        "subproblems": 1,
+        "objective": 2
+      },
+      "predicted_reduction": 2.6666666666666665,
+      "next_trust_radius": 3.0,
+      "cg_iterations": 0,
+      "cg_stop_reason": "not_run",
+      "used_cauchy_step": true,
+      "subproblem_fallback": true
+    },
+    {
+      "diagonal": [
+        -1.0,
+        1.0
+      ],
+      "initial_radius": 1.0,
+      "minimum_radius": 1e-30,
+      "subproblem": "dogleg",
+      "status": "max_iterations",
+      "success": false,
+      "point": [
+        0.7071067811865475,
+        0.7071067811865475
+      ],
+      "counts": {
+        "gradient": 2,
+        "hessian": 1,
+        "subproblems": 1,
+        "objective": 2
+      },
+      "predicted_reduction": 2.82842712474619,
+      "next_trust_radius": 2.0,
+      "cg_iterations": 0,
+      "cg_stop_reason": "not_run",
+      "used_cauchy_step": true,
+      "subproblem_fallback": true
+    },
+    {
+      "diagonal": [
+        0.0,
+        1.0
+      ],
+      "initial_radius": 1.0,
+      "minimum_radius": 1e-30,
+      "subproblem": "dogleg",
+      "status": "max_iterations",
+      "success": false,
+      "point": [
+        0.7071067811865475,
+        0.7071067811865475
+      ],
+      "counts": {
+        "gradient": 2,
+        "hessian": 1,
+        "subproblems": 1,
+        "objective": 2
+      },
+      "predicted_reduction": 2.57842712474619,
+      "next_trust_radius": 2.0,
+      "cg_iterations": 0,
+      "cg_stop_reason": "not_run",
+      "used_cauchy_step": true,
+      "subproblem_fallback": true
+    },
+    {
+      "subproblem": "dogleg",
+      "hessian_vector_difference": "central",
+      "error": "ValueError"
+    },
+    {
+      "subproblem": "unknown",
+      "error": "ValueError"
+    }
+  ]
+}

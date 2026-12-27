@@ -2,7 +2,9 @@
 
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
-use designopt_point::differentiation::{Hessian, HessianDifferences, ObjectiveHessian};
+use designopt_point::differentiation::{
+    Hessian, HessianDifferences, InverseUpdateForm, ObjectiveHessian,
+};
 use designopt_point::gradient_methods::*;
 use designopt_point::line_search::LineSearch;
 use designopt_point::{ConvergenceState, Gradient, Objective, ObjectiveGradient};
@@ -15,49 +17,8 @@ option_record!(LocalOptions, "local gradient" { max_iterations, max_evaluations,
     retain_line_search, history_stride, history_limit,
     objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
 value_name!(GradientMethod);
-value_record!(GradientIteration {
-    iteration,
-    starting_point,
-    point,
-    objective_value,
-    gradient,
-    search_direction,
-    step_size,
-    line_search,
-    step_accepted,
-    descent_fallback,
-    conjugacy_coefficient,
-    effective_coefficient,
-    restarted,
-    inverse_hessian,
-    hessian,
-    gradient_record,
-    hessian_record,
-    curvature,
-    update_applied,
-    hessian_shift,
-    projected_gradient_norm,
-    counts,
-    elapsed_seconds
-});
-value_record!(GradientOptimizationResult {
-    method,
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    projected_gradient_norm,
-    elapsed_seconds,
-    history
-});
+evidence_record!(GradientIteration, line_search);
+evidence_record!(GradientOptimizationResult, history);
 
 /// Canonical names of the local gradient methods, matched under the choice-name rule of
 /// `designopt_core::choice_names`.
@@ -70,11 +31,67 @@ const GRADIENT_METHOD_NAMES: &[&str] = &[
 
 /// Option keys that one method alone reads, each with the canonical name of that method.
 const METHOD_KEYS: &[(&str, &str)] = &[
+    ("beta", "conjugate-gradient"),
+    ("restart", "conjugate-gradient"),
     ("hessian_step", "modified-newton"),
     ("hessian_relative_points", "modified-newton"),
     ("hessian_differences", "modified-newton"),
     ("curvature_tolerance", "quasi-newton"),
+    ("update", "quasi-newton"),
+    ("inverse_update_form", "quasi-newton"),
 ];
+
+impl FromValue for ConjugateGradientBeta {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "beta",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+impl FromValue for ConjugateGradientRestart {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "restart",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+impl FromValue for QuasiNewtonUpdate {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "update",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
+impl FromValue for InverseUpdateForm {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "inverse_update_form",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
 
 impl FromValue for HessianDifferences {
     /// Read the `hessian_differences` name under the choice-name rule of `designopt_core::choice_names`.
@@ -121,7 +138,20 @@ pub(super) fn method_options(
     let local = LocalOptions::read(&Value::Record(shared))?;
     Ok(match method {
         "steepest-descent" => GradientMethodOptions::SteepestDescent(local),
-        "conjugate-gradient" => GradientMethodOptions::ConjugateGradient(local),
+        "conjugate-gradient" => {
+            let mut options = ConjugateGradientOptions {
+                local,
+                ..Default::default()
+            };
+            for (key, value) in own {
+                match key {
+                    "beta" => options.beta = FromValue::read(value)?,
+                    "restart" => options.restart = FromValue::read(value)?,
+                    _ => unreachable!("conjugate-gradient key of METHOD_KEYS"),
+                }
+            }
+            GradientMethodOptions::ConjugateGradient(options)
+        }
         "quasi-newton" => {
             let mut options = QuasiNewtonOptions {
                 local,
@@ -130,6 +160,10 @@ pub(super) fn method_options(
             for (key, value) in own {
                 match key {
                     "curvature_tolerance" => options.curvature_tolerance = FromValue::read(value)?,
+                    "update" => options.update = FromValue::read(value)?,
+                    "inverse_update_form" => {
+                        options.inverse_update_form = Some(FromValue::read(value)?)
+                    }
                     _ => unreachable!("quasi-Newton key of METHOD_KEYS"),
                 }
             }
@@ -262,25 +296,26 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut observer = |record: &GradientIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
-    let mut coefficient = |current: ArrayView1<'_, f64>, previous: ArrayView1<'_, f64>| {
+    let mut coefficient = |current: ArrayView1<'_, f64>,
+                           previous: ArrayView1<'_, f64>,
+                           direction: ArrayView1<'_, f64>| {
         callbacks.call::<f64>(
             conjugacy.expect("supplied conjugacy"),
-            vec![current.value(), previous.value()],
+            vec![current.value(), previous.value(), direction.value()],
             None,
         )
     };
-    let mut custom_line = |objective: &mut dyn Objective,
+    let mut custom_line = |objective: &mut dyn designopt_point::line_search::LineTrials,
                            point: ArrayView1<'_, f64>,
                            direction: ArrayView1<'_, f64>,
                            maximum: f64| {
-        super::line_search::custom(
+        super::line_search::custom_smooth(
             &callbacks,
             line.expect("supplied line search"),
             objective,
             point,
             direction,
             maximum,
-            &domain,
         )
     };
     let hooks = GradientCallbacks {
@@ -395,7 +430,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records. hessian_step, hessian_relative_points, and hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences) require method=modified-newton, and curvature_tolerance requires method=quasi-newton; another method rejects them. Iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
+        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Smooth searches also expose point.trial_gradient(vector), point.starting_value and point.directional_derivative. Options.line_search.kind accepts strong-wolfe-search or approximate-wolfe-search. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Only conjugate-gradient accepts beta (fletcher-reeves by default, polak-ribiere-plus, hestenes-stiefel, dai-yuan or hager-zhang) and restart (none by default or powell). A custom conjugacy_coefficient(current_gradient, previous_gradient, previous_direction) replaces the default beta. The previous direction is unnormalized. Its iterations report line_search_name even without a trace. Options include objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records. hessian_step, hessian_relative_points, and hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences) require method=modified-newton, and curvature_tolerance, update (bfgs or dfp) and inverse_update_form (product or rank-two) require method=quasi-newton. An omitted form uses rank-two for bfgs and product for dfp. Iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
         solve,
     );
 }

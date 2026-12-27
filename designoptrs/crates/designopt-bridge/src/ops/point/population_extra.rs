@@ -9,7 +9,11 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 named_enum!(CovarianceBoundaryRepair { "mirrored" => Mirrored, "clipped" => Clipped });
+named_enum!(CovarianceMode { "full" => Full, "diagonal" => Diagonal });
+named_enum!(CmaRestarts { "none" => None, "ipop" => Ipop, "bipop" => Bipop });
 option_alias_record!(CovarianceMatrixAdaptationOptions, "covariance-adaptation" {
+    "restarts" => restarts, "max_restarts" => max_restarts,
+    "covariance" => covariance,
     "max_iterations" => max_iterations, "max_evaluations" => max_evaluations,
     "population_size" => population_size, "initial_step_size" => initial_step_size,
     "point_tolerance" => point_tolerance, "objective_tolerance" => objective_tolerance,
@@ -20,7 +24,13 @@ option_alias_record!(BruteForceOptions, "brute-force" {
     "initial_designs" => initial_designs, "history" => history, "sampling" => sampling, "invalid_objective" => invalid_objective,
     "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger,
     "lazy_sampling" => lazy_sampling });
+named_enum!(ParetoSurvival {
+    "crowding" => Crowding, "reference-directions" => ReferenceDirections,
+    "reference-points" => ReferencePoints, "adaptive-geometry" => AdaptiveGeometry
+});
 option_alias_record!(ParetoSearchOptions, "Pareto" {
+    "survival" => survival, "reference_directions" => reference_directions,
+    "aspiration_points" => aspiration_points, "epsilon" => epsilon,
     "population_size" => population_size, "offspring_size" => offspring_size, "max_iterations" => max_iterations,
     "max_evaluations" => max_evaluations, "crossover_rate" => crossover_rate, "mutation_rate" => mutation_rate,
     "mutation_scale" => mutation_scale, "max_stall_iterations" => max_stall_iterations, "front_tolerance" => front_tolerance,
@@ -82,10 +92,7 @@ impl FromValue for HypervolumeTarget {
         })
     }
 }
-value_record!(HypervolumeTarget {
-    reference_point,
-    target
-});
+evidence_record!(HypervolumeTarget);
 
 /// Adapt native covariance sampling without changing its distribution or repair defaults.
 fn covariance(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
@@ -221,7 +228,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native full-covariance adaptation with mirrored or clipped repair. Return actual counts and optional distribution diagnostics. Small scale/spread does not prove stationarity. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row.",
+        "Run covariance adaptation with mirrored or clipped repair. The covariance option selects full (default) or diagonal. Diagonal adaptation stores one variance per free coordinate and cannot learn correlations. Return actual counts and optional distribution diagnostics. Small scale/spread does not prove stationarity. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row.",
         covariance,
     );
     add(
@@ -255,7 +262,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native nondominated population search for vector minimization. Return observed archive, qualification availability, counts, and optional rank/crowding diagnostics. No global-optimality claim. With vectorized=True the objective receives one matrix of design rows per generation and returns one objective row per design. Iterations report offspring, and results report initial_rng_state.",
+        "Run native nondominated population search for vector minimization. Choose survival from crowding (default), reference-directions with optional reference_directions, reference-points with required aspiration_points and optional epsilon, or adaptive-geometry. Adaptive geometry fits the first front and uses proximity and diversity for survival and parent tournaments. Detailed history includes geometry_exponent and survival_scores. Return observed archive, qualification availability, counts, and optional survivor diagnostics. No global-optimality claim. With vectorized=True the objective receives one matrix of design rows per generation and returns one objective row per design. Iterations report offspring, and results report initial_rng_state.",
         pareto,
     );
     add(

@@ -259,7 +259,7 @@ pub struct PerformanceScorers<'a> {
 }
 
 /// Keep one uncached mapping call: the full designs and their two measure groups.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ResponseRecord {
     /// Full design rows, fixed coordinates restored.
     pub designs: Array2<f64>,
@@ -1108,6 +1108,7 @@ struct MappedRun<'o> {
 /// Error: `InvalidInput` that names the terms, before any model call. Other solvers pass.
 fn reject_solver_merit_policy(solver: &PointSolver) -> Result<()> {
     let feasibility = match solver {
+        PointSolver::Esch(solver) => &solver.feasibility,
         PointSolver::DifferentialEvolution(solver) => &solver.feasibility,
         PointSolver::ParticleSwarm(solver) => &solver.feasibility,
         PointSolver::GeneticAlgorithm(solver) => &solver.feasibility,
