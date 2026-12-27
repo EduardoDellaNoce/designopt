@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import numpy as np
 import pytest
 
@@ -28,15 +32,29 @@ def _model_performance(study: MovableNodeTrussStudy, design: np.ndarray) -> np.n
     return np.asarray(result.performance)[0]
 
 
+@contextmanager
+def _check_truss_warnings() -> Iterator[None]:
+    """The mass search can reach a sensitive design. The exact path depends on rounding."""
+    with warnings.catch_warnings(record=True) as diagnostics:
+        warnings.simplefilter("always")
+        yield
+    for diagnostic in diagnostics:
+        assert diagnostic.category is RuntimeWarning
+        assert str(diagnostic.message) == (
+            "truss conditioning: verified equilibrium has high stiffness sensitivity"
+        )
+
+
 @pytest.fixture(scope="module")
 def short_lesson() -> MovableNodeOptimization:
     """Run the lesson on ``4-coordinate-planar`` with 10 SQP iterations per problem, once."""
-    return run(
-        topology="4-coordinate-planar",
-        max_iterations=10,
-        results_folder=None,
-        show_figures=False,
-    )
+    with _check_truss_warnings():
+        return run(
+            topology="4-coordinate-planar",
+            max_iterations=10,
+            results_folder=None,
+            show_figures=False,
+        )
 
 
 def test_movable_node_optimization_reports_the_model_responses_of_its_designs(
@@ -50,7 +68,8 @@ def test_movable_node_optimization_reports_the_model_responses_of_its_designs(
         (short_lesson.combined, None, study.displacement_design_space),
     ):
         if column is not None:
-            performance = _model_performance(study, result.design)
+            with _check_truss_warnings():
+                performance = _model_performance(study, result.design)
             assert result.objective == pytest.approx(performance[column], rel=1e-10)
         _assert_inside(result.design, space)
 

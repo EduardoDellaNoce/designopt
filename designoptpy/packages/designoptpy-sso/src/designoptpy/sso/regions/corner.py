@@ -2005,7 +2005,8 @@ def corner_removal_candidates(
     sign = np.where(directions, -1.0, 1.0)
     lower = np.min(points, axis=0)
     upper = np.max(points, axis=0)
-    scale = upper - lower if normalize_variables else np.ones(points.shape[1])
+    with np.errstate(over="ignore"):
+        scale = upper - lower if normalize_variables else np.ones(points.shape[1])
     if not np.all(np.isfinite(scale)):
         raise TrimmingGeometryUnavailableError(
             "corner trimming span is outside the floating-point range"

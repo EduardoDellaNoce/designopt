@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Bayesian progress plots use a shared exponent when acquisition scores need long tick labels.
+- Comparison histories show very small normalized measures in scaled units to keep logarithmic axes readable.
+- A corner span or truss mass outside the floating-point range raises its specific error even under strict NumPy overflow settings.
 - Differential evolution stage plots identify the donor and the source of each displayed trial coordinate.
 - Population stage plots explain the highlighted links and count separate groups of overlapping designs.
 - The population search example separates the paths and marks their starts, directions and final designs.

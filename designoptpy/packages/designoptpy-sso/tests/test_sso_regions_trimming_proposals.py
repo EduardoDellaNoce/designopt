@@ -264,7 +264,10 @@ def test_trimming_span_outside_the_float_range_reports_unavailable_geometry() ->
     points = [[-1e308, 1e-308], [1e308, -1e-308]]
     with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
         planar_trimming_candidates(points, 1, [True, False])
-    with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
+    with (
+        np.errstate(over="raise"),
+        pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"),
+    ):
         corner_removal_candidates(points, 1, [True, False])
 
 

@@ -454,6 +454,29 @@ def test_extreme_final_measure_keeps_the_comparison_views_drawable(
     assert labels and not any("inf" in label or "nan" in label for label in labels)
 
 
+def test_subnormal_measure_histories_keep_both_runs_inside_labeled_log_axes() -> None:
+    """The lower log margin must stay positive even for the smallest positive float."""
+    _, box, _ = _metric_fixture()
+    measures = (5e-324, 1e-320)
+    runs = tuple(replace(box, normalized_measure=np.full(box.purity.size, v)) for v in measures)
+    figures = plot_sso_comparison_box_component_metrics(runs, ())
+    histories = [
+        axis
+        for figure in figures
+        for axis in figure.axes
+        if axis.get_ylabel().startswith("normalized measure")
+    ]
+    assert histories
+    for axis in histories:
+        axis.figure.canvas.draw()
+        assert axis.get_yscale() == "log" and "10^{-320}" in axis.get_ylabel()
+        low, high = axis.get_ylim()
+        first, last = axis.dataLim.intervaly
+        assert 0 < low < first < last < high < np.inf
+        np.testing.assert_array_equal(np.array([first, last]) * 1e-320, measures)
+        assert len([label for label in axis.get_yticklabels() if label.get_text()]) >= 2
+
+
 def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
     """Runs without an iteration give no comparison figure and no warning, after validation."""
     _, box, _ = _metric_fixture()

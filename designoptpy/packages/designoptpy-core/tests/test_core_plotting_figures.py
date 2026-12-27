@@ -19,6 +19,7 @@ import warnings
 from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -336,13 +337,18 @@ def test_default_raster_resolution_keeps_the_shorter_side_in_range(
         assert image.size == (1000, 50)
 
 
-@pytest.mark.parametrize("size", [(3.4, 2.1), (1.2, 0.8)])
+@pytest.mark.parametrize(
+    ("size", "layout"),
+    [((3.4, 2.1), "constrained"), ((1.2, 0.8), "none")],
+)
 def test_cropped_default_resolution_keeps_the_shorter_side_in_range(
-    size: tuple[float, float], tmp_path: Path
+    size: tuple[float, float], layout: Literal["constrained", "none"], tmp_path: Path
 ) -> None:
     """A cropped labeled figure keeps 600 to 1000 pixels; raster_dpi rejects other domains."""
     with rc_context(figure_style()):
-        labeled = Figure(figsize=size, layout="constrained")
+        # On the tiny canvas, the crop must include labels outside the original bounds.
+        labeled = Figure(figsize=size)
+        labeled.set_layout_engine(layout)
         axes = labeled.add_subplot()
         axes.set(title="title", xlabel="x label", ylabel="y label")
     save_figure(labeled, tmp_path / "cropped", crop=True, pickle_file=False)

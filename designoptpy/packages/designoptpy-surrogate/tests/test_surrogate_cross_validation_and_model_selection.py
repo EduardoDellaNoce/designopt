@@ -139,8 +139,10 @@ def test_cross_validation_with_an_executor_matches_the_sequential_folds(pool: st
 def test_cross_validation_uses_model_or_caller_predictor_count() -> None:
     """Adjusted R-squared uses the model predictor count, or the explicit caller count."""
     x = np.arange(8.0)[:, None]
+    # A shift keeps extrapolations positive without changing adjusted R-squared.
+    y = x * x + 32.0
     result = cross_validate(
-        LinearSurrogate, x, x * x, data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2]
+        LinearSurrogate, x, y, data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2]
     )
     # Formula-based adjusted R-squared values for one predictor.
     assert_allclose(
@@ -151,7 +153,7 @@ def test_cross_validation_uses_model_or_caller_predictor_count() -> None:
     explicit = cross_validate(
         LinearSurrogate,
         x,
-        x * x,
+        y,
         data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2],
         n_predictors=0,
     )
@@ -215,7 +217,7 @@ def test_unknown_cv_predictor_count_keeps_adjusted_metric_unavailable() -> None:
 
     x = np.arange(8.0)[:, None]
     result = cross_validate(
-        UnknownCountLinear, x, x * x, data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2]
+        UnknownCountLinear, x, x * x + 32.0, data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2]
     )
     assert np.isnan(result.fold_metrics[0].adjusted_r_squared).all()
     assert np.isfinite(result.fold_metrics[0].r_squared).all()
