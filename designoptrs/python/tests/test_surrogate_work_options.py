@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from numpy.typing import NDArray
 
-from designoptrs import DesignBox, Surrogate, SurrogateMapping, cross_validate, optimize_acquisition
+from designoptrs import DesignBox, Prediction, Surrogate, SurrogateMapping, cross_validate, optimize_acquisition
 
 FloatArray = NDArray[np.float64]
 
@@ -48,7 +48,7 @@ class SurrogateWorkOptions(unittest.TestCase):
         self.assertEqual(len(calls), 10)
         selected = model.predict(query, latent=True, outputs=[1])
         np.testing.assert_array_equal(selected.mean, full.mean[:, [1]])
-        mapping = SurrogateMapping(performance_model=model, mean_only=True)
+        mapping: SurrogateMapping[Prediction, None] = SurrogateMapping(performance_model=model, mean_only=True)
         response = mapping.response(query)
         np.testing.assert_array_equal(response.performance, full.mean)
         metadata = response.metadata
@@ -110,7 +110,7 @@ class SurrogateWorkOptions(unittest.TestCase):
                                          options={"run": {"iterations": 1}, "fit_policy": "append-update"},
                                          strategy_options={"candidate_count": 6}, seed=3)
         final = result["model"]
-        assert final is not None
+        assert isinstance(final, Surrogate)
         evidence = final.diagnostics
         assert evidence is not None and evidence["kind"] == "regression-factory"
         self.assertTrue(evidence["outputs"][0]["reused_selection"])

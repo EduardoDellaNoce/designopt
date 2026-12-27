@@ -357,7 +357,11 @@ class SamplingResult(TypedDict):
     history: SamplingHistory | None
 
 class PatternSearchOptions(TypedDict, total=False):
-    """Control coordinate or mesh adaptive polling and the optional progressive barrier. max_evaluations caps total objective and constraint callback rows."""
+    """Control coordinate or mesh adaptive polling and the optional progressive barrier.
+
+    max_evaluations caps total objective and constraint callback rows.
+    reuse_poll_values stores deterministic observations and skips callbacks at exact repeats.
+    """
     poll: Literal['coordinate', 'ltmads', 'orthomads']
     constraint_handling: Literal['current', 'progressive-barrier']
     max_iterations: int
@@ -370,6 +374,7 @@ class PatternSearchOptions(TypedDict, total=False):
     complete_poll: bool
     randomize_poll: bool
     random_seed: int
+    reuse_poll_values: bool
     retain_history: bool
     history_stride: int
     history_limit: int | None
@@ -393,6 +398,7 @@ class PatternSearchIteration(TypedDict):
     next_mesh_size: float
     poll_complete: bool
     n_poll_evaluations: int
+    n_reused_values: int
     poll_evaluations: list[PollEvaluation]
     accepted: bool
     counts: EvaluationCounts
@@ -3298,7 +3304,11 @@ class TrustRegionOptions(TypedDict, total=False):
     evaluation: EvaluationOptions
 
 class NelderMeadOptions(TypedDict, total=False):
-    """Describe native NelderMeadOptions controls or retained numerical evidence."""
+    """Control bounded simplex updates and retained evidence.
+
+    rank_check_interval sets the positive number of updates between rank checks.
+    defer_constraint_witness reserves one constraint row to check only the returned vertex.
+    """
     max_iterations: int
     max_evaluations: int | None
     initial_step: float
@@ -3308,6 +3318,8 @@ class NelderMeadOptions(TypedDict, total=False):
     expansion: float
     contraction: float
     shrink: float
+    rank_check_interval: int
+    defer_constraint_witness: bool
     retain_history: bool
     retain_simplex: bool
     retain_trials: bool
@@ -4295,6 +4307,7 @@ class ConstrainedPatternSearchIteration(TypedDict):
     next_mesh_size: float
     poll_complete: bool
     n_poll_evaluations: int
+    n_reused_values: int
     poll_evaluations: list[ConstrainedPollEvaluation]
     accepted: bool
     counts: EvaluationCounts
@@ -6861,7 +6874,7 @@ class ComponentTrimmerOutput(TypedDict):
     """Regions that a whole trimmer returns, with its optional work report."""
     candidate_regions: Sequence[CandidateRegion]
     work: NotRequired[ComponentExternalWork]
-ComponentWholeTrimmer: TypeAlias = Callable[[ComponentTrimmerRequest, ComponentTrimmingControls, int], ComponentTrimmerOutput | Generator[Literal['run-builtin'], ComponentTrimmerOutput, ComponentTrimmerOutput]]
+ComponentWholeTrimmer: TypeAlias = Callable[[ComponentTrimmerRequest, ComponentTrimmingControls, int], ComponentTrimmerOutput | Generator[Literal['run_builtin'], ComponentTrimmerOutput, ComponentTrimmerOutput]]
 
 class LearningSnapshotOptions(TypedDict, total=False):
     """Select independent pre-update state retention and a positive one-based cadence."""
@@ -8297,6 +8310,7 @@ class TrussPlotOptions(TypedDict, total=False):
     minimum_linewidth: float | None
     maximum_linewidth: float
     show_bar_numbers: bool
+    show_node_numbers: bool
     node_markers: bool
     response_label: str
     area_label: str
@@ -8469,6 +8483,7 @@ class TrussDeformationOptions(TypedDict, total=False):
     undeformed_options: TrussLineStyle
     deformed_options: TrussLineStyle
     show_bar_numbers: bool
+    show_node_numbers: bool
     bar_number_options: TrussTextStyle
     node_markers: bool
 
@@ -9551,7 +9566,7 @@ class StageHighlight(TypedDict):
     rings: list[HighlightRing]
 
 class StackNote(TypedDict):
-    """Hold the count of designs stacked on the most crowded point of a panel and where the note points."""
+    """Hold the count and position of one stack of projected designs."""
     text: str
     at: tuple[float, float]
 
@@ -9569,7 +9584,7 @@ class StagePanel(TypedDict):
     connectors: list[StageConnectors]
     arrows: list[StageArrows]
     highlight: StageHighlight
-    stack_note: StackNote | None
+    stack_notes: list[StackNote]
     legend: list[StageLegendEntry]
     x_limits: tuple[float, float]
     y_limits: tuple[float, float]

@@ -633,7 +633,7 @@ pub(super) fn truss_text_style(value: &Bound<'_, PyAny>) -> PyResult<TrussTextSt
 ///
 /// Keys: the `TrussDeformationOptions` fields `deformation_scale`, `minimum_linewidth`,
 /// `maximum_linewidth`, `truss_options`, `undeformed_options`, `deformed_options`,
-/// `show_bar_numbers`, `bar_number_options`, and `node_markers`. A given key replaces the default
+/// `show_bar_numbers`, `show_node_numbers`, `bar_number_options`, and `node_markers`. A given key replaces the default
 /// field; `truss_options` is merged key by key over the default shared style, so the light grey
 /// color of the initial truss stays unless the caller sets `color`. Unknown keys raise
 /// `ValueError("unknown truss deformation option: {name}")`.
@@ -653,6 +653,7 @@ fn truss_deformation_options(
             "undeformed_options" => result.undeformed_options = truss_line_style(&value)?,
             "deformed_options" => result.deformed_options = truss_line_style(&value)?,
             "show_bar_numbers" => result.show_bar_numbers = checked_extract(&value)?,
+            "show_node_numbers" => result.show_node_numbers = checked_extract(&value)?,
             "bar_number_options" => result.bar_number_options = truss_text_style(&value)?,
             "node_markers" => result.node_markers = checked_extract(&value)?,
             name => {
@@ -727,11 +728,11 @@ fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Trus
 /// `(n_samples, n_nodes, n_dimensions)`). `style` holds `initial_options`, `optimized_options`, and
 /// `sample_options` (the line styles and deformation choices of each truss: `deformation_scale`,
 /// `minimum_linewidth`, `maximum_linewidth`, `truss_options`, `undeformed_options`, `deformed_options`,
-/// `show_bar_numbers`, `bar_number_options`, and `node_markers`), `sample_colors` (empty
+/// `show_bar_numbers`, `show_node_numbers`, `bar_number_options`, and `node_markers`), `sample_colors` (empty
 /// or one `[r, g, b]` per sample), `show_wall`, `wall_position`, `wall_margin_fraction`,
 /// `show_loads`, `load_length`, `show_supports`, `show_axes`, `show_legend`, `camera`,
 /// `fit_height` (lower a 2D figure to its drawing), `key_room` (`((low, high), label)` pairs of
-/// color keys whose room a 3D scene keeps), and `show_node_movement` (lines from each initial node
+/// color keys whose room a panel keeps), and `show_node_movement` (lines from each initial node
 /// to its optimized position). Output:
 /// `plotted` counts the member segments of the displayed layers; `skipped` is 0. The figure runs no
 /// structural analysis. Errors (`ValueError`): invalid input, such as nothing to draw or a design
@@ -811,6 +812,7 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
                 "minimum_linewidth" => result.minimum_linewidth = checked_extract(&value)?,
                 "maximum_linewidth" => result.maximum_linewidth = checked_extract(&value)?,
                 "show_bar_numbers" => result.show_bar_numbers = checked_extract(&value)?,
+                "show_node_numbers" => result.show_node_numbers = checked_extract(&value)?,
                 "node_markers" => result.node_markers = checked_extract(&value)?,
                 "response_label" => result.response_label = value.extract()?,
                 "area_label" => result.area_label = value.extract()?,
@@ -853,7 +855,7 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
 /// `cross_section_areas`, `element_response` (one value per member; a member with a nonfinite value is drawn
 /// as a dotted grey line and counted in `skipped`), and `node_displacements` (one row per node).
 ///
-/// `style` keys: `deformation_scale`, `minimum_linewidth`, `maximum_linewidth`, `show_bar_numbers`,
+/// `style` keys: `deformation_scale`, `minimum_linewidth`, `maximum_linewidth`, `show_bar_numbers`, `show_node_numbers`,
 /// `node_markers`, `response_label`, `area_label`, `response_limits`, `camera`, `truss_options` (the line
 /// style shared by the undeformed and the deformed layer: `color`, `linewidth`, and `linestyle`),
 /// `undeformed_options` and `deformed_options` (they replace the shared fields per layer),

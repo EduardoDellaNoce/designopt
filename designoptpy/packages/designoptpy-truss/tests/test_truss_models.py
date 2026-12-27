@@ -662,7 +662,7 @@ def test_empty_movable_truss_declares_the_supplied_measure_columns() -> None:
 
 def test_unrepresentable_mass_is_not_a_structural_rejection() -> None:
     """An overflowing mass raises a range error, not a structural rejection."""
-    with pytest.raises(ValueError, match="mass") as failure:
+    with np.errstate(over="raise"), pytest.raises(ValueError, match="mass") as failure:
         evaluate_movable_node_truss(
             [[2.0, 0.0]],
             _movable_bar(),

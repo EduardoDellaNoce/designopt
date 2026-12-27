@@ -69,4 +69,4 @@ class StrengthParetoEvolution(unittest.TestCase):
         with self.assertRaisesRegex(LookupError, "model unavailable"):
             strength_pareto_evolution(fail, bounds)
         with self.assertRaisesRegex(ValueError, "unknown"):
-            strength_pareto_evolution(fail, bounds, options={"unknown": True})
+            strength_pareto_evolution(fail, bounds, options={"unknown": True})  # type: ignore[arg-type]

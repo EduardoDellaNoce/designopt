@@ -6,7 +6,7 @@
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
     ActiveSetOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds, QuadraticProgram,
-    SimplexOptions, TangentBasis, solve_linear_program, solve_quadratic_program,
+    SimplexOptions, TangentBasis, simplex, solve_quadratic_program,
 };
 use ndarray::{Array1, array};
 
@@ -119,7 +119,7 @@ fn linear_vertex_has_original_model_optimality_evidence() {
         Array1::zeros(0),
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert!(result.success, "{}: {:?}", result.message, result.evidence);
     assert_eq!(result.status, OptimizationStatus::Optimal);
     assert!(
@@ -152,7 +152,7 @@ fn dependent_equalities_do_not_prevent_linear_feasibility() {
         array![3.0, 6.0],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert!(result.success, "{}: {:?}", result.message, result.evidence);
     assert!(
         (&result.point - array![2.0, 1.0])
@@ -190,7 +190,7 @@ fn simplex_final_feasibility_rejects_violations_relative_to_a_narrow_coordinate(
         }
         .unwrap();
         let options = SimplexOptions::default();
-        let result = solve_linear_program(&program, &options).unwrap();
+        let result = simplex(&program, &options).unwrap();
         assert!(!result.success, "equality={equality}: {result:?}");
         assert_eq!(
             result.status,
@@ -221,7 +221,7 @@ fn simplex_final_feasibility_accepts_row_roundoff_within_the_coordinate_scale() 
         feasibility_tolerance: 1e-18,
         ..SimplexOptions::default()
     };
-    let result = solve_linear_program(&program, &options).unwrap();
+    let result = simplex(&program, &options).unwrap();
     let residual = (49.0 * result.point[0] - 1.0).abs();
     assert!(residual > options.feasibility_tolerance);
     assert!(result.success, "{}: {:?}", result.message, result.evidence);
@@ -245,7 +245,7 @@ fn simplex_final_feasibility_normalizes_huge_finite_coordinate_allowances() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert!(result.success, "{}: {:?}", result.message, result.evidence);
     assert_eq!(result.status, OptimizationStatus::Optimal);
     assert_eq!(result.feasible, Some(true));
@@ -268,7 +268,7 @@ fn simplex_pivots_in_scaled_shifted_coordinates_and_reports_caller_units() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert!(result.success, "{}: {:?}", result.message, result.evidence);
     assert_eq!(result.n_iterations, 3);
     assert_eq!(result.phase_one_iterations, 0);
@@ -302,7 +302,7 @@ fn linear_infeasible_and_unbounded_outcomes_are_distinct() {
         Array1::zeros(0),
     )
     .unwrap();
-    let impossible = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let impossible = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(
         impossible.status,
         OptimizationStatus::Infeasible,
@@ -313,7 +313,7 @@ fn linear_infeasible_and_unbounded_outcomes_are_distinct() {
     assert_eq!(impossible.feasible, None);
     assert!(impossible.infeasibility_certificate.unwrap().contradiction > 0.0);
     program.constraints = LinearConstraints::empty(1);
-    let unbounded = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let unbounded = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(
         unbounded.status,
         OptimizationStatus::Unbounded,
@@ -352,7 +352,7 @@ fn simplex_requires_a_verified_dual_bound_to_claim_an_optimum() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::NumericalError);
     assert!(!result.success);
     assert_eq!(result.evidence.dual_lower_bound, None);
@@ -398,7 +398,7 @@ fn simplex_pivot_tolerance_solves_a_degenerate_distance_program() {
         retain_history: false,
         ..SimplexOptions::default()
     };
-    let result = solve_linear_program(&program, &options).unwrap();
+    let result = simplex(&program, &options).unwrap();
     assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
     assert!((result.objective_value.unwrap() - 7.4202298256e-7).abs() < 1e-15);
 }
@@ -417,7 +417,7 @@ fn simplex_pivot_tolerance_keeps_the_unbounded_ray() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::Unbounded, "{result:?}");
     assert!(!result.success);
     let ray = result.unbounded_ray.unwrap();
@@ -443,7 +443,7 @@ fn simplex_pivot_tolerance_keeps_a_true_small_blocking_entry() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
     assert!(result.success);
     assert_eq!(result.point, array![2.0_f64.powi(40), 0.0]);
@@ -465,7 +465,7 @@ fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
         array![5.0],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::Infeasible, "{result:?}");
     assert!(!result.success);
     assert!(result.infeasibility_certificate.is_some());
@@ -489,7 +489,7 @@ fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
         array![5.0],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert!(
         result.status != OptimizationStatus::Optimal
             || (result
@@ -510,7 +510,7 @@ fn simplex_dual_bound_survives_deleting_a_redundant_row() {
         ProgramBounds::new(Array1::zeros(3), array![4.0, 5.0, 2.0]).unwrap(),
     );
     program.linear = array![1.0, -3.0, 0.0];
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
     assert!((result.objective_value.unwrap() + 12.0).abs() < 1e-9);
     assert!((result.evidence.dual_lower_bound.unwrap() + 12.0).abs() < 1e-9);
@@ -529,12 +529,12 @@ fn simplex_infeasibility_needs_a_certificate_that_holds_on_the_caller_rows() {
         array![2097152.0, 3145728.0, 5242880.0],
         bounds.clone(),
     );
-    let uncertain = solve_linear_program(&feasible, &options).unwrap();
+    let uncertain = simplex(&feasible, &options).unwrap();
     assert_eq!(uncertain.status, OptimizationStatus::NumericalError);
     assert!(uncertain.infeasibility_certificate.is_none());
     let impossible =
         equality_feasibility_program(rows, array![2097152.0, 3145728.0, 5242881.0], bounds);
-    let proven = solve_linear_program(&impossible, &options).unwrap();
+    let proven = simplex(&impossible, &options).unwrap();
     assert_eq!(proven.status, OptimizationStatus::Infeasible);
     assert!(proven.infeasibility_certificate.unwrap().contradiction > 0.0);
 }
@@ -556,7 +556,7 @@ fn simplex_distant_feasible_point_is_not_reported_infeasible() {
     ];
     for (rows, bounds) in cases {
         let program = equality_feasibility_program(rows, array![8.0, 4.0], bounds);
-        let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+        let result = simplex(&program, &SimplexOptions::default()).unwrap();
         assert_eq!(
             result.status,
             OptimizationStatus::NumericalError,
@@ -575,7 +575,7 @@ fn simplex_real_rows_keep_their_infeasibility_proof_on_nonnegative_coordinates()
         array![1.0, 2.0, 5.0],
         ProgramBounds::new(array![0.0, 0.0], array![f64::INFINITY, f64::INFINITY]).unwrap(),
     );
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::Infeasible, "{result:?}");
 }
 
@@ -599,7 +599,7 @@ fn simplex_ray_with_a_zero_slope_is_not_reported_unbounded() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(
         result.status,
         OptimizationStatus::NumericalError,
@@ -617,7 +617,7 @@ fn simplex_large_right_sides_reach_the_exact_solution_after_cleanup() {
         array![-64487424.0, 84934656.0, 69730304.0],
         ProgramBounds::unbounded(2).unwrap(),
     );
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
     assert!((result.point[0] - 2.0_f64.powi(24)).abs() < 1e-3);
     assert!((result.point[1] - 2.0_f64.powi(19)).abs() < 1e-3);
@@ -668,7 +668,7 @@ fn simplex_shift_near_the_range_limit_keeps_its_sum_correction() {
         array![1.0],
         ProgramBounds::new(fixed.clone(), fixed).unwrap(),
     );
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
 }
 
@@ -682,7 +682,7 @@ fn simplex_shift_keeps_small_products_when_large_products_cancel() {
             array![1.0],
             ProgramBounds::new(fixed.clone(), fixed.clone()).unwrap(),
         );
-        let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+        let result = simplex(&program, &SimplexOptions::default()).unwrap();
         assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
         assert_eq!(result.point, fixed);
     }
@@ -705,7 +705,7 @@ fn simplex_history_step_is_the_ratio_of_the_selected_row() {
         feasibility_tolerance: 0.1,
         ..SimplexOptions::default()
     };
-    let result = solve_linear_program(&program, &options).unwrap();
+    let result = simplex(&program, &options).unwrap();
     assert_eq!(result.point, array![1.05]);
     assert_eq!(result.history[0].step_size, 1.05);
 }
@@ -718,10 +718,10 @@ fn small_linear_costs_and_zero_pivot_budgets_keep_their_meaning() {
         ProgramBounds::new(array![0.0, 0.0], array![1e15, 1.0]).unwrap(),
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert!(result.success, "{}: {:?}", result.message, result.evidence);
     assert!((result.objective_value.unwrap() + 1001.0).abs() < 1e-8);
-    let limited = solve_linear_program(
+    let limited = simplex(
         &program,
         &SimplexOptions {
             max_iterations: 0,
@@ -941,7 +941,7 @@ fn degenerate_linear_vertices_keep_bland_pivots_bounded() {
         Array1::zeros(0),
     )
     .unwrap();
-    let result = solve_linear_program(
+    let result = simplex(
         &program,
         &SimplexOptions {
             pivot_rule: PivotRule::Bland,
@@ -970,7 +970,7 @@ fn pivot_policy_controls_the_partial_linear_candidate() {
         (PivotRule::Dantzig, array![0.0, 1.0], -2.0),
         (PivotRule::Bland, array![1.0, 0.0], -1.0),
     ] {
-        let result = solve_linear_program(
+        let result = simplex(
             &program,
             &SimplexOptions {
                 pivot_rule,
@@ -1344,7 +1344,7 @@ fn near_dependent_affine_rows_never_certify_a_false_recession_ray() {
                     .unwrap();
             quadratic.constraints = constraints;
             let results = [
-                solve_linear_program(&linear, &SimplexOptions::default()).unwrap(),
+                simplex(&linear, &SimplexOptions::default()).unwrap(),
                 solve_quadratic_program(
                     &quadratic,
                     array![0.0, 0.0].view(),
@@ -1389,7 +1389,7 @@ fn exact_affine_recession_rows_keep_valid_unbounded_results() {
                 .unwrap();
         quadratic.constraints = constraints;
         for result in [
-            solve_linear_program(&linear, &SimplexOptions::default()).unwrap(),
+            simplex(&linear, &SimplexOptions::default()).unwrap(),
             solve_quadratic_program(
                 &quadratic,
                 array![fixed, 0.0].view(),
@@ -1437,7 +1437,7 @@ fn approximately_feasible_origins_cannot_certify_infeasible_models_unbounded() {
                     .unwrap();
             quadratic.constraints = constraints;
             for result in [
-                solve_linear_program(&linear, &SimplexOptions::default()).unwrap(),
+                simplex(&linear, &SimplexOptions::default()).unwrap(),
                 solve_quadratic_program(
                     &quadratic,
                     array![0.0, 0.0].view(),
@@ -1483,7 +1483,7 @@ fn rounded_affine_origin_gives_a_linear_ray_and_an_unclassified_quadratic() {
     let mut quadratic =
         QuadraticProgram::new(ndarray::Array2::zeros((2, 2)), array![0.0, -1.0], bounds).unwrap();
     quadratic.constraints = constraints;
-    let linear_result = solve_linear_program(&linear, &SimplexOptions::default()).unwrap();
+    let linear_result = simplex(&linear, &SimplexOptions::default()).unwrap();
     assert_eq!(
         linear_result.status,
         OptimizationStatus::Unbounded,
@@ -1596,7 +1596,7 @@ fn ray_check_refuses_a_rounding_level_row_slope() {
         array![0.0, 0.0],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_ne!(result.status, OptimizationStatus::Unbounded, "{result:?}");
 }
 
@@ -1612,7 +1612,7 @@ fn ray_check_refuses_an_overflowing_row_sum() {
         array![0.0, 0.0],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_ne!(result.status, OptimizationStatus::Unbounded, "{result:?}");
 }
 
@@ -1638,7 +1638,7 @@ fn simplex_retention_controls_keep_the_result_and_the_pivot_count() {
                 max_iterations,
                 ..SimplexOptions::default()
             };
-            let reference = solve_linear_program(&program, &defaults).unwrap();
+            let reference = simplex(&program, &defaults).unwrap();
             assert_eq!(reference.history.len(), reference.n_iterations, "{lower}");
             for record in &reference.history {
                 let tableau = record
@@ -1670,7 +1670,7 @@ fn simplex_retention_controls_keep_the_result_and_the_pivot_count() {
                     },
                 ),
             ] {
-                let result = solve_linear_program(&program, &options).unwrap();
+                let result = simplex(&program, &options).unwrap();
                 let case = format!("{lower} budget {max_iterations} {control}");
                 assert_eq!(result.status, reference.status, "{case}");
                 assert_eq!(result.point, reference.point, "{case}");
@@ -1713,7 +1713,7 @@ fn simplex_multipliers_at_extreme_scales_are_finite_or_unavailable() {
         array![0.0, 0.0],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_eq!(result.equality_multipliers.len(), 2, "{result:#?}");
     for (actual, wanted) in result.equality_multipliers.iter().zip([2.0, -1.0]) {
         assert!(
@@ -1734,7 +1734,7 @@ fn simplex_multipliers_at_extreme_scales_are_finite_or_unavailable() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert!(!result.inequality_multipliers[0].is_finite(), "{result:#?}");
     assert!(!result.success, "{result:#?}");
 }
@@ -1755,7 +1755,7 @@ fn simplex_keeps_an_unblocked_column_material_under_a_subnormal_objective() {
         array![],
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = simplex(&program, &SimplexOptions::default()).unwrap();
     assert_ne!(result.status, OptimizationStatus::Optimal, "{result:?}");
 }
 
@@ -1778,7 +1778,7 @@ fn simplex_certificate_pivot_budget_end_reaches_the_endpoint_checks() {
         max_iterations: 1,
         ..SimplexOptions::default()
     };
-    let result = solve_linear_program(&program, &options).unwrap();
+    let result = simplex(&program, &options).unwrap();
     assert_eq!(
         result.status,
         OptimizationStatus::NumericalError,

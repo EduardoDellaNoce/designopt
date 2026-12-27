@@ -10,7 +10,7 @@ import numpy as np
 
 from designoptrs import (
     ConstrainedIteration, ConstraintResiduals, DesignBox,
-    LinearProgram, QuadraticProgram, optimize_constrained, solve_linear_program, solve_quadratic_program,
+    LinearProgram, QuadraticProgram, optimize_constrained, solve_linear_interior_point, solve_quadratic_program,
 )
 from designoptrs.contracts import CobyqaDiagnostics, FloatArray, InteriorPointDiagnostics, ProgramIteration
 
@@ -33,7 +33,7 @@ class ConstrainedSteps(unittest.TestCase):
                                     options={"retain_history": False}, progress=stop),
             solve_quadratic_program(problem, [0.0], method="interior-point",
                                     options={"retain_history": False}, progress=stop),
-            solve_linear_program(LinearProgram([-1.0], [0.0], [1.0]), method="interior-point",
+            solve_linear_interior_point(LinearProgram([-1.0], [0.0], [1.0]),
                                  options={"retain_history": False}, progress=stop),
         ):
             self.assertEqual(result["status"], "stopped")

@@ -5694,6 +5694,27 @@ def _series_styles(
     return tuple(output)
 
 
+def _measure_exponent(values: np.ndarray) -> int:
+    """Return the decimal order of the largest finite magnitude, or zero without one."""
+    largest = float(np.max(np.abs(values[np.isfinite(values)]), initial=0.0))
+    # The shortest representation names 1e-320 as 10^-320.
+    return Decimal(repr(largest)).adjusted() if largest else 0
+
+
+def _measure_in_units(values: np.ndarray, exponent: int) -> np.ndarray:
+    """Express measures in units of 10**exponent without rounding in the caller's context."""
+    if not exponent:
+        return values
+
+    def shifted(value: float) -> float:
+        if not np.isfinite(value):
+            return value
+        sign, digits, power = Decimal(value).as_tuple()
+        return float(Decimal((sign, digits, int(power) - exponent)))
+
+    return np.asarray([shifted(float(value)) for value in values])
+
+
 def _comparison_final_figure(
     rows: Sequence[tuple[str, BoxRunMetrics, Mapping[str, Any]]],
     normalized: Callable[[BoxRunMetrics], np.ndarray],
@@ -5764,22 +5785,11 @@ def _comparison_final_figure(
     # A measure axis below 10^-2 or above 10^3 is drawn in units of 10^exponent, and its name
     # carries that power of ten on its own line. Matplotlib would write it as an offset text
     # at the axis end, on top of the two-line axis name, and it cannot scale a range of
-    # subnormal values: it widens a linear one below about 1e-287 to +-0.001. The decimal
-    # exponent of the shortest repr names 1e-320 as 10^-320. The shift changes only the
-    # exponent of the exact decimal value, so no decimal context rounds it.
-    finite_measure = last_measure[np.isfinite(last_measure)]
-    largest_measure = float(np.max(np.abs(finite_measure), initial=0.0))
-    exponent = Decimal(repr(largest_measure)).adjusted() if largest_measure > 0.0 else 0
-
-    def shifted(value: float) -> float:
-        if not np.isfinite(value):
-            return value
-        sign, digits, power = Decimal(value).as_tuple()
-        return float(Decimal((sign, digits, int(power) - exponent)))
-
+    # subnormal values: it widens a linear one below about 1e-287 to +-0.001.
+    exponent = _measure_exponent(last_measure)
     drawn_measure = last_measure
     if exponent < -2 or exponent > 3:
-        drawn_measure = np.asarray([shifted(float(value)) for value in last_measure])
+        drawn_measure = _measure_in_units(last_measure, exponent)
         # A range over about 600 decades would shift a nonzero mark to zero; it is not shifted.
         if np.any((drawn_measure == 0.0) & (last_measure != 0.0)):
             drawn_measure = last_measure
@@ -6109,11 +6119,23 @@ def plot_sso_comparison_box_component_metrics(
         starts = {_consolidation_start(item) for item, _ in series}
         shared_start = next(iter(starts)) if len(starts) == 1 else None
 
-        def normalized_series(item: BoxRunMetrics) -> np.ndarray:
+        def raw_normalized_series(item: BoxRunMetrics) -> np.ndarray:
             """Return one normalized measure per iteration; all NaN (drawn as nothing) if absent."""
             if item.normalized_measure is None:
                 return np.full(item.purity.size, np.nan)
             return np.asarray(item.normalized_measure, dtype=float)
+
+        # A logarithmic margin below the smallest positive float rounds to zero. Give
+        # all history panels the same units, including the path and its detail panels.
+        history_exponent = _measure_exponent(
+            np.concatenate([raw_normalized_series(item) for item, _ in series])
+        )
+        if history_exponent >= -287:
+            history_exponent = 0
+
+        def normalized_series(item: BoxRunMetrics) -> np.ndarray:
+            """Return the normalized measures in the units of the history axes."""
+            return _measure_in_units(raw_normalized_series(item), history_exponent)
 
         def defined(name: str, item: BoxRunMetrics, values: np.ndarray) -> np.ndarray:
             """Return the values of a run that the view ``name`` defines.
@@ -6260,7 +6282,10 @@ def plot_sso_comparison_box_component_metrics(
             default=0.0,
         )
         factor, unit = _time_unit(longest)
-        normalized_label_short = r"$V_\mathrm{after} / V_\mathrm{ds}$"
+        normalized_label = r"$V_\mathrm{after} / V_\mathrm{ds}$"
+        normalized_label_short = normalized_label
+        if history_exponent:
+            normalized_label_short += "\n" + rf"ticks $\times 10^{{{history_exponent}}}$"
         normalized_note = (
             r"$V_\mathrm{after}$: measure after trimming; $V_\mathrm{ds}$: design-space measure"
         )
@@ -7150,7 +7175,7 @@ def plot_sso_comparison_box_component_metrics(
         # The end values by name: the history views end in one crowded point per run.
         rows = [(name, item, style) for (item, style), name in zip(series, run_names, strict=True)]
         figure = _comparison_final_figure(
-            rows, normalized_series, len(boxes), normalized_label_short, (normalized_note,)
+            rows, raw_normalized_series, len(boxes), normalized_label, (normalized_note,)
         )
         use_exact_decimal_ticks(figure)
         _retain_figure(figures, figure, folder, "ComparisonFinal", False, save_style)

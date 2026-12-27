@@ -11,11 +11,10 @@ Order colors. Each recorded design is a point whose color gives its iteration, f
 (early) to dark (late). The objective history uses the same colors, so a point of a
 projection can be found in the history.
 
-Panel layout. By default, the design panels show the unordered coordinate pairs. When
-``selected_pairs`` and ``panel_budget`` leave every pair of three to
-:data:`MAX_TRIANGLE_VARIABLES` variables shown, the pairs form the lower triangle of a
-scatterplot matrix: each column shares one variable across and each row one variable up. The
-objective history then fills the empty upper-right corner.
+Panel layout. At full width, the default view of three or more variables shows every
+unordered pair in the lower triangle of a scatterplot matrix. Each column shares one
+horizontal variable. Each row shares one vertical variable. The objective history fills
+the upper-right corner. A selection of pairs or a reduced panel budget uses a grid.
 
 Constraint violation. The largest raw violation of a design is its largest positive
 inequality residual or absolute equality residual, with no tolerance allowance
@@ -44,6 +43,7 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.font_manager import FontProperties
 from matplotlib.gridspec import GridSpecFromSubplotSpec
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
 from matplotlib.ticker import FixedLocator, MaxNLocator
@@ -106,6 +106,7 @@ from .base import (
     _number,
     _objective_grid,
     _order_norm,
+    _place_legend_in_column,
     _plot_objective_contour,
     _plot_objective_history,
     _population_iterations,
@@ -116,9 +117,6 @@ from .base import (
     _unavailable_symbols,
     _variable_names,
 )
-
-MAX_TRIANGLE_VARIABLES = 6
-"""Largest number of variables whose coordinate pairs form a triangular panel matrix."""
 
 
 def _panel_grid(panel_count: int, max_columns: int = 3) -> tuple[int, int]:
@@ -429,7 +427,8 @@ def plot_objective_value_progress_nd(
         Largest number of grid rows per callback call, positive. The values do not depend on it.
         None evaluates each grid in one call.
     include_legend : bool
-        True adds legends above the first design panel and above the objective panel.
+        True adds keys for the design and objective panels. A static grid with several
+        rows at full width has one key above the panels.
     include_arrow : bool
         True draws an arrow along the last recorded step.
     arrow_scale : float
@@ -463,6 +462,8 @@ def plot_objective_value_progress_nd(
         Print width (:data:`~designoptpy.core.plotting.style.COLUMN_LAYOUTS`). ``"single"``
         stacks the panels in one column of 3.4 inches, with the text sizes of that width, as
         DesignOptRs does: two panels take a 1:2 portrait, and more panels a taller figure.
+        At full width, a complete matrix of more than six variables grows beyond the
+        print width to keep tick labels apart. Use ``panel_budget`` to limit its size.
 
     Returns
     -------
@@ -605,7 +606,7 @@ def plot_objective_value_progress_nd(
             **arrow_options,
         )
 
-    # All pairs of three to six variables form the lower triangle of a scatterplot matrix:
+    # All pairs of three or more variables form the lower triangle of a scatterplot matrix:
     # the panel of (first, second) sits in row second - 1 and column first, so each column
     # shares one variable across and each row one variable up. The objective history fills
     # the empty upper-right corner.
@@ -613,24 +614,33 @@ def plot_objective_value_progress_nd(
         column == "full"
         and selected_pairs is None
         and pair_count == available_pairs
-        and 3 <= dimension <= MAX_TRIANGLE_VARIABLES
+        and dimension >= 3
     )
+    wide_matrix = triangle and dimension > 6
+    # A key above one of three narrow panels can consume the space of its neighbors.
+    # Static grids share one key across the figure, as in the triangular layout.
+    shared_key = include_legend and not animate and column == "full" and panel_count > 3
     corner_grid: GridSpecFromSubplotSpec | None = None
     with _figure_context(True, column):
         if triangle:
             cells = dimension - 1
             corner = max(1, cells // 2)
-            static_key = include_legend and not animate
-            # The cells share the full print width; the figure is about as high, at most
-            # sqrt(2) widths.
+            # Beyond five cells the print width leaves too little room for tick labels.
+            # Each additional column needs space for a square panel and its margins.
             width = COLUMN_LAYOUTS["full"].width
+            if wide_matrix:
+                width = 1.65 * cells
             cell = (width - 0.8) / cells
-            height = cell * cells + 0.9 + (0.4 if title else 0.0) + (0.4 if static_key else 0.0)
+            height = cell * cells + 0.9 + (0.4 if title else 0.0) + (0.4 if shared_key else 0.0)
             figure = plt.figure(figsize=nearest_shape_size(width, min(height, ISO_RATIO * width)))
+            engine = figure.get_layout_engine()
+            if cells > 5 and isinstance(engine, ConstrainedLayoutEngine):
+                # The history has no neighboring axes to reserve its outer margin.
+                engine.set(rect=(0.0, 0.0, 0.99, 1.0))
             # A static key spans the figure under its title. The panels then sit in a subfigure,
             # whose layout reserves the key height above all of them, the corner included.
             panels: Figure | SubFigure = (
-                cast(SubFigure, figure.subfigures(1, 1)) if static_key else figure
+                cast(SubFigure, figure.subfigures(1, 1)) if shared_key else figure
             )
             grid = panels.add_gridspec(cells, cells)
             # The history sits in the middle cell of a 3 x 2 grid in the corner. Its axis
@@ -669,28 +679,33 @@ def plot_objective_value_progress_nd(
                 )
             else:
                 rows, columns = _panel_grid(panel_count)
-                # The columns share the full print width, and a panel is about as high as it
-                # is wide. The legend above the first row takes about 1.3 inches; the panels
-                # keep the rest, up to a height of sqrt(2) widths.
+                # Each row needs space for square projections and their coordinate labels.
+                # A tall grid can exceed a page. A fixed page height would collapse the axes.
                 width = COLUMN_LAYOUTS["full"].width
                 height = 0.95 * width / columns * rows + 1.3 + (0.4 if title else 0.0)
                 figure = plt.figure(
-                    figsize=nearest_shape_size(width, min(height, ISO_RATIO * width))
+                    figsize=nearest_shape_size(width, height, minimum_height=1.9 * rows)
                 )
-            grid = figure.add_gridspec(rows, columns)
+            panels = cast(SubFigure, figure.subfigures(1, 1)) if shared_key else figure
+            grid = panels.add_gridspec(rows, columns)
             # The objective history takes the rest of the last row, so no cell stays empty.
             last = pair_count % columns if rows > 1 else pair_count
             axes = (
                 *(
-                    figure.add_subplot(grid[index // columns, index % columns])
+                    panels.add_subplot(grid[index // columns, index % columns])
                     for index in range(pair_count)
                 ),
-                figure.add_subplot(grid[rows - 1, last if rows > 1 else pair_count :]),
+                panels.add_subplot(grid[rows - 1, last if rows > 1 else pair_count :]),
             )
             # An equal-scaled pair panel is lower than its cell. It sits at the bottom of the
             # cell, so its x axis lies on the line of the x axis of the history beside it.
             for axis in axes[:-1]:
                 axis.set_anchor("S")
+            if animate and rows > 1 and columns > 1:
+                # The animation rebuilds the legends of the two axes on every frame.
+                # Reserve their height without reducing the panel widths.
+                _place_legend_in_column(axes[0], 0.01)
+                _place_legend_in_column(axes[-1], last / columns)
         path_scatters: list[PathCollection] = []
         path_lines: list[Line2D] = []
         end_markers: list[Line2D] = []
@@ -833,7 +848,7 @@ def plot_objective_value_progress_nd(
                         )
                         + f"\n{color_key}"
                     )
-                elif triangle:
+                elif triangle or shared_key:
                     background = color_key
         if include_legend and pairs:
             # One entry names the bounds outline when a shown pair panel draws one.
@@ -851,8 +866,7 @@ def plot_objective_value_progress_nd(
                 handles.append(bounds)
             # Every background is drawn now, so one entry can name unavailable values of any pair.
             handles.extend(_unavailable_symbols(axes[: len(pairs)]))
-            # In the triangle layout one legend above the objective history lists both.
-            if not triangle:
+            if not (triangle or shared_key):
                 _legend_above(axes[0], handles, title=background, max_columns=3, heading=False)
         objective_axis = axes[-1]
         _plot_objective_history(
@@ -870,6 +884,14 @@ def plot_objective_value_progress_nd(
             (artist for artist in objective_axis.lines if artist.get_label() == "objective"),
             objective_axis.lines[0],
         )
+        # A large matrix shares a key. Distinguish the objective from a solid design path.
+        if (
+            wide_matrix
+            and renderer != "stem"
+            and path_lines[0].get_linestyle() == "-"
+            and {"linestyle", "ls", "dashes"}.isdisjoint(styles.objective_line or {})
+        ):
+            objective_line.set_linestyle("--")
         objective_points = objective_axis.scatter(
             iteration_coordinates[marked_rows],
             objective_history[marked_rows],
@@ -885,7 +907,7 @@ def plot_objective_value_progress_nd(
             label=marker_label,
         )
         _set_grid(objective_axis, show_grid)
-        if include_legend and triangle:
+        if include_legend and (triangle or shared_key):
             # The objective panel legend adds its own lines to the path symbols; one recorded
             # design symbol serves both panels.
             history_handles, _ = objective_axis.get_legend_handles_labels()
@@ -923,10 +945,14 @@ def plot_objective_value_progress_nd(
             else:
                 # The static key lies under the title, centered on the figure, so the history
                 # keeps the whole corner cell.
-                key = _figure_legend_above(panels, key_handles, key_labels, max_columns=3)
+                # Large matrices have room to separate the two-line note from the key.
+                with plt.rc_context({"legend.labelspacing": 0.55} if wide_matrix else {}):
+                    key = _figure_legend_above(panels, key_handles, key_labels, max_columns=3)
                 if background is not None:
                     key.set_title(background, prop=FontProperties(size=text_size("note")))
                     key.get_title().set_color(NEUTRAL_COLOR)
+                    if wide_matrix:
+                        key.get_title().set_linespacing(1.5)
         elif include_legend:
             _legend_above(objective_axis)
         if title:

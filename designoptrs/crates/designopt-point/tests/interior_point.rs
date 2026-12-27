@@ -108,12 +108,15 @@ fn matches_designoptpy_steps_and_counted_rows() -> Result<()> {
 /// A small cost error alone cannot establish a Hock-Schittkowski minimum.
 #[test]
 fn published_minima_and_active_sets() -> Result<()> {
-    for number in [71, 72, 76, 100, 106] {
+    for number in [4, 18, 29, 30, 71, 72, 76, 100, 106] {
         let case = hock_schittkowski(number)?;
         let problem = &case.problem;
         let mut rows = |x: ArrayView1<'_, f64>| problem.evaluate_constraints(x);
-        let mut constraints =
-            NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?;
+        let mut constraints = if number == 4 {
+            NonlinearConstraints::bound_only(&mut rows)
+        } else {
+            NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?
+        };
         let result = interior_point(
             &mut |x: ArrayView1<'_, f64>| problem.objective(x),
             problem.initial_design.view(),
@@ -295,8 +298,11 @@ fn callback_sees_primal_correction_without_history() -> Result<()> {
     Ok(())
 }
 
-fn solve_hs71(options: &InteriorPointOptions) -> Result<ConstrainedOptimizationResult> {
-    let problem = hock_schittkowski(71)?.problem;
+fn solve_hs(
+    number: usize,
+    options: &InteriorPointOptions,
+) -> Result<ConstrainedOptimizationResult> {
+    let problem = hock_schittkowski(number)?.problem;
     let mut rows = |x: ArrayView1<'_, f64>| problem.evaluate_constraints(x);
     let mut constraints = NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?;
     interior_point(
@@ -309,15 +315,19 @@ fn solve_hs71(options: &InteriorPointOptions) -> Result<ConstrainedOptimizationR
     )
 }
 
-/// A failed linear program must block convergence even with small KKT residuals.
+/// A failed linear program must block convergence even when a retry has some pivots left.
 #[test]
 fn failed_verification_blocks_convergence() -> Result<()> {
-    let mut options = InteriorPointOptions::default();
-    options.stationarity.simplex_options.max_iterations = 0;
-    let result = solve_hs71(&options)?;
-    assert!(result.barrier_kkt.unwrap().scaled_error <= options.tolerance);
-    assert_eq!(result.status, OptimizationStatus::Stalled);
-    assert!(!result.success && !result.stationarity_evidence.unwrap().stationary);
+    for (number, limit) in [(71, 0), (18, 3)] {
+        let mut options = InteriorPointOptions::default();
+        options.stationarity.simplex_options.max_iterations = limit;
+        let result = solve_hs(number, &options)?;
+        assert!(result.barrier_kkt.unwrap().scaled_error <= options.tolerance);
+        assert_eq!(result.status, OptimizationStatus::Stalled);
+        let evidence = result.stationarity_evidence.unwrap();
+        assert!(!result.success && !evidence.stationary);
+        assert!(evidence.linear_program.unwrap().n_iterations <= limit);
+    }
     Ok(())
 }
 
@@ -326,11 +336,11 @@ fn failed_verification_blocks_convergence() -> Result<()> {
 fn denied_verification_keeps_accepted_design() -> Result<()> {
     let mut options = InteriorPointOptions::default();
     options.common.max_evaluations = Some(10_000);
-    let reference = solve_hs71(&options)?;
+    let reference = solve_hs(71, &options)?;
     assert!(reference.success);
     let rows = reference.counts.objective + reference.counts.constraints;
     options.common.max_evaluations = Some(rows - 1);
-    let result = solve_hs71(&options)?;
+    let result = solve_hs(71, &options)?;
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
     assert!(!result.success && result.stationarity_evidence.is_none());
     assert!(result.message.contains("stationarity"));
@@ -343,12 +353,15 @@ fn denied_verification_keeps_accepted_design() -> Result<()> {
 #[test]
 fn adaptive_barrier_with_damped_updates() -> Result<()> {
     for hessian in [InteriorPointHessian::Bfgs, InteriorPointHessian::Lbfgs] {
-        let result = solve_hs71(&InteriorPointOptions {
-            hessian,
-            mu_strategy: MuStrategy::Adaptive,
-            memory: 2,
-            ..Default::default()
-        })?;
+        let result = solve_hs(
+            71,
+            &InteriorPointOptions {
+                hessian,
+                mu_strategy: MuStrategy::Adaptive,
+                memory: 2,
+                ..Default::default()
+            },
+        )?;
         assert!(result.success);
         assert!((result.objective_value.unwrap() - hock_schittkowski(71)?.value).abs() <= 1e-6);
         assert_eq!(result.counts.hessian, 0);

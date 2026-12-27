@@ -5,6 +5,11 @@
 //! slack bounds. At a stationary point each bound distance times its multiplier
 //! equals mu. Under regularity, decreasing mu can approach a first-order
 //! stationary point of the original problem.
+//!
+//! A rounded distance near a bound can spoil its multiplier update.
+//! Once feasibility and complementarity pass, the solvers can also test
+//! bound multipliers fitted to the current Lagrangian gradient. They check
+//! all residuals again before accepting this fit.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -80,6 +85,26 @@ pub struct BarrierKkt {
 }
 
 impl BarrierKkt {
+    /// Keep a successful test. Refit only when the dual check alone prevents convergence.
+    pub(super) fn verified(
+        self,
+        tolerance: f64,
+        constraint_tolerance: f64,
+        complementarity_tolerance: f64,
+        refit: impl FnOnce() -> Result<Self>,
+    ) -> Option<Self> {
+        if self.primal > constraint_tolerance || self.complementarity > complementarity_tolerance {
+            return None;
+        }
+        if self.scaled_error <= tolerance {
+            return Some(self);
+        }
+        let candidate = refit().ok()?;
+        candidate
+            .meets_tolerances(tolerance, constraint_tolerance, complementarity_tolerance)
+            .then_some(candidate)
+    }
+
     pub(super) fn meets_tolerances(
         &self,
         tolerance: f64,
@@ -150,6 +175,21 @@ pub(super) fn barrier_kkt(
         scaled_error: error.max(complementarity / scale_c),
         barrier_error: error.max(max_abs(&(products - mu)) / scale_c),
     })
+}
+
+/// Fit nonnegative multipliers to the signed coordinate rows, including slack bounds.
+/// A positive slope can balance a lower bound and a negative slope an upper bound.
+pub(super) fn refit_bound_kkt(
+    residual: &Array1<f64>,
+    lagrangian: &Array1<f64>,
+    rows: &Array2<f64>,
+    distances: &Array1<f64>,
+    y: &Array1<f64>,
+    mu: f64,
+) -> Result<BarrierKkt> {
+    let fitted = rows.dot(lagrangian).mapv(|v| v.max(0.));
+    let dual = lagrangian - rows.t().dot(&fitted);
+    barrier_kkt(residual, &dual, distances, y, &fitted, mu)
 }
 
 /// Push off the finite bounds without crossing narrow intervals.

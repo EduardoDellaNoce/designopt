@@ -36,6 +36,7 @@
 use super::barrier::{
     BarrierKkt, MuStrategy, SlackRows, barrier_fraction, barrier_kkt, bound_rows, factor_kkt,
     fraction_to_boundary, lagrangian_hessian, max_abs, mehrotra_probe, push_inside, reduce_mu,
+    refit_bound_kkt,
 };
 use super::{
     ConstrainedCallbacks, ConstrainedDiagnostics, ConstrainedIteration,
@@ -743,7 +744,8 @@ pub fn interior_point_with_callbacks(
                     Array1::<f64>::ones(2 * r)
                 ];
             }
-            let mut dual = &gradient + &jacobian.t().dot(&y) - rows.t().dot(&z);
+            let lagrangian = &gradient + &jacobian.t().dot(&y);
+            let mut dual = &lagrangian - rows.t().dot(&z);
             let mut kkt = barrier_kkt(&c, &dual, &distances, &y, &z, mu)?;
             let full_y = selection.expand(&y);
             let feasible = current.residuals.feasible(&calls.constraints.tolerances)?;
@@ -755,12 +757,14 @@ pub fn interior_point_with_callbacks(
                         .mapv(|v| v.max(0.)),
                 );
                 if feasible
-                    && kkt.meets_tolerances(
+                    && let Some(verified) = kkt.verified(
                         options.tolerance,
                         options.constraint_tolerance,
                         options.complementarity_tolerance,
+                        || refit_bound_kkt(&c, &lagrangian, &rows, &distances, &y, mu),
                     )
                 {
+                    evidence = Some(verified);
                     return Ok(Converged);
                 }
             } else if kkt.scaled_error <= options.tolerance

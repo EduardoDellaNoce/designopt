@@ -41,7 +41,7 @@
 
 use std::{collections::VecDeque, time::Instant};
 
-use crate::programming::{LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program};
+use crate::programming::{LinearProgram, ProgramBounds, SimplexOptions, simplex};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::{DMatrix, DVector, SVD};
 use ndarray::{Array1, Array2, ArrayView1, Axis, Slice, array};
@@ -318,7 +318,7 @@ impl Model<'_> {
             -&self.residuals.slice_axis(Axis(0), Slice::from(self.m..)),
         )
         .ok()?;
-        let repair = solve_linear_program(
+        let repair = simplex(
             &program,
             &SimplexOptions {
                 max_iterations: options.max_qp_iterations,

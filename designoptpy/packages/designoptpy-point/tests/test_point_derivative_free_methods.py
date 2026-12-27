@@ -19,7 +19,11 @@ from designoptpy.point.methods.covariance_matrix_adaptation import (
     covariance_matrix_adaptation,
 )
 from designoptpy.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
-from designoptpy.point.methods.pattern_search import PatternSearchOptions, pattern_search
+from designoptpy.point.methods.pattern_search import (
+    PatternSearchIteration,
+    PatternSearchOptions,
+    pattern_search,
+)
 from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designoptpy.point.problem import (
     Bounds,
@@ -758,6 +762,38 @@ def test_batch_poll_selects_the_same_rows_with_one_call_per_poll() -> None:
     # A first-improvement poll stops early, so it cannot batch its rows.
     with pytest.raises(ValueError, match="complete_poll"):
         PatternSearchOptions(batch_poll=True)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_repeated_poll_observations_leave_budget_for_new_designs(batch: bool) -> None:
+    """A clipped repeat reuses both values and leaves the last row for the other direction."""
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 0.125) ** 2,
+        initial_design=[0.125],
+        lower=[0.0],
+        upper=[1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: 0.0625 - points[:, 0]),
+        evaluation_budget=EvaluationBudget(total=8),
+    )
+    result = pattern_search(
+        problem,
+        options=PatternSearchOptions(
+            initial_mesh_size=0.25,
+            mesh_tolerance=0.0625,
+            complete_poll=batch,
+            batch_poll=batch,
+            reuse_poll_values=True,
+            max_evaluations=4,
+        ),
+    )
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.counts.objective == result.counts.constraints == 4
+    second = result.history[1]
+    assert isinstance(second, PatternSearchIteration)
+    assert second.n_reused_values == 1
+    assert_allclose(second.poll_points[:, 0], [0.0, 0.25])
+    assert_allclose(second.poll_objectives, [0.125**2, 0.125**2])
+    assert_allclose(second.poll_violations, [0.0625, 0.0])
 
 
 def test_poll_rows_are_distinct_and_in_lexicographic_order() -> None:

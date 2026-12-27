@@ -25,6 +25,7 @@ value_record!(ConstrainedPatternSearchIteration {
     next_mesh_size,
     poll_complete,
     n_poll_evaluations,
+    n_reused_values,
     poll_evaluations,
     accepted,
     counts,
@@ -95,7 +96,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Poll the objective and then the combined constraints. Set options.search.constraint_handling to current (default) for feasibility-first ranking or progressive-barrier to poll feasible and infeasible centers. The barrier keeps all constraint rows. With vectorized=True both callbacks receive a matrix of design rows. A complete poll then forms one objective call and one constraint call.",
+        "Poll the objective and then the combined constraints. Set options.search.constraint_handling to current (default) for feasibility-first ranking or progressive-barrier to poll feasible and infeasible centers. The barrier keeps all constraint rows. Set options.search.reuse_poll_values to true for deterministic callbacks to reuse complete observations at exact repeats. With vectorized=True both callbacks receive a matrix of design rows.",
         solve,
     );
 }

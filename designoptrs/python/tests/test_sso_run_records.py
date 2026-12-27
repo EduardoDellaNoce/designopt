@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import is_typeddict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -136,7 +137,8 @@ class SsoRunRecords(unittest.TestCase):
         }
         for name, (contract, runtime, keys) in typed.items():
             with self.subTest(record=name):
-                declared = contract.__required_keys__ | contract.__optional_keys__
+                assert is_typeddict(contract)
+                declared = set(contract.__annotations__)
                 self.assertLessEqual(keys, declared)
                 self.assertLessEqual(keys, set(runtime))
 
@@ -167,7 +169,7 @@ class SsoRunRecords(unittest.TestCase):
         )
         self.assertEqual(capped["termination"], "proposal-limit")
         with self.assertRaisesRegex(ValueError, "unknown sampling option: maximum_proposals"):
-            sample_region(regions[0], 3, options={"maximum_proposals": 10})  # type: ignore[typeddict-unknown-key]
+            sample_region(regions[0], 3, options={"maximum_proposals": 10})
 
 
 if __name__ == "__main__":

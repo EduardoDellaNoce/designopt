@@ -12,7 +12,7 @@ use crate::{CandidateRegion, GeometryStatus, RegionDefinition, RegionError, Regi
 use designopt_core::DesignBox;
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
-    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
+    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, simplex,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
@@ -877,7 +877,7 @@ pub(super) fn solve_unit_lp(
             Array1::zeros(0),
         )?,
     };
-    let result = solve_linear_program(
+    let result = simplex(
         &model,
         &SimplexOptions {
             max_iterations: linear_program_iteration_limit(rows, dimension),

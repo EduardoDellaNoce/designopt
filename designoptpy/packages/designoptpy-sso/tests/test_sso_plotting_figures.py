@@ -2240,6 +2240,37 @@ def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() 
     np.testing.assert_allclose(axes.lines[0].get_ydata(), [2, 3], atol=1e-12)
 
 
+def test_crowded_size_purity_path_keeps_repeated_steps_in_iteration_order() -> None:
+    """The detail panels keep consecutive visits that share a marker in the overview."""
+    purity = np.array([0.3, 0.79, 0.8, 0.98, 1.0, 1.0])
+    measure = np.array([0.7, 0.31, 0.3, 0.12, 0.11, 0.11])
+    metrics = BoxRunMetrics(
+        phase=(OptimizationPhase.EXPLORATION,) * 3 + (OptimizationPhase.CONSOLIDATION,) * 3,
+        evaluations=np.full(6, 100),
+        cumulative_evaluations=np.arange(1, 7) * 100,
+        purity=purity,
+        measure_before_trim=measure,
+        measure_after_trim=measure,
+        normalized_measure=measure,
+        growth_rate=np.full(6, 0.1),
+        cumulative_time=np.arange(1.0, 7.0),
+    )
+    figures = plot_box_metrics(metrics)
+    try:
+        path = next(f for f in figures if f.axes[0].get_xlabel() == "sample purity")
+        for offset, start in ((1, 0), (3, 3)):
+            for strip, values in zip(
+                path.axes[offset : offset + 2], (purity, measure), strict=True
+            ):
+                np.testing.assert_array_equal(
+                    strip.lines[0].get_xdata(), np.arange(start + 1, start + 4)
+                )
+                np.testing.assert_array_equal(strip.lines[0].get_ydata(), values[start : start + 3])
+    finally:
+        for figure in figures:
+            plt.close(figure)
+
+
 def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -> None:
     """Callout text avoids the size-purity path and leaders avoid markers in a crowded corner."""
     from matplotlib.patches import ConnectionPatch

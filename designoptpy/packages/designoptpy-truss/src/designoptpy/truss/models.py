@@ -663,7 +663,9 @@ def evaluate_movable_node_truss(
         displacement = _load_direction_displacement(result.displacements, definition.node_forces)
         measures = [np.array([displacement])]
         if element_density is not None:
-            measures.append(np.array([np.sum(element_density * lengths * areas)]))
+            # The performance check below identifies mass as the out-of-range response.
+            with np.errstate(over="ignore"):
+                measures.append(np.array([np.sum(element_density * lengths * areas)]))
         measures.append(np.abs(result.stress))
         if euler_numerator is not None:
             # The range check below is the signal for an out-of-range Euler load.

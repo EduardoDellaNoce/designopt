@@ -9,7 +9,7 @@ import numpy as np
 from designoptrs import (
     ConstraintResiduals, DesignBox, PointBounds, LinearProgram, MmaSubproblem, QuadraticProgram,
     find_feasible_start, mma_subproblem, optimize_constrained,
-    solve_linear_program, solve_quadratic_program,
+    simplex, solve_quadratic_program,
 )
 from designoptrs.contracts import (
     ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod, PenaltyOptions,
@@ -48,7 +48,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             """Return the inverse barrier of negative inequalities, and infinity outside them."""
             return np.where(residuals < 0.0, -1.0 / np.where(residuals < 0.0, residuals, -1.0), np.inf)
 
-        barrier_cases: tuple[tuple[dict[str, Callable[[FloatArray], FloatArray]], float], ...] = (
+        barrier_cases: tuple[tuple[PenaltyOptions, float], ...] = (
             ({}, 0.4), ({"barrier_function": inverse_barrier}, 1.4))
         for barrier_options, first in barrier_cases:
             merits: list[float] = []
@@ -114,7 +114,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         result = optimize_constrained("sqp", scalar, residuals,
             [0.0], DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6],
             callbacks={"gradient": gradient, "jacobian": jacobian,
-                "hessian": hessian, "hessian_model": "Objective"})  # type: ignore[typeddict-item]
+                "hessian": hessian, "hessian_model": "objective"})
         self.assertTrue(result["success"], result["message"])
         np.testing.assert_allclose(result["point"], [0.5], atol=2e-6)
         self.assertEqual(result["counts"]["objective"], objective_calls)
@@ -132,7 +132,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             linear_calls += 1
             rows = program.constraints
             rows["inequality_rhs"][:] = 999.0
-            return solve_linear_program(program, options=options)
+            return simplex(program, options=options)
 
         def quadratic(program: QuadraticProgram, point: FloatArray, options: ActiveSetOptions) -> ProgramResult:
             """Return every native active-set certificate and retained iteration field."""
@@ -161,7 +161,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         def linear(program: LinearProgram, options: SimplexOptions) -> ProgramResult:
             """Record the received options, then solve the program with them."""
             received.append(options)
-            return solve_linear_program(program, options=options)
+            return simplex(program, options=options)
 
         result = optimize_constrained("slp", lambda point: float((point[0] - 1.0) ** 2),
             lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
@@ -189,7 +189,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
 
         def linear(program: LinearProgram, options: SimplexOptions) -> ProgramResult:
             """Solve with retained tableaus and attach the fixture candidate."""
-            reply = solve_linear_program(program, options={**options, "retain_history": True, "retain_tableau": True})
+            reply = simplex(program, options={**options, "retain_history": True, "retain_tableau": True})
             reply["infeasibility_candidates"] = [candidate]
             replies.append(reply)
             return reply
@@ -263,6 +263,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         self.assertEqual(len(result["inner_results"]), 1)
         self.assertEqual(result["inner_results"][0]["status"], "max_evaluations")
         self.assertIsNone(result["inner_results"][0]["n_iterations"])
+        assert result["inner_results"][0]["method"] == "custom"
         self.assertEqual(result["inner_results"][0]["message"], "fixture custom work limit")
         np.testing.assert_array_equal(result["point"], [0.0])
         final = result["constraints"]

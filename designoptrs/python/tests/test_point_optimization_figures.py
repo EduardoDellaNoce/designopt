@@ -16,7 +16,9 @@ from designoptrs import (
     point_optimization_results_svg, population_matrix_pairs, population_progress_svg,
     scalarized_objectives_svg, strong_wolfe_search, wolfe_conditions_svg, write_frame_sequence, write_gif,
 )
-from designoptrs.contracts import FloatArray
+from designoptrs.contracts import (
+    ConstraintRecord, ConstraintSlice, FloatArray, GradientStep, LineSearchTrial, PopulationFrame,
+)
 
 SVG = "{http://www.w3.org/2000/svg}svg"
 LOWER = np.array([-2.0, -2.0])
@@ -88,7 +90,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
                 style={"design_variable_names": []})
         with self.assertRaisesRegex(ValueError, "line_type must be line, stairs, stem"):
             point_optimization_results_svg([0.0, 1.0, 2.0], PATH, [3.0, 2.0, 1.0], LOWER, UPPER,
-                style={"line_type": "step"})  # type: ignore[typeddict-item]
+                style={"line_type": "step"})  # type: ignore[arg-type]
 
     def test_archive_counts_invalid_rows_and_scalarized_and_summary_views_render(self) -> None:
         """The archive counts invalid rows; the scalarized and summary views produce parsable SVG documents."""
@@ -118,24 +120,24 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
                 contours=[contour], line_type="stem"))
         with self.assertRaises(ValueError):
             objective_progress_svg(PATH, [0, 1, 2], objective, LOWER, UPPER, frame=3)
-        steps = [{"iteration": 1, "starting_point": PATH[0], "point": PATH[1], "gradient": [np.nan, 3.0],
+        steps: list[GradientStep] = [{"iteration": 1, "starting_point": PATH[0], "point": PATH[1], "gradient": [np.nan, 3.0],
             "search_direction": [-1.0, -2.0]}, {"iteration": 2, "starting_point": PATH[1], "point": PATH[2],
             "gradient": [2.0, 1.0], "search_direction": [-1.5, -0.5]}]
         gradient = gradient_progress_svg(PATH[0], steps, LOWER, UPPER, contour=contour, frame=0)
         self.assertEqual(gradient.skipped, 1)
-        trials = [{"step_size": 1.0, "objective_value": 2.0, "phase": "backtracking"},
+        trials: list[LineSearchTrial] = [{"step_size": 1.0, "objective_value": 2.0, "phase": "backtracking"},
             {"step_size": 0.5, "objective_value": None, "phase": "backtracking"}]
         steps_along = line_search_curve_step_sizes(trials, search_step_size=0.5, discretization=3)
         self.assertEqual(steps_along, [0.0, 0.5, 1.0])
         search = line_search_progress_svg(trials, iteration=1, search_step_size=0.5, design_step_size=0.5,
             converged=True, selected_objective_value=1.0, curve=[3.0, 1.0, 2.0])
         self.assertEqual(search.skipped, 1)
-        records = [{"path_row": 0, "violation": 0.5, "feasible": False}, {"path_row": 2, "violation": 0.0, "feasible": True}]
-        slice_grid = {"x": grid.x, "y": grid.y, "inequality": [np.add.outer(grid.y, grid.x) - 1.0]}
+        records: list[ConstraintRecord] = [{"path_row": 0, "violation": 0.5, "feasible": False}, {"path_row": 2, "violation": 0.0, "feasible": True}]
+        slice_grid: ConstraintSlice = {"x": grid.x, "y": grid.y, "inequality": [np.add.outer(grid.y, grid.x) - 1.0]}
         assert_svg(self, constraint_progress_svg(PATH, [0, 1, 2], objective, records, LOWER, UPPER,
             tolerance=1e-6, contour=contour, constraints=slice_grid, frame=2))
         population = np.array([[1.0, 1.0], [-1.0, 0.5], [0.5, -1.5]])
-        frames = [{"iteration": 1, "current": population, "next": population * 0.5}]
+        frames: list[PopulationFrame] = [{"iteration": 1, "current": population, "next": population * 0.5}]
         assert_svg(self, population_progress_svg(frames, population, LOWER, UPPER, method="Particle swarm",
             contour=contour))
         self.assertEqual(objective_progress_pairs(3), ([[0, 1], [0, 2], [1, 2]], 3))
@@ -202,7 +204,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
 
 def history_frame(frame: int) -> SvgPlot:
     """Return line-search frame `frame` of a fixed three-trial search, one figure of one size."""
-    trials = [{"step_size": 1.0, "objective_value": 3.0, "phase": "bracketing"},
+    trials: list[LineSearchTrial] = [{"step_size": 1.0, "objective_value": 3.0, "phase": "bracketing"},
         {"step_size": 0.5, "objective_value": 1.5, "phase": "sectioning"},
         {"step_size": 0.25, "objective_value": 2.0, "phase": "sectioning"}]
     return line_search_progress_svg(trials, iteration=1, search_step_size=0.5, design_step_size=0.5,

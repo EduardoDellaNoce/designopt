@@ -261,6 +261,32 @@ fn views_without_optional_series_are_left_out() {
     );
 }
 
+/// The detail panels keep the original iteration numbers when markers overlap.
+#[test]
+fn crowded_path_shows_both_phases_in_iteration_order() {
+    let history = SsoRunHistory {
+        purity: vec![0.3, 0.79, 0.8, 0.99, 1.0],
+        normalized_measure_before_trim: Some(vec![0.7, 0.31, 0.3, 0.12, 0.11]),
+        ..sparse_fixture()
+    };
+    let path = sso_metric_views(&history, &SsoMetricOptions::default())
+        .unwrap()
+        .into_iter()
+        .find(|view| view.name == "NormalizedMeasureSample")
+        .unwrap()
+        .plot;
+    let svg = parsed(&path.svg);
+    let (_, drawing) = svg.split_once("</title>").unwrap();
+    let (_, details) = drawing.split_once("Exploration detail").unwrap();
+    let (exploration, consolidation) = details.split_once("Consolidation detail").unwrap();
+    for (panel, iterations) in [(exploration, 1..=3), (consolidation, 4..=5)] {
+        for k in iterations {
+            assert!(panel.contains(&format!(">{k}</text>")));
+        }
+    }
+    assert_eq!(path.plotted, history.iterations());
+}
+
 /// A history without iterations gives no view.
 #[test]
 fn a_run_without_iterations_has_no_views() {

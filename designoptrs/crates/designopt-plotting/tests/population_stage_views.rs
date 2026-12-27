@@ -262,13 +262,11 @@ fn assert_panel(panel: &StagePanel, expected: &Value, name: &str) {
             &what,
         );
     }
-    match (&panel.stack_note, &expected["stack_note"]) {
-        (None, Value::Null) => {}
-        (Some(note), e) if !e.is_null() => {
-            assert_eq!(note.text, e["text"].as_str().expect("text"), "{what}");
-            assert_points(&[note.at], &Value::Array(vec![e["at"].clone()]), &what);
-        }
-        (note, e) => panic!("{what}: stack note {note:?} differs from {e}"),
+    let stacks = expected["stack_notes"].as_array().expect("stack notes");
+    assert_eq!(panel.stack_notes.len(), stacks.len(), "{what}: stacks");
+    for (note, e) in panel.stack_notes.iter().zip(stacks) {
+        assert_eq!(note.text, e["text"].as_str().expect("text"), "{what}");
+        assert_points(&[note.at], &Value::Array(vec![e["at"].clone()]), &what);
     }
     let legend: Vec<(String, bool)> = panel
         .legend
@@ -584,11 +582,7 @@ fn crowded_stack_count_moves_to_a_footnote() {
         let (lower, upper) = (Array1::from_elem(2, -1.0), Array1::from_elem(2, 1.0));
         let history = history_of(&lower, &upper, vec![record.view()]);
         let data = population_stage_data(&history, None, None, &named(2)).unwrap();
-        let counted = data
-            .panels
-            .iter()
-            .filter(|p| p.stack_note.is_some())
-            .count();
+        let counted = data.panels.iter().flat_map(|p| &p.stack_notes).count();
         assert!(counted > 0, "the fixture has no stack");
         let svg = population_stage_svg(&history, None, None, &named(2), &FigureOptions::default())
             .unwrap()

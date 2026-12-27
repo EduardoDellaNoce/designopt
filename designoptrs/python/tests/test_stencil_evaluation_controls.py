@@ -34,7 +34,7 @@ class StencilEvaluationControls(unittest.TestCase):
         def tagged(points: FloatArray) -> FunctionEvaluation:
             """Return the quadratic with one metadata entry that names the call."""
             calls.append(points.shape[0])
-            return FunctionEvaluation(quadratic(points), metadata={"call": str(len(calls))})
+            return FunctionEvaluation(list(quadratic(points)), metadata={"call": str(len(calls))})
 
         controlled: StencilOptions = {**options, "evaluation_batch_size": 1, "base_value": [[5.0]],
                                       "max_evaluations": 2}
@@ -51,7 +51,7 @@ class StencilEvaluationControls(unittest.TestCase):
         with self.assertRaises(ValueError):
             StencilDifferentiationPlan(sample, options={**options, "max_evaluations": 1}).evaluate(quadratic)
         with self.assertRaisesRegex(ValueError, "unknown stencil option: relative_step"):
-            StencilDifferentiationPlan(sample, options={"relative_step": False})  # type: ignore[typeddict-unknown-key]
+            StencilDifferentiationPlan(sample, options={"relative_step": False})  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

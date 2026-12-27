@@ -555,9 +555,8 @@ pub(crate) enum Mark {
     /// for many values below the axis at neighboring positions.
     BracketBelow { x: [f64; 2], color: [u8; 3] },
     /// Small open arrowheads that give the direction of path segments, each in its own color.
-    /// A head sits at the middle of its segment as drawn, or at 40, 60, 30, or 70 % of it, at
-    /// the first place at least `clear` pixels from both segment ends and from every point of
-    /// `avoid`; a segment without such a place gets no head, so no head covers a marker.
+    /// A head starts at the middle of its segment and moves toward either end to avoid
+    /// markers and other segments. A segment without room gets no head.
     Heads {
         segments: Vec<([[f64; 2]; 2], [u8; 3])>,
         avoid: Vec<[f64; 2]>,
@@ -2893,12 +2892,12 @@ fn edge_mark(svg: &mut String, x: [f64; 2], edge: f64, toward: f64, color: [u8; 
 
 /// Draw one open arrowhead (4.5 pixels long, 6 wide) on the screen segment from `start` to
 /// `end` at the first place of [`Mark::Heads`] that keeps `clear` pixels from the segment ends
-/// and from every point of `avoid`; draw nothing when no place does.
+/// and from every visible point of `avoid`, clear of crossings.
 fn direction_head(
     svg: &mut String,
     start: (f64, f64),
     end: (f64, f64),
-    avoid: &[(f64, f64)],
+    avoid: &[Option<(f64, f64)>],
     clear: f64,
     color: [u8; 3],
 ) {
@@ -2908,12 +2907,23 @@ fn direction_head(
         return;
     }
     let (ux, uy) = (dx / length, dy / length);
-    for fraction in [0.5_f64, 0.4, 0.6, 0.3, 0.7] {
+    for fraction in [0.5_f64, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.15, 0.85] {
         if fraction.min(1.0 - fraction) * length < clear {
             continue;
         }
         let (mx, my) = (start.0 + fraction * dx, start.1 + fraction * dy);
-        if avoid.iter().any(|(x, y)| (x - mx).hypot(y - my) < clear) {
+        if avoid
+            .iter()
+            .flatten()
+            .any(|(x, y)| (x - mx).hypot(y - my) < clear)
+        {
+            continue;
+        }
+        // Keep both arms off nearby segments. A gap does not join its neighbors.
+        if avoid.windows(2).any(|pair| {
+            matches!(pair, [Some(a), Some(b)] if (*a, *b) != (start, end)
+                && segment_distance((mx, my), *a, *b) < 5.0)
+        }) {
             continue;
         }
         // The tip lies half a head length ahead of the place; the arms reach back from it.
@@ -3253,7 +3263,7 @@ fn draw_panel(
                 avoid,
                 clear,
             } => {
-                let avoid: Vec<(f64, f64)> = avoid.iter().filter_map(|p| point(*p)).collect();
+                let avoid: Vec<_> = avoid.iter().map(|p| point(*p)).collect();
                 for ([a, b], color) in segments {
                     if let (Some(start), Some(end)) = (point(*a), point(*b)) {
                         direction_head(svg, start, end, &avoid, *clear, *color);

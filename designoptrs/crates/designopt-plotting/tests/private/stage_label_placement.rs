@@ -20,6 +20,8 @@ fn stage_label_moves_off_markers_links_and_other_labels() {
     }
     sample_line(&mut obstacles.lines, (0.0, 140.0), (100.0, 140.0));
     let label = |y: f64| Label {
+        stack: None,
+        joined: false,
         point: (100.0, y),
         forms: vec![vec!["member".into()]],
         widths: vec![45.0],

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designoptpy.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designoptpy.point.methods.linear_program import LPBackendOptions, solve_linear_highs
 from designoptpy.point.methods.simplex import simplex
 from designoptpy.point.problem import Bounds
 from designoptpy.point.program_models import (
@@ -28,7 +28,7 @@ def test_linear_program_honors_constant_bounds_and_inequality() -> None:
         inequality_matrix=np.array([[1.0, 1.0]]),
         inequality_rhs=np.array([2.0]),
     )
-    result = solve_linear_program(program)
+    result = solve_linear_highs(program)
     assert result.status == OptimizationStatus.OPTIMAL
     # Spending the row allowance x + y <= 2 on y gives (0, 2) and 3 - 4 = -1.
     assert_allclose(result.point, np.array([0.0, 2.0]), atol=1e-9)
@@ -46,14 +46,14 @@ def test_linear_program_reports_infeasible_model() -> None:
         inequality_matrix=np.array([[1.0]]),
         inequality_rhs=np.array([-1.0]),
     )
-    result = solve_linear_program(program)
+    result = solve_linear_highs(program)
     assert result.status == OptimizationStatus.INFEASIBLE
     assert not result.success
 
 
 def test_free_unbounded_lp_retains_its_status() -> None:
     """A free unbounded program reports UNBOUNDED, a finite point, and no phase statuses."""
-    result = solve_linear_program(LinearProgram(np.array([1.0]), 0.0, Bounds([-np.inf], [np.inf])))
+    result = solve_linear_highs(LinearProgram(np.array([1.0]), 0.0, Bounds([-np.inf], [np.inf])))
     assert result.status is OptimizationStatus.UNBOUNDED
     assert not result.success
     assert np.all(np.isfinite(result.point))
@@ -71,7 +71,7 @@ def test_highs_and_simplex_report_slack_in_one_layout() -> None:
         inequality_matrix=np.array([[1.0, 1.0]]),
         inequality_rhs=np.array([2.0]),
     )
-    highs = solve_linear_program(program)
+    highs = solve_linear_highs(program)
     dense = simplex(
         program.linear,
         program.constant,
@@ -97,7 +97,7 @@ def test_highs_and_simplex_accept_the_same_free_coordinates() -> None:
         inequality_matrix=np.array([[-1.0, 0.0]]),
         inequality_rhs=np.array([3.0]),
     )
-    highs = solve_linear_program(program)
+    highs = solve_linear_highs(program)
     dense = simplex(
         program.linear,
         program.constant,
@@ -120,7 +120,7 @@ def test_highs_and_simplex_accept_the_same_free_coordinates() -> None:
 def test_lp_backend_controls_solve_literal_problem() -> None:
     """Explicit HiGHS controls keep the optimum 2 of -x on [0, 2]."""
     program = LinearProgram(linear=np.array([-1.0]), constant=0.0, bounds=Bounds([0], [2]))
-    result = solve_linear_program(
+    result = solve_linear_highs(
         program,
         options=LPBackendOptions(
             method="highs-ds",
@@ -140,7 +140,7 @@ def test_program_coefficients_are_independent_of_caller_mutation() -> None:
     )
     linear[0] = -1.0
     matrix[0, 0] = -1.0
-    result = solve_linear_program(program)
+    result = solve_linear_highs(program)
     np.testing.assert_allclose(result.point, [0.0], atol=1e-9)
     with pytest.raises(ValueError):
         program.linear[0] = 3.0
@@ -153,7 +153,7 @@ def test_program_coefficients_are_independent_of_caller_mutation() -> None:
     )
     matrix[0, 0] = 2.0
     rhs[0] = 0.25
-    result = solve_linear_program(constrained)
+    result = solve_linear_highs(constrained)
     assert result.success
     np.testing.assert_allclose(result.point, [0.5], atol=1e-9)
     np.testing.assert_allclose(constrained.inequality_matrix, [[1.0]], atol=1e-12)

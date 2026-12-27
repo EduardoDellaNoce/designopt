@@ -7,7 +7,7 @@ import unittest
 from typing import Literal, cast
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designoptrs import (
     CallbackSurrogate, Classifier, DesignBox, Prediction, ResponseLimits, Surrogate,
@@ -17,7 +17,7 @@ from designoptrs import (
     train_active, train_classifier_active, validate_uncertainty_threshold,
 )
 from designoptrs.contracts import (
-    ClassifierActiveLearningOptions, ClassifierActiveLearningResult, EffectiveAcquisitionOptimizerOptions,
+    ActiveLearningOptions, ClassifierActiveLearningOptions, ClassifierActiveLearningResult, EffectiveAcquisitionOptimizerOptions,
     SamplingOptimizationQuery, SamplingOptimizationReport, UncertaintyScoreSearchOptions,
 )
 
@@ -624,12 +624,13 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             with self.subTest(arguments=arguments), self.assertRaisesRegex(error, message):
                 select_boundary_band([[np.nan]], **arguments)  # type: ignore[arg-type]
         real_message = r"^deficits must be a real array of shape \(n_samples,\) or \(n_samples, n_requirements\)$"
-        for values, message in [
+        invalid_deficits: list[tuple[ArrayLike, str]] = [
             ([[np.nan]], "^deficits must be finite$"), ([[-np.inf]], "^deficits must be finite$"),
             (np.zeros((2, 0)), "^deficits must have at least one requirement column$"),
             (np.zeros((1, 1, 1)), real_message), ([True, False], real_message), ([1j], real_message),
             (["0.1"], real_message),
-        ]:
+        ]
+        for values, message in invalid_deficits:
             with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
                 select_boundary_band(values)
 
@@ -700,7 +701,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             """Return the response ``x`` that the model predicts."""
             return samples.copy()
 
-        def selected(options: dict[str, float]) -> float:
+        def selected(options: ActiveLearningOptions) -> float:
             """Run one limit round and return the selected design coordinate."""
             result = train_active(CallbackSurrogate(WideRightModel, n_predictors=1), evaluate,
                                   DesignBox([0.0], [1.0]), initial_designs=[[0.0], [1.0]],

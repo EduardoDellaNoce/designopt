@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 
 from designoptrs import ConstraintResiduals, DesignBox, pattern_search_with_constraints
-from designoptrs.contracts import FloatArray
+from designoptrs.contracts import FloatArray, PatternSearchOptions
 
 
 class NativeConstrainedPatternBehavior(unittest.TestCase):
@@ -114,7 +114,7 @@ class NativeConstrainedPatternBehavior(unittest.TestCase):
             return ConstraintResiduals([point[0] + point[1] - 0.5])
 
         bounds = DesignBox([-1.0, -1.0], [1.0, 1.0])
-        search = {"complete_poll": True, "mesh_tolerance": 1e-4}
+        search: PatternSearchOptions = {"complete_poll": True, "mesh_tolerance": 1e-4}
         full = pattern_search_with_constraints(scalar, [0.0, 0.0], bounds, residuals,
             inequality_tolerances=[1e-6], options={"search": search})
         skipped = pattern_search_with_constraints(scalar, [0.0, 0.0], bounds, residuals,

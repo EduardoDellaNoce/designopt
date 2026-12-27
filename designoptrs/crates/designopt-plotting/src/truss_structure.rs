@@ -228,6 +228,8 @@ pub struct TrussDeformationOptions {
     /// Write the one-based member numbers at the midpoints of the displayed geometry (the deformed
     /// geometry with displacements). Default: `false`.
     pub show_bar_numbers: bool,
+    /// Number each joint by its zero-based row in the node array. Use for small trusses. Default: `false`.
+    pub show_node_numbers: bool,
     /// Text style of the member numbers of this truss, in 2D and in 3D. Used and checked only with
     /// `show_bar_numbers`. Default: [`TrussTextStyle::default()`].
     pub bar_number_options: TrussTextStyle,
@@ -248,6 +250,7 @@ impl Default for TrussDeformationOptions {
             undeformed_options: TrussLineStyle::default(),
             deformed_options: TrussLineStyle::default(),
             show_bar_numbers: false,
+            show_node_numbers: false,
             bar_number_options: TrussTextStyle::default(),
             node_markers: true,
         }
@@ -327,12 +330,11 @@ pub struct TrussStructureOptions {
     /// Use it for a figure that stands alone; a panel of a figure grid keeps its size. Not used
     /// in 3D. Default: `false`.
     pub fit_height: bool,
-    /// Response ranges `(low, high)` and labels of color keys whose room a 3D scene keeps right of
+    /// Response ranges `(low, high)` and labels of color keys whose room a panel keeps right of
     /// the truss without drawing them: the keys of
     /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels with these response extremes.
     /// The room is that of the widest key. A figure grid sets the keys of its response panels on
-    /// its structure panel, so the scenes of the grid take one offset in their cells. Not used on
-    /// 2D axes. Default: empty.
+    /// its structure panel, so the drawings align in their cells. Default: empty.
     pub key_room: Vec<((f64, f64), String)>,
     /// With an initial and an optimized truss, join each node of the initial truss to the same
     /// node of the optimized truss by a thin dark gray line, drawn above the initial truss and
@@ -420,8 +422,10 @@ impl Default for TrussStructureOptions {
 ///   or 1 when that is zero too. The wall spans `[lo - f r, hi + f r]` with the margin fraction
 ///   `f`; `f = 0` adds exactly zero. 2D: an 11-pixel `NEUTRAL_COLOR` line below every truss. 3D:
 ///   a `PHASE_COLOR` rectangle at opacity 0.4 with `NEUTRAL_COLOR` edges.
-/// - Supports (`show_supports`): a triangle with its apex at the node, filled for a pinned node
-///   and white for a roller node. In 3D, the triangles are depth-sorted with the node markers.
+/// - Supports (`show_supports`): a grey pin on hatched ground or a white roller on two wheels.
+///   The symbol shows the support type. The prescribed coordinates determine the constrained directions.
+///   Symbols sit below the joint. Pins face left when all pins lie at the smallest x and at least
+///   two supported nodes lie there. In 3D, the symbols are depth-sorted with the node markers.
 /// - Loads (`show_loads`): the largest load gets the arrow length `load_length`, and the other
 ///   arrows are proportional. The loads are divided by their largest absolute component before
 ///   the norm, so huge loads cannot overflow and a tiny load keeps its arrow. A pushing arrow ends
@@ -435,7 +439,7 @@ impl Default for TrussStructureOptions {
 ///
 /// Two-column nodes give Cartesian axes with one screen scale for every `axes.equal_aspect`.
 /// The automatic ranges include every drawn coordinate (both layers of each truss, the wall ends,
-/// the arrow ends) plus 3 % of the largest coordinate span on each side; `axes.x_limits` and
+/// the arrow ends) plus 3 % of the largest coordinate span on each side, or 12 % with supports. `axes.x_limits` and
 /// `y_limits` replace them. The paint order is: wall; the reference layers of the samples, the
 /// initial truss, and the optimized truss; supports; loads; the displayed layers with their node
 /// markers, in the same truss order; member numbers. So supports and arrows never hide a displayed
@@ -629,8 +633,7 @@ pub fn truss_structure_with_regions_svg(
 /// `data` and `style` are as for [`truss_structure_svg`], with three-column node rows; `layers` is
 /// as for [`truss_structure_with_regions_svg`]. The [`Scene3d`] holds exactly the primitives of the
 /// 3D view of [`truss_structure_with_regions_svg`]: the member segments and node markers of every
-/// drawn truss layer (references included), the member numbers of trusses with
-/// `show_bar_numbers`, the wall triangles and edges, the load-arrow segments, and the layer
+/// drawn truss layer (references included), the requested member and node numbers, the wall triangles and edges, the load-arrow segments, and the layer
 /// triangles and box edges. With `style.show_legend`, [`Scene3d::legend`] names the drawn groups:
 /// the truss entries of [`truss_structure_svg`] (a solid layer as [`SceneSymbol::Line`], a dashed
 /// reference as [`SceneSymbol::DashedLine`], a dotted layer as [`SceneSymbol::DottedLine`]), the
@@ -640,7 +643,7 @@ pub fn truss_structure_with_regions_svg(
 /// The public scene renderers ([`scene3d_svg`](crate::scene3d_svg) and
 /// [`azimuth_rotation_frame`](crate::azimuth_rotation_frame)) draw this scene differently from the
 /// figure. They draw the bounding-box tick axes, which `show_axes: false` hides in the figure.
-/// They draw every member number with the shared label style instead of `bar_number_options`.
+/// They draw member and node numbers with the shared scene label style.
 /// Their legend keys have the fixed widths and patterns of [`SceneSymbol`], not the widths of the
 /// trusses.
 ///
@@ -861,7 +864,9 @@ fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
         Handle::Line { color, .. } => (*color, SceneSymbol::Line),
         Handle::HollowLine { color, .. } => (*color, SceneSymbol::HollowLine),
         Handle::Patch { .. } => (PHASE_COLOR, SceneSymbol::Surface),
-        Handle::Arrow { color } | Handle::Outline { color, .. } => (*color, SceneSymbol::Line),
+        Handle::Arrow { color } | Handle::OpenArrow { color } | Handle::Outline { color, .. } => {
+            (*color, SceneSymbol::Line)
+        }
         _ => return None,
     };
     Some(SceneLegendEntry {
@@ -920,6 +925,8 @@ struct StructurePlan<'s> {
     trusses: Vec<DrawnTruss<'s>>,
     /// Supported node indices with their kind (true for pinned) when supports are drawn.
     supports: Vec<(usize, bool)>,
+    /// The plot and its key both draw the pinned supports against the left edge.
+    wall_pins: bool,
     /// Extent of the wall along each wall-parallel axis when the wall is drawn.
     wall: Option<Vec<[f64; 2]>>,
     /// Load arrows before the drawing adjustments when loads are drawn; it can be empty.
@@ -1145,10 +1152,16 @@ impl<'s> StructurePlan<'s> {
                 } else {
                     0
                 };
+                let nodes = if truss_options.show_node_numbers {
+                    marked_nodes.len()
+                } else {
+                    0
+                };
                 members
                     .checked_add(markers)
                     .and_then(|n| n.checked_mul(layers))
                     .and_then(|n| n.checked_add(numbers))
+                    .and_then(|n| n.checked_add(nodes))
                     .and_then(|n| n.checked_mul(count))
             };
         let wall_primitives = match (style.show_wall, dimension) {
@@ -1298,10 +1311,17 @@ impl<'s> StructurePlan<'s> {
             )?,
             _ => LoadArrows::default(),
         };
+        let wall_pins = crate::frame::wall_pins(
+            reference.column(0).iter().copied(),
+            supports
+                .iter()
+                .map(|&(i, pinned)| (reference[[i, 0]], pinned)),
+        );
         Ok(Self {
             dimension,
             trusses,
             supports,
+            wall_pins,
             wall,
             arrows,
             marked_nodes,
@@ -1525,15 +1545,24 @@ fn legend_entries(
         if plan.supports.iter().any(|&(_, pinned)| pinned == filled) {
             legend.push(LegendEntry {
                 text: text.into(),
-                handle: Handle::Support { filled },
+                handle: Handle::Support {
+                    filled,
+                    sideways: filled && plan.wall_pins,
+                },
             });
         }
     }
     if !plan.arrows.loaded.is_empty() {
         legend.push(LegendEntry {
             text: "applied load".into(),
-            handle: Handle::Arrow {
-                color: NEUTRAL_COLOR,
+            handle: if plan.dimension == 3 {
+                Handle::OpenArrow {
+                    color: NEUTRAL_COLOR,
+                }
+            } else {
+                Handle::Arrow {
+                    color: NEUTRAL_COLOR,
+                }
             },
         });
     }
@@ -1804,7 +1833,7 @@ fn draw_plane(
             points.extend(slice.filled_triangles.iter().flatten().copied());
         }
     }
-    let (x, y) = frame_ranges(&points, axes);
+    let (x, y) = frame_ranges(&points, axes, !plan.supports.is_empty());
     let legend = if style.show_legend {
         let mut legend = legend_entries(
             plan,
@@ -1829,6 +1858,7 @@ fn draw_plane(
         legend,
         // Rows of two, so each truss has one row (undeformed, deformed), as in DesignOptPy.
         legend_columns: Some(2),
+        colorbar_room: crate::truss_diagnostic::room_keys(&style.key_room, figure),
         equal_aspect: true,
         center_under_title: true,
         pad: false,
@@ -1942,9 +1972,20 @@ fn draw_plane(
             false,
         );
     }
+    let numbered = plan
+        .trusses
+        .iter()
+        .any(|truss| truss.options.show_node_numbers);
     for &(node, filled) in &plan.supports {
         let (px, py) = canvas.point(reference[[node, 0]], reference[[node, 1]]);
-        support_svg(&mut canvas.svg, px, py, filled);
+        support_svg(
+            &mut canvas.svg,
+            px,
+            py,
+            filled,
+            filled && plan.wall_pins,
+            numbered,
+        );
     }
     for (index, &pull) in plan.arrows.pulls.iter().enumerate() {
         let start = plan.arrows.starts.row(index);
@@ -2039,6 +2080,19 @@ fn draw_plane(
         }
     }
     for (truss, (_, front)) in plan.trusses.iter().zip(&layers) {
+        if truss.options.show_node_numbers {
+            for &node in &plan.marked_nodes {
+                let c = front.coordinates;
+                let (x, y) = canvas.point(c[[node, 0]], c[[node, 1]]);
+                crate::scene::node_number(
+                    &mut canvas.svg,
+                    x,
+                    y,
+                    &node.to_string(),
+                    figure.text_font_size,
+                );
+            }
+        }
         if !truss.options.show_bar_numbers {
             continue;
         }
@@ -2063,10 +2117,8 @@ fn draw_plane(
 
 /// Return the automatic or explicit 2D ranges of the drawn points.
 ///
-/// Inputs: the finite drawn points and the axes options. Output: the horizontal and vertical
-/// ranges. An automatic range spans the points plus 3 % of the largest coordinate span on each
-/// side; a margin that leaves the floating-point range is left out. Explicit limits replace it.
-fn frame_ranges(points: &[[f64; 2]], axes: &AxesOptions) -> (Axis, Axis) {
+/// A support needs more room than a node marker. Explicit limits replace the margin.
+fn frame_ranges(points: &[[f64; 2]], axes: &AxesOptions, supports: bool) -> (Axis, Axis) {
     let bounds = |axis: usize| {
         points
             .iter()
@@ -2076,7 +2128,12 @@ fn frame_ranges(points: &[[f64; 2]], axes: &AxesOptions) -> (Axis, Axis) {
     };
     let (x_low, x_high) = bounds(0);
     let (y_low, y_high) = bounds(1);
-    let margin = FRAME_MARGIN_FRACTION * (x_high - x_low).max(y_high - y_low);
+    let fraction = if supports {
+        0.12
+    } else {
+        FRAME_MARGIN_FRACTION
+    };
+    let margin = fraction * (x_high - x_low).max(y_high - y_low);
     let padded = |low: f64, high: f64| {
         let (lower, upper) = (low - margin, high + margin);
         if lower.is_finite() && upper.is_finite() {
@@ -2237,12 +2294,22 @@ fn spatial_scene(
                     }));
             }
         }
+        if truss.options.show_node_numbers {
+            for &node in &plan.marked_nodes {
+                scene.labels.push(Label3d {
+                    position: point(front.coordinates, node),
+                    text: node.to_string(),
+                });
+                label_styles.push(SceneLabelStyle::node(figure.text_font_size));
+            }
+        }
         if truss.options.show_bar_numbers {
             let text_style = &truss.options.bar_number_options;
             let label_style = SceneLabelStyle {
                 font_size: text_style.fontsize.unwrap_or(figure.text_font_size),
                 color: text_style.color.unwrap_or(NEUTRAL_COLOR),
                 chip: text_style.bbox,
+                node_number: false,
             };
             for (i, &[a, b]) in data.connectivity.iter().enumerate() {
                 let (p, q) = (point(front.coordinates, a), point(front.coordinates, b));
@@ -2366,6 +2433,10 @@ fn draw_spatial(
     let members = data.connectivity.len();
     let (mut scene, label_styles) = spatial_scene(plan, data, style, regions, figure);
     let reference = plan.reference();
+    let numbered = plan
+        .trusses
+        .iter()
+        .any(|truss| truss.options.show_node_numbers);
     let supports = plan
         .supports
         .iter()
@@ -2376,6 +2447,8 @@ fn draw_spatial(
                 reference[[node, 2]],
             ],
             filled,
+            sideways: filled && plan.wall_pins,
+            numbered,
         })
         .collect();
     // The truss and region entries keep the keys of the figure: a box layer is an outline, which no

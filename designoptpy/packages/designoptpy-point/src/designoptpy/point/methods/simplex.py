@@ -9,7 +9,8 @@ constraint rows and the objective row. A basis selects one variable per row, who
 then determines once the other (nonbasic) variables are set. A pivot is one Gauss--Jordan
 elimination step. It exchanges one basic variable for a nonbasic one and keeps the rows
 equivalent. This solver keeps dense tableaus, so it suits teaching and small or badly scaled
-programs that need a certified status. For large programs, use :func:`solve_linear_program`.
+programs that need a certified status. For large programs, use
+:func:`~designoptpy.point.solve_linear_highs`.
 
 Cold starts
 -----------

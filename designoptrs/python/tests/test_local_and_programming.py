@@ -10,7 +10,7 @@ from numpy.typing import ArrayLike
 
 from designoptrs import (
     ConstraintResiduals, DesignBox, LinearProgram, QuadraticProgram, limited_memory_bfgs, optimize_gradient,
-    solve_linear_program, solve_quadratic_program, trust_region, ackley, branin,
+    simplex, solve_linear_interior_point, solve_quadratic_program, trust_region, ackley, branin,
 )
 from designoptrs.contracts import (
     ActiveSetOptions, ConvergenceState, FloatArray, GradientMethod, GradientOptimizationResult, LimitedMemoryBfgsOptions, LocalOptions,
@@ -25,15 +25,15 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
         """A continuous solve cannot silently discard integrality or reuse old prices."""
         model = LinearProgram([-1.0], [0.0], [1.5], integer_variables=[0])
         self.assertEqual(model.integer_variables, [0])
-        for method in ("simplex", "interior-point"):
+        for solve in (simplex, solve_linear_interior_point):
             with self.assertRaisesRegex(ValueError, "integer_variables"):
-                solve_linear_program(model, method=method)
+                solve(model)
         rows: LinearConstraintsOptions = {"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [4.0]}
         parent = LinearProgram([-3.0, -2.0], [0, 0], [2, 5], constraints=rows)
-        basis = solve_linear_program(parent)["basis"]
+        basis = simplex(parent)["basis"]
         assert basis is not None
         child = LinearProgram([-3.0, -2.0], [0, 0], [1, 5], constraints=rows)
-        warm = solve_linear_program(child, options={"warm_start": basis, "retain_tableau": True})
+        warm = simplex(child, options={"warm_start": basis, "retain_tableau": True})
         self.assertEqual(warm["status"], "optimal")
         np.testing.assert_allclose(warm["point"], [1, 3])
         assert warm["tableau"] is not None
@@ -46,7 +46,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
             ("dantzig", [0.0, 1.0]), ("bland", [1.0, 0.0]),
         )
         for rule, point in pivot_cases:
-            result = solve_linear_program(program, options={"max_iterations": 1, "pivot_rule": rule})
+            result = simplex(program, options={"max_iterations": 1, "pivot_rule": rule})
             self.assertEqual(result["status"], "max_iterations")
             np.testing.assert_allclose(result["point"], point, atol=1e-12)
         quadratic = QuadraticProgram([[1.0]], [0.0], [-3.0], [3.0],
@@ -223,7 +223,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
         certificate = result["optimality_certificate"]
         assert certificate is not None
         self.assertTrue(certificate["certified"])
-        linear = solve_linear_program(LinearProgram([-1.0], [0.0], [1.0]), method="interior-point")
+        linear = solve_linear_interior_point(LinearProgram([-1.0], [0.0], [1.0]))
         self.assertEqual(linear["status"], "optimal")
         np.testing.assert_allclose(linear["point"], [1.0], atol=1e-8)
 
@@ -244,16 +244,16 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
 
     def test_programs_keep_optimality_infeasibility_and_unboundedness_distinct(self) -> None:
         """Small coefficient models return valid numerical certificates or explicit failure evidence."""
-        bounded = solve_linear_program(LinearProgram([-1.0], [0.0], [1.0]))
+        bounded = simplex(LinearProgram([-1.0], [0.0], [1.0]))
         self.assertTrue(bounded["success"])
         self.assertEqual(bounded["status"], "optimal")
         np.testing.assert_allclose(bounded["point"], [1.0], atol=1e-9)
         self.assertLessEqual(bounded["evidence"]["primal_residual"], 1e-9)
-        unbounded = solve_linear_program(LinearProgram([-1.0], [0.0], [np.inf]))
+        unbounded = simplex(LinearProgram([-1.0], [0.0], [np.inf]))
         self.assertFalse(unbounded["success"])
         self.assertEqual(unbounded["status"], "unbounded")
         self.assertIsNotNone(unbounded["unbounded_ray"])
-        impossible = solve_linear_program(LinearProgram([0.0], [-np.inf], [np.inf], constraints={
+        impossible = simplex(LinearProgram([0.0], [-np.inf], [np.inf], constraints={
             "inequality_matrix": [[1.0], [-1.0]], "inequality_rhs": [0.0, -1.0],
         }))
         self.assertFalse(impossible["success"])

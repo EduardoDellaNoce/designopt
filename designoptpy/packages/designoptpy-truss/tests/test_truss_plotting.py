@@ -540,6 +540,8 @@ def test_supports_and_loads_mark_prescribed_nodes_and_end_arrows_at_nodes(figure
     ]
     assert_allclose(markers[0].get_offsets(), [[0.0, 0.0]])
     assert_allclose(markers[1].get_offsets(), [[4.0, 0.0]])
+    # The roller has two wheels in addition to the triangle.
+    assert [len(marker.get_paths()[0].to_polygons()) for marker in markers] == [1, 3]
     assert len(arrows) == 1
     # The arrow pushes on the node: its tail lies one ``load_length`` back along the force.
     tail = cast(FancyArrowPatch, arrows[0]).get_path().vertices[0]
@@ -554,6 +556,23 @@ def test_supports_and_loads_mark_prescribed_nodes_and_end_arrows_at_nodes(figure
     # Path extents skip the closing vertex, which holds no coordinate.
     assert cast(FancyArrowPatch, bottom).get_path().get_extents().y1 <= 0.0
     assert cast(FancyArrowPatch, top).get_path().get_extents().y0 >= 1.0
+
+
+def test_joint_numbers_follow_the_displayed_geometry(figure: Figure) -> None:
+    """A displaced joint keeps its node number across the deformation and response panels."""
+    nodes = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    members = [[0, 1], [1, 2]]
+    movement = np.array([[0.0, 0.0], [0.0, -0.5], [0.0, 0.0]])
+    first, second = figure.subplots(1, 2)
+    plot_truss_deformation(
+        first, nodes, members, node_displacements=movement, show_node_numbers=True
+    )
+    plot_truss_element_response(
+        second, nodes, members, [-1.0, 1.0], show_node_numbers=True, show_colorbar=False
+    )
+    for axes, expected in ((first, nodes + movement), (second, nodes)):
+        assert [label.get_text() for label in axes.texts] == ["0", "1", "2"]
+        assert_allclose([label.get_position() for label in axes.texts], expected)
 
 
 def test_support_markers_take_one_size_per_node(figure: Figure) -> None:

@@ -5,7 +5,8 @@
 //! Both have inequality rows `Ax <= b`, equality rows `Ex = d`, and variable bounds that can be
 //! infinite. All coefficients and right-hand sides are finite. The solvers use dense arithmetic,
 //! which suits small and moderate models. Extreme magnitudes can give `NumericalError`.
-//! [`LinearProgramMethod`] and [`QuadraticProgramMethod`] list the choices, including
+//! Linear programs use [`simplex`] or [`solve_linear_interior_point`].
+//! [`QuadraticProgramMethod`] lists the quadratic solvers, including
 //! the [homogeneous interior-point method](quadratic_interior_point) and
 //! [alternating direction method of multipliers](admm).
 //!
@@ -15,7 +16,7 @@
 //!
 //! ```rust
 //! use designopt_point::programming::{
-//!     LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
+//!     LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, simplex,
 //! };
 //! use ndarray::{Array1, Array2, array};
 //!
@@ -28,12 +29,12 @@
 //!     array![[1.0, 1.0], [1.0, 0.0]], array![4.0, 2.0],
 //!     Array2::zeros((0, 2)), Array1::zeros(0),
 //! )?;
-//! let result = solve_linear_program(&program, &SimplexOptions::default())?;
+//! let result = simplex(&program, &SimplexOptions::default())?;
 //! assert!(result.success);
 //! assert!((result.point[0] - 2.0).abs() < 1e-9 && (result.point[1] - 2.0).abs() < 1e-9);
 //! program.bounds.upper[0] = 1.0;
 //! let warm = SimplexOptions { warm_start: result.basis, ..Default::default() };
-//! let child = solve_linear_program(&program, &warm)?;
+//! let child = simplex(&program, &warm)?;
 //! assert!(child.success && (child.point[1] - 3.0).abs() < 1e-9);
 //! # Ok::<(), designopt_core::DesignOptError>(())
 //! ```
@@ -76,7 +77,7 @@
 //!
 //! # Two-phase simplex
 //!
-//! On a cold start, [`solve_linear_program`] builds a tableau in six steps:
+//! On a cold start, [`simplex`] builds a tableau in six steps:
 //!
 //! 1. Scale each coordinate by its finite positive bound width, and shift it by its scaled lower
 //!    bound: `z = x / s - lower / s >= 0`. Equal unit ranges make the Dantzig rule compare the
@@ -523,7 +524,7 @@ pub enum PivotRule {
     Bland,
 }
 
-/// Options of [`solve_linear_program`].
+/// Options of [`simplex`].
 ///
 /// The retention options (`retain_history`, `retain_tableau`, `history_limit`) never change the
 /// pivots, the counts, or the result.
@@ -797,8 +798,8 @@ pub struct InfeasibilityCandidate {
     pub stationarity_residual: Option<f64>,
 }
 
-/// Result of [`solve_linear_program`] and [`solve_quadratic_program`]: the candidate and the
-/// evidence of its status.
+/// Candidate and status evidence from [`simplex`], [`solve_linear_interior_point`],
+/// or [`solve_quadratic_program`].
 ///
 /// The multipliers satisfy `gradient + Aᵀλ + Eᵀν - lower + upper = 0`, in caller units. A
 /// representable multiplier is finite. A multiplier beyond the floating-point range is infinite;
@@ -965,7 +966,7 @@ struct Tableau {
     scratch: DMatrix<f64>,
 }
 
-/// Select the tableau rules of one simplex run of [`solve_linear_program`].
+/// Select the tableau rules for one run of [`simplex`].
 ///
 /// The guarded tableau keeps rounding out of the pivot decisions, and it drops implied bound rows.
 /// The plain tableau is the textbook tableau. It is the fallback run, because a guard can hide a true small entry.
@@ -1012,27 +1013,6 @@ enum PhaseEnd {
     Numerical,
 }
 
-/// Options that select the linear program algorithm.
-#[derive(Clone, Copy, Debug)]
-pub enum LinearProgramMethod<'a> {
-    /// Two-phase simplex.
-    Simplex(&'a SimplexOptions),
-    /// Homogeneous predictor-corrector method with a zero Hessian.
-    InteriorPoint(&'a QuadraticInteriorPointOptions),
-}
-
-impl<'a> From<&'a SimplexOptions> for LinearProgramMethod<'a> {
-    fn from(options: &'a SimplexOptions) -> Self {
-        Self::Simplex(options)
-    }
-}
-
-impl<'a> From<&'a QuadraticInteriorPointOptions> for LinearProgramMethod<'a> {
-    fn from(options: &'a QuadraticInteriorPointOptions) -> Self {
-        Self::InteriorPoint(options)
-    }
-}
-
 /// Options that select the convex quadratic program algorithm.
 #[derive(Clone, Copy, Debug)]
 pub enum QuadraticProgramMethod<'a> {
@@ -1062,30 +1042,19 @@ impl<'a> From<&'a AdmmOptions> for QuadraticProgramMethod<'a> {
     }
 }
 
-/// Minimize a continuous linear program with simplex or the interior-point method.
+/// Minimize a continuous linear program with the dense simplex method.
 ///
-/// Pass a reference to [`SimplexOptions`] for the [two-phase method](self#two-phase-simplex)
-/// or a [dual warm start](self#bounded-dual-simplex).
-/// With [`QuadraticInteriorPointOptions`] the solver starts at zero clipped to the bounds
-/// and solves a quadratic program with a zero Hessian.
+/// Use the [two-phase method](self#two-phase-simplex) for a cold start.
+/// Set [`SimplexOptions::warm_start`] for a [dual warm start](self#bounded-dual-simplex).
 ///
 /// # Errors
 ///
 /// Returns `InvalidInput` for declared integer variables, an invalid program
 /// ([`LinearProgram::validate`]), or invalid options. Returns `Numerical` when coordinate
 /// scaling moves a coefficient outside the floating-point range.
-pub fn solve_linear_program<'a>(
-    program: &LinearProgram,
-    options: impl Into<LinearProgramMethod<'a>>,
-) -> Result<ProgramResult> {
+pub fn simplex(program: &LinearProgram, options: &SimplexOptions) -> Result<ProgramResult> {
     let started = Instant::now();
-    program.require_continuous("solve_linear_program")?;
-    let options = match options.into() {
-        LinearProgramMethod::Simplex(options) => options,
-        LinearProgramMethod::InteriorPoint(options) => {
-            return solve_linear_interior_point_with_progress(program, options, &mut |_| false);
-        }
-    };
+    program.require_continuous("simplex")?;
     program.validate()?;
     options.validate()?;
     if let Some(start) = &options.warm_start
@@ -1117,6 +1086,69 @@ pub fn solve_linear_program<'a>(
     Ok(result)
 }
 
+/// Solve a feasible-direction program with one pivot allowance for the default cold start.
+///
+/// At a degenerate vertex, a small reduced cost can require a zero-length pivot
+/// before the next basis exposes descent. Tighter tolerances can reveal this pivot,
+/// but can also reject an otherwise qualified endpoint. Try them only after numerical failure.
+pub(crate) fn stationarity_simplex(
+    program: &LinearProgram,
+    options: &SimplexOptions,
+) -> Result<ProgramResult> {
+    let defaults = SimplexOptions::default();
+    if options.warm_start.is_some()
+        || options.feasibility_tolerance != defaults.feasibility_tolerance
+        || options.optimality_tolerance != defaults.optimality_tolerance
+    {
+        return simplex(program, options);
+    }
+    let started = Instant::now();
+    program.validate()?;
+    let mut result = simplex_run(program, options, TableauRules::Guarded)?;
+    let mut retry = options.clone();
+    for (rules, description) in [
+        (TableauRules::Plain, "the plain tableau"),
+        (TableauRules::Guarded, "tighter simplex tolerances"),
+    ] {
+        if result.status != OptimizationStatus::NumericalError
+            || result.n_iterations >= options.max_iterations
+        {
+            break;
+        }
+        retry.max_iterations = options.max_iterations - result.n_iterations;
+        if matches!(rules, TableauRules::Guarded) {
+            retry.feasibility_tolerance /= 10.;
+            retry.optimality_tolerance /= 10.;
+        }
+        let previous = result;
+        result = simplex_run(program, &retry, rules)?;
+        for record in &mut result.history {
+            record.iteration += previous.n_iterations;
+        }
+        result.n_iterations += previous.n_iterations;
+        result.phase_one_iterations += previous.phase_one_iterations;
+        result.message = format!(
+            "{} Retried with {description} after a numerical failure. {}",
+            result.message, previous.message
+        );
+    }
+    result.elapsed_seconds = started.elapsed().as_secs_f64();
+    Ok(result)
+}
+
+/// Minimize a continuous linear program with the homogeneous interior-point method.
+///
+/// The solver starts at zero clipped to the bounds and uses a quadratic model with zero curvature.
+///
+/// # Errors
+/// The errors of [`solve_linear_interior_point_with_progress`].
+pub fn solve_linear_interior_point(
+    program: &LinearProgram,
+    options: &QuadraticInteriorPointOptions,
+) -> Result<ProgramResult> {
+    solve_linear_interior_point_with_progress(program, options, &mut |_| false)
+}
+
 /// Solve a continuous linear program with the interior-point method and observe each step.
 ///
 /// The observer sees every predictor-corrector pair, even without retained history.
@@ -1146,7 +1178,7 @@ pub fn solve_linear_interior_point_with_progress(
 /// Run the two-phase simplex once with one set of tableau rules, and qualify its endpoint.
 ///
 /// Inputs are a validated program, validated options, and the tableau rules. Output is the qualified result of this run.
-/// `elapsed_seconds` stays zero, because [`solve_linear_program`] times the whole solve.
+/// `elapsed_seconds` stays zero, because [`simplex`] times the whole solve.
 /// An `Err` reports a coefficient that coordinate scaling moves outside the floating-point range.
 fn simplex_run(
     program: &LinearProgram,
@@ -1511,7 +1543,7 @@ pub fn solve_quadratic_program_with_progress<'a>(
             result.elapsed_seconds = started.elapsed().as_secs_f64();
             return Ok(result);
         }
-        let feasible = solve_linear_program(
+        let feasible = simplex(
             &repair,
             &SimplexOptions {
                 max_iterations: options.feasibility_max_iterations,
@@ -2599,7 +2631,7 @@ fn simplex_certificate_passes(tableau: &Tableau, run: &SimplexRun<'_>) -> bool {
 /// A true entry can also lie below this share, for example in a column whose entries differ by more than `1e11`.
 /// The ratio test then ignores that row. Its basic value changes by at most the floor times the step,
 /// and the endpoint checks on the caller model qualify the result.
-/// When these checks fail, [`solve_linear_program`] repeats the solve with the plain tableau, which keeps every positive entry.
+/// When these checks fail, [`simplex`] repeats the solve with the plain tableau, which keeps every positive entry.
 const PIVOT_TOLERANCE: f64 = 1e-11;
 
 /// Return the pivot floor of one tableau column: `share` times its largest constraint-row magnitude.
@@ -3949,7 +3981,7 @@ fn restore_bound_roundoff(point: &mut Array1<f64>, bounds: &ProgramBounds, toler
 /// Independently reconstruct KKT residuals and a convex tangent lower bound in original units.
 /// Linear models use simplex coordinate scales with the width-scaled row allowance.
 /// Quadratic models retain the unit-floor primal rule.
-/// `solve_linear_program` replaces the two bound fields with its weak-duality bound.
+/// `simplex` replaces the two bound fields with its weak-duality bound.
 fn kkt_evidence(
     x: &Array1<f64>,
     linear: &Array1<f64>,
@@ -5005,7 +5037,7 @@ pub fn recover_quadratic_program(
 ///
 /// # Errors
 ///
-/// The errors of [`recover_linear_program`] and [`solve_linear_program`].
+/// The errors of [`recover_linear_program`] and [`simplex`].
 /// Returns `Evaluation` when the final constraint callback row has other group widths or a NaN
 /// residual.
 pub fn solve_linear_program_callbacks(
@@ -5030,7 +5062,7 @@ pub fn solve_linear_program_callbacks(
         .as_ref()
         .is_none_or(|check| check.passed)
     {
-        Some(solve_linear_program(&recovery.program, solver_options)?)
+        Some(simplex(&recovery.program, solver_options)?)
     } else {
         None
     };

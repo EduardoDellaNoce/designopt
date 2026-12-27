@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptrs import DesignBox, sample_box_region, sample_hit_and_run, sample_latin_hypercube_with_options
+from designoptrs.contracts import CoreHitAndRunOptions
 
 FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
@@ -204,7 +205,7 @@ class CoreSamplingWorkflows(unittest.TestCase):
             """Accept every copied row."""
             return np.ones(len(rows), dtype=np.bool_)
 
-        options = {"burn_in_steps": 20, "thinning_steps": 5, "thinning_normalize_dimensions": False,
+        options: CoreHitAndRunOptions = {"burn_in_steps": 20, "thinning_steps": 5, "thinning_normalize_dimensions": False,
                    "thinning_distance_metric": {"source": "pooled", "metric": "seuclidean"}}
         # The chain runs in unit coordinates, so one seed gives the same states in both boxes.
         # Pooled standardization divides each coordinate by its spread, so the selections agree.

@@ -23,6 +23,8 @@ authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = ["numpy>=2.0"]
 
 [tool.maturin]
+# Cargo.lock covers the whole workspace. Include all tracked members in the source distribution.
+sdist-generator = "git"
 manifest-path = "crates/designopt-python/Cargo.toml"
 python-source = "python"
 module-name = "designoptrs._native"

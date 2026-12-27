@@ -17,7 +17,7 @@ use designopt_point::constrained::{
 };
 use designopt_point::differentiation::ObjectiveHessian;
 use designopt_point::programming::{
-    ActiveSetOptions, LinearProgram, QuadraticProgram, SimplexOptions, solve_linear_program,
+    ActiveSetOptions, LinearProgram, QuadraticProgram, SimplexOptions, simplex,
     solve_quadratic_program,
 };
 use designopt_point::{Objective, ObjectiveGradient, OptimizationStatus, RowBatchObjective};
@@ -165,7 +165,7 @@ fn custom_slp_policies_select_steps_without_bypassing_physical_verification() ->
     let mut solver_calls = 0;
     let mut solver = |program: &LinearProgram, options: &SimplexOptions| {
         solver_calls += 1;
-        solve_linear_program(program, options)
+        simplex(program, options)
     };
     let mut converge = |state: &designopt_point::ConvergenceState<'_>| {
         assert_eq!(state.tolerance, 0.123);

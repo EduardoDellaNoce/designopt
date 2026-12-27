@@ -314,20 +314,20 @@ def solve_quadratic_program(
             preparation_iterations=error.iterations,
             preparation_result=error.result,
         )
-    inequality_matrix = np.vstack(
+    caller_inequalities = np.vstack(
         (
             program_inequality,
             np.eye(dimension),
             -np.eye(dimension),
         )
     )
-    inequality_rhs = np.concatenate(
+    caller_rhs = np.concatenate(
         (program_inequality_rhs, program.bounds.upper, -program.bounds.lower)
     )
     # Scale coordinates without translation: y = x / coordinate_scale.
     widths = program.bounds.width
     coordinate_scale = np.where(np.isfinite(widths) & (widths > 0.0), widths, 1.0)
-    inequality_matrix = inequality_matrix * coordinate_scale
+    inequality_matrix = caller_inequalities * coordinate_scale
     equality_matrix = program_equality * coordinate_scale
     hessian = coordinate_scale[:, None] * (program.quadratic + program.quadratic.T)
     hessian = hessian * coordinate_scale[None, :]
@@ -341,7 +341,7 @@ def solve_quadratic_program(
         raise ValueError("quadratic program coordinate scaling exceeds finite precision.")
     # Scale each row and its right-hand side by max(|row|, |rhs|). An infinite bound row
     # keeps its row scale; its residual stays -inf, so it never becomes active.
-    finite_rhs = np.where(np.isfinite(inequality_rhs), np.abs(inequality_rhs), 0.0)
+    finite_rhs = np.where(np.isfinite(caller_rhs), np.abs(caller_rhs), 0.0)
     inequality_scale = np.maximum(np.max(np.abs(inequality_matrix), axis=1), finite_rhs)
     inequality_scale[inequality_scale == 0.0] = 1.0
     equality_scale = (
@@ -351,7 +351,7 @@ def solve_quadratic_program(
     )
     equality_scale[equality_scale == 0.0] = 1.0
     inequality_matrix = inequality_matrix / inequality_scale[:, None]
-    inequality_rhs = inequality_rhs / inequality_scale
+    inequality_rhs = caller_rhs / inequality_scale
     equality_matrix = equality_matrix / equality_scale[:, None]
     equality_rhs = program_equality_rhs / equality_scale
     lower = program.bounds.lower / coordinate_scale
@@ -517,6 +517,10 @@ def solve_quadratic_program(
     # failed final certificate reports its own primal check instead.
     feasible = True
     certificate: QuadraticOptimalityCertificate | None = None
+    current_design = coordinate_scale * current
+    # A scaled multiplier weights the scaled row a / r. The caller row a needs weight 1 / r.
+    inequality_multipliers = inequality_multipliers / inequality_scale
+    equality_multipliers = equality_multipliers / equality_scale
     if status is OptimizationStatus.OPTIMAL:
         failure = _quadratic_feasibility_message(
             current,
@@ -538,23 +542,24 @@ def solve_quadratic_program(
                 certified=False,
             )
         else:
+            # Coordinate scaling can perturb cancellation in a nearly flat direction.
+            # Check the gap at the returned design with the caller coefficients.
             failure, certificate = _quadratic_optimality_message(
-                hessian,
-                linear,
-                current,
-                lower,
-                upper,
-                inequality_matrix,
-                inequality_rhs,
-                equality_matrix,
-                equality_rhs,
+                2.0 * program.quadratic,
+                program.linear,
+                current_design,
+                program.bounds.lower,
+                program.bounds.upper,
+                caller_inequalities,
+                caller_rhs,
+                program_equality,
+                program_equality_rhs,
                 inequality_multipliers,
                 equality_multipliers,
                 options.tolerance,
             )
         if failure is not None:
             status, message = OptimizationStatus.NUMERICAL_ERROR, failure
-    current_design = coordinate_scale * current
     final_objective_value = float(
         current_design @ program.quadratic @ current_design
         + program.linear @ current_design
@@ -570,7 +575,6 @@ def solve_quadratic_program(
     problem = typed_program_to_problem(
         program, name="quadratic_program", initial_design=start, tolerance=options.tolerance
     )
-    # A scaled multiplier weights the scaled row a / r; the caller row a needs weight 1 / r.
     return QuadraticProgrammingResult(
         problem=problem,
         point=current_design.copy(),
@@ -586,8 +590,8 @@ def solve_quadratic_program(
         ),
         history=tuple(history),
         feasible=feasible,
-        inequality_multipliers=inequality_multipliers / inequality_scale,
-        equality_multipliers=equality_multipliers / equality_scale,
+        inequality_multipliers=inequality_multipliers,
+        equality_multipliers=equality_multipliers,
         active_inequalities=active.copy(),
         preparation_iterations=preparation_iterations,
         preparation_result=preparation_result,

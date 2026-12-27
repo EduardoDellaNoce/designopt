@@ -66,13 +66,13 @@ class ChoiceNameRuleBehavior(unittest.TestCase):
              "aggregation must be one of 'linear', 'quadratic', 'worst-case'; got 'worst'"),
             (lambda: ScheduledSelector("ray"),  # type: ignore[arg-type]
              "method must be one of 'random', 'line-search', 'optimal'; got 'ray'"),
-            (lambda: ScheduledSelector("optimal", options={"nonconvergence": "skip"}),  # type: ignore[typeddict-item]
+            (lambda: ScheduledSelector("optimal", options={"nonconvergence": "skip"}),  # type: ignore[arg-type]
              "nonconvergence must be one of 'use-candidate', 'error'; got 'skip'"),
             (lambda: optimize_gradient("steepest-descent", lambda point: float(point[0] ** 2), [0.5], box,
-                                       options={"line_search": {"kind": "armijo"}}),  # type: ignore[typeddict-item]
+                                       options={"line_search": {"kind": "armijo"}}),  # type: ignore[arg-type]
              "line_search.kind must be one of 'golden-section', 'backtracking-search', 'strong-wolfe-search', 'approximate-wolfe-search'; got 'armijo'"),
             (lambda: optimize_population("particle-swarm", lambda point: float(point[0]), box,
-                                         options={"population": {"invalid_objective": "infinity"}}),  # type: ignore[typeddict-item]
+                                         options={"population": {"invalid_objective": "infinity"}}),  # type: ignore[arg-type]
              "invalid_objective must be one of 'error', 'positive-infinity', 'reject'; got 'infinity'"),
         ]
         for call, message in cases:

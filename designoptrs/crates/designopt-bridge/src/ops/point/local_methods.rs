@@ -108,7 +108,8 @@ option_record!(TrustRegionOptions, "TrustRegionOptions" { max_iterations, max_ev
     evaluation_batch_size, retain_derivative_records });
 option_record!(NelderMeadOptions, "NelderMeadOptions" { max_iterations, max_evaluations,
     initial_step, point_tolerance, objective_tolerance, reflection, expansion, contraction,
-    shrink, retain_history, retain_simplex, retain_trials, history_stride, history_limit,
+    shrink, rank_check_interval, defer_constraint_witness, retain_history, retain_simplex,
+    retain_trials, history_stride, history_limit,
     retain_evaluations });
 
 /// Minimize a residual cost with a native nonlinear least-squares method.
@@ -358,7 +359,7 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 }
 
 /// Minimize a scalar with native bounded Nelder-Mead updates and optional physical constraints.
-/// Native vertices keep accepted residual witnesses. Geometric contraction does not prove stationarity.
+/// Geometric contraction does not prove stationarity.
 fn simplex(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let domain = bounds(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
@@ -477,7 +478,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("progress", K::Any, "None"),
             ]
         },
-        "Native bounded simplex optimization with optional combined residuals. Each retained vertex preserves its physical witness. Geometric convergence does not certify stationarity.",
+        "Bounded simplex optimization of the raw objective. A positive options.rank_check_interval sets the spacing of rank checks. Longer intervals can delay a rebuild. Set options.defer_constraint_witness to true to reserve one constraint row and check only the returned vertex. Geometric convergence does not certify stationarity.",
         simplex,
     );
 }

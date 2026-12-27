@@ -11,7 +11,8 @@ from designoptrs import (
     bayesian_history_segments, bayesian_history_svg, population_stage_data, population_stage_svg,
 )
 from designoptrs.contracts import (
-    BayesianFrame, BayesianHistory, PopulationStageData, PopulationStageHistory, StagePanel,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, ObjectiveGrid, PopulationStageData,
+    PopulationStageHistory, PopulationStageName, PopulationStageRecord, StagePanel,
 )
 
 SVG = "{http://www.w3.org/2000/svg}svg"
@@ -25,9 +26,10 @@ def assert_svg(case: unittest.TestCase, plot: SvgPlot) -> None:
     case.assertEqual(ElementTree.fromstring(plot.svg).tag, SVG)
 
 
-def stage_history(stage: str) -> PopulationStageHistory:
+def stage_history(stage: PopulationStageName) -> PopulationStageHistory:
     """Return a one-generation history of four members in two variables for `stage`."""
     moved = START * 0.5
+    record: PopulationStageRecord
     if stage == "differential_evolution":
         trials = moved.copy()
         trials[3, 1] = np.nan
@@ -43,7 +45,7 @@ def stage_history(stage: str) -> PopulationStageHistory:
         record = {"stage": stage, "iteration": 1, "starting_population": START, "population": moved,
             "velocities": moved - START, "starting_personal_best_positions": START,
             "starting_global_best_position": None}
-    return {"lower": LOWER, "upper": UPPER, "initial_population": START, "records": [record]}  # type: ignore[typeddict-item]
+    return {"lower": LOWER, "upper": UPPER, "initial_population": START, "records": [record]}
 
 
 def bayesian_frame(*, initial: bool) -> BayesianFrame:
@@ -64,7 +66,10 @@ class PopulationStageViewBehavior(unittest.TestCase):
 
     def test_stage_views_draw_each_stage_and_return_their_geometry(self) -> None:
         """`population_stage_svg` and `population_stage_data` draw each stage and return its geometry."""
-        for stage, panels in [("differential_evolution", 4), ("genetic_algorithm", 4), ("particle_swarm", 1)]:
+        cases: list[tuple[PopulationStageName, int]] = [
+            ("differential_evolution", 4), ("genetic_algorithm", 4), ("particle_swarm", 1),
+        ]
+        for stage, panels in cases:
             with self.subTest(stage=stage):
                 history = stage_history(stage)
                 for frame in [None, 0]:
@@ -78,21 +83,26 @@ class PopulationStageViewBehavior(unittest.TestCase):
         plot = population_stage_svg(stage_history("differential_evolution"), frame=0)
         self.assertGreaterEqual(plot.skipped, 1)
         grid = np.linspace(-2.0, 2.0, 5)
-        contour = {"x": grid, "y": grid, "values": np.add.outer(grid ** 2, grid ** 2)}
+        contour: ObjectiveGrid = {"x": grid, "y": grid, "values": np.add.outer(grid ** 2, grid ** 2)}
         assert_svg(self, population_stage_svg(stage_history("particle_swarm"), contour=contour,
             style={"number_of_columns": 1}))
 
     def test_stage_views_reject_invalid_records_before_drawing(self) -> None:
         """The stage views reject an invalid record or frame before drawing."""
         history = stage_history("genetic_algorithm")
-        record = dict(history["records"][0])
+        record = history["records"][0]
+        assert record["stage"] == "genetic_algorithm"
+        invalid_stage = record.copy()
+        invalid_stage["stage"] = "genetic algorithm"  # type: ignore[typeddict-item]
         with self.assertRaisesRegex(ValueError, "stage must be differential_evolution, genetic_algorithm, or particle_swarm"):
-            population_stage_svg({**history, "records": [{**record, "stage": "genetic algorithm"}]})  # type: ignore[typeddict-item]
+            population_stage_svg({**history, "records": [invalid_stage]})
+        extra_field = record.copy()
+        extra_field["velocities"] = START  # type: ignore[typeddict-unknown-key]
         with self.assertRaisesRegex(ValueError, "unknown plotting field: velocities"):
-            population_stage_svg({**history, "records": [{**record, "velocities": START}]})  # type: ignore[typeddict-item]
-        mixed = {**history, "records": [*history["records"], *stage_history("particle_swarm")["records"]]}
+            population_stage_svg({**history, "records": [extra_field]})
+        mixed: PopulationStageHistory = {**history, "records": [*history["records"], *stage_history("particle_swarm")["records"]]}
         with self.assertRaisesRegex(ValueError, "population stage records must come from one algorithm"):
-            population_stage_data(mixed)  # type: ignore[arg-type]
+            population_stage_data(mixed)
         with self.assertRaisesRegex(ValueError, "variable_names must contain one name per design variable"):
             population_stage_svg(history, style={"variable_names": []})
         with self.assertRaisesRegex(ValueError, "frame 3 is outside the 1 frames"):
@@ -134,7 +144,7 @@ class BayesianFigureBehavior(unittest.TestCase):
         self.assertEqual(bayesian_history_segments(objective), [[1, 2], [3]])
         self.assertTrue(bayesian_history_objective_axis_is_logarithmic(history))
         with self.assertRaisesRegex(ValueError, "missing plotting field: predicted_improvement"):
-            bayesian_history_svg({**history, "records": [{"iteration": 1, "objective_value": 1.0}]})  # type: ignore[typeddict-item]
+            bayesian_history_svg({**history, "records": [{"iteration": 1, "objective_value": 1.0}]})  # type: ignore[list-item]
 
     def test_bayesian_views_name_the_score_kind_of_modeled_feasibility(self) -> None:
         """The Bayesian frame and history views label each score by its `acquisition_kind`."""
@@ -148,12 +158,12 @@ class BayesianFigureBehavior(unittest.TestCase):
         self.assertIn("no feasible observation yet", bayesian_frame_svg(feasibility).svg)
         plain_svg = bayesian_frame_svg(bayesian_frame(initial=False)).svg
         self.assertNotIn("probability of feasibility", plain_svg)
-        records = [{"iteration": 1, "objective_value": 1.0, "predicted_improvement": np.array([0.5]),
+        records: list[BayesianHistoryRecord] = [{"iteration": 1, "objective_value": 1.0, "predicted_improvement": np.array([0.5]),
             "acquisition_kind": "feasibility"}, {"iteration": 2, "objective_value": 0.5,
             "predicted_improvement": np.array([0.25, 0.75]), "acquisition_kind": "feasibility_weighted"},
             {"iteration": 3, "objective_value": 0.25, "predicted_improvement": np.array([0.125]),
             "acquisition_kind": "feasibility_weighted"}]
-        history: BayesianHistory = {"initial_objective_value": 2.0, "records": records, "n_iterations": 3}  # type: ignore[typeddict-item]
+        history: BayesianHistory = {"initial_objective_value": 2.0, "records": records, "n_iterations": 3}
         series = bayesian_history_acquisition_series(history)
         self.assertEqual([kind for kind, _ in series], ["feasibility_weighted", "feasibility"])
         np.testing.assert_array_equal(series[0][1], [[2.0, 0.75], [3.0, 0.125]])

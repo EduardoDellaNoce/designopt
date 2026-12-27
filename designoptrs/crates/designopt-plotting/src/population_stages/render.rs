@@ -32,7 +32,7 @@ use std::fmt::Write;
 struct StageText {
     /// Title lines.
     title: f64,
-    /// Height of one title line: the title size plus 5 pixels.
+    /// Height of one title line: the title size plus 7 pixels.
     title_line: f64,
     /// Legend entries.
     entry: f64,
@@ -55,7 +55,7 @@ impl StageText {
     fn of(text: FigureText) -> Self {
         Self {
             title: text.title,
-            title_line: text.title + 5.0,
+            title_line: text.title + 7.0,
             entry: text.legend,
             legend_row: text.legend_row(),
             heading: text.label,
@@ -848,7 +848,15 @@ fn stage_svg_at(
         if r > 0 && band(r) > 0.0 {
             y += sizes.heading;
         }
-        band_top.push(y);
+        // Move the first headings into the space above the plots, away from the title.
+        let title_gap = if r == 0 && band(r) > 0.0 { 12.0 } else { 0.0 };
+        if figure.column == FigureColumn::Single {
+            // Compact panels have no spare top margin.
+            y += title_gap;
+            band_top.push(y);
+        } else {
+            band_top.push(y + title_gap);
+        }
         row_top.push(y + band(r) - overlap);
         y += band(r) - overlap + height;
     }
@@ -970,7 +978,10 @@ fn stage_svg_at(
                     (
                         l,
                         !view.adaptive
-                            || data.panels.iter().any(|panel| panel.stack_note.is_some()),
+                            || data
+                                .panels
+                                .iter()
+                                .any(|panel| !panel.stack_notes.is_empty()),
                     )
                 }),
         );
@@ -1465,7 +1476,15 @@ fn draw_arrow(
 /// every source and its legend key, including frames where two sources coincide.
 fn panel_ring_radius(view: &StageView, index: usize) -> f64 {
     let radius = view.base_radius * RING_AREA.sqrt();
-    if view.adaptive
+    if view.data.panels[index]
+        .highlight
+        .rings
+        .iter()
+        .any(|r| r.role == RingRole::Child)
+    {
+        // Leave a clear band around the points of the child star.
+        1.6f64.sqrt() * radius
+    } else if view.adaptive
         && view.data.panels[index]
             .highlight
             .rings
@@ -1633,6 +1652,9 @@ fn sample_line(out: &mut Vec<(f64, f64)>, a: (f64, f64), b: (f64, f64)) {
 /// One label of a panel: the point it names, and its text forms, fewest lines first, with the
 /// width of each.
 struct Label {
+    /// Index of the stack count, including a count joined to a ring name.
+    stack: Option<usize>,
+    joined: bool,
     point: (f64, f64),
     forms: Vec<Vec<String>>,
     widths: Vec<f64>,
@@ -1675,6 +1697,8 @@ fn text_forms(text: &str) -> Vec<Vec<String>> {
         }
         lines.push(text[start..].to_string());
         forms.push(lines);
+    } else if let Some(count) = text.strip_prefix("trial + ") {
+        forms.push(vec!["trial".into(), format!("+ {count}")]);
     } else if text.matches(' ').count() >= 2 {
         forms.push(two_lines(text).into_iter().map(String::from).collect());
     }
@@ -1778,8 +1802,8 @@ fn label_candidates(label: &Label, size: f64, area: Rect) -> Vec<(Rect, usize, b
 
 /// Return the conflicts and the ranking score of text box `rect` (text form `form`) of a label
 /// at `point` in font `size`. The conflicts weigh what the label must not touch (see
-/// [`place_labels`]); zero means a free position. The score is the leader length, plus half a
-/// text height per covered point of a grey connector and per extra text line.
+/// [`place_labels`]); zero means a free position. The score adds two text heights to the leader
+/// length for a nearby unrelated marker and half a height per covered grey point or extra line.
 fn label_cost(
     (rect, form): (Rect, usize),
     point: (f64, f64),
@@ -1831,7 +1855,7 @@ fn label_cost(
         + 20.0 * points_under(&obstacles.lines);
     let end = nearest_on(rect, point);
     let length = (end.0 - point.0).hypot(end.1 - point.1);
-    let score = length + 0.5 * size * (points_under(&obstacles.soft) + form as f64);
+    let mut score = length + 0.5 * size * (points_under(&obstacles.soft) + form as f64);
     // The marks and rings that cover the point belong to it: the leader starts beyond them.
     let skip = obstacles
         .marks
@@ -1841,6 +1865,15 @@ fn label_cost(
         .filter(|(d, r)| d < r)
         .map(|(d, r)| d + r)
         .fold(2.0 * pad, f64::max);
+    // A name next to another marker can look like its label even without overlap.
+    if conflicts == 0.0
+        && obstacles.marks.iter().any(|&[x, y, radius]| {
+            let (u, v) = nearest_on(rect, (x, y));
+            (x - u).hypot(y - v) < radius + gap && (x - point.0).hypot(y - point.1) >= skip
+        })
+    {
+        score += 2.0 * size;
+    }
     if length > skip + 1.0 {
         let start = (
             point.0 + (end.0 - point.0) * skip / length,
@@ -2123,9 +2156,18 @@ fn draw_panel(
         }
     };
     for set in &panel.connectors {
+        let guide = set.role == super::DONOR_GUIDE;
         let mut path = String::new();
         for line in &set.polylines {
-            if view.adaptive
+            if guide && let [donor, trial] = line.as_slice() {
+                link(
+                    &mut path,
+                    *donor,
+                    *trial,
+                    panel_ring_radius(view, index),
+                    true,
+                );
+            } else if view.adaptive
                 && set.role == "crossover trials"
                 && let [a, b] = line.as_slice()
             {
@@ -2136,10 +2178,13 @@ fn draw_panel(
         }
         write!(
             svg,
-            "<path class=\"{}\" d=\"{path}\" stroke=\"{}\" stroke-width=\"0.8\" fill=\"none\"{}/>",
+            "<path class=\"{}\" d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
             class_name(&set.role),
-            hex(PHASE_COLOR),
-            if set.dashed {
+            hex(if guide { HIGHLIGHT_COLOR } else { PHASE_COLOR }),
+            if guide { "1.2" } else { "0.8" },
+            if guide {
+                " stroke-dasharray=\"3 1.8\""
+            } else if set.dashed {
                 " stroke-dasharray=\"4 2\""
             } else {
                 ""
@@ -2463,7 +2508,12 @@ fn draw_panel(
     }
     for set in &panel.connectors {
         for line in &set.polylines {
-            polyline(&mut obstacles.soft, line);
+            let points = if set.role == super::DONOR_GUIDE {
+                &mut obstacles.lines
+            } else {
+                &mut obstacles.soft
+            };
+            polyline(points, line);
         }
     }
     let font = sizes.note;
@@ -2507,16 +2557,29 @@ fn draw_panel(
     }
     // A stack count at a named ring is the last line of that name, so the two labels of one
     // point do not compete for space. A count breaks after its comma when it is wide.
-    let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
-    let joined = stack_note.and_then(|note| named.iter().position(|(p, _)| overlap(p, &note.at)));
-    let count_forms: Vec<Vec<String>> = stack_note.map_or_else(Vec::new, |note| {
+    let mut joined = vec![None; named.len()];
+    let mut separate = Vec::new();
+    for (k, note) in panel.stack_notes.iter().enumerate() {
+        if !finite(&note.at) {
+            continue;
+        }
+        if let Some(i) = named.iter().position(|(p, _)| overlap(p, &note.at))
+            && joined[i].is_none()
+        {
+            joined[i] = Some(k);
+        } else {
+            separate.push(k);
+        }
+    }
+    let count_forms = |k: usize| {
+        let note = &panel.stack_notes[k];
         let text = note.text.as_str();
         let mut forms = vec![vec![text.to_string()]];
         if let Some(at) = text.find(", ") {
             forms.push(vec![text[..=at].to_string(), text[at + 2..].to_string()]);
         }
         forms
-    });
+    };
     let width_of = |lines: &[String]| {
         lines
             .iter()
@@ -2527,7 +2590,7 @@ fn draw_panel(
     // The ring names of each label with their roles; empty for a stack count.
     let mut label_names: Vec<Vec<(RingRole, String)>> = Vec::new();
     // The forms and names of the label that carries the stack count, without the count.
-    let mut joined_alone = None;
+    let mut joined_alone = Vec::new();
     // The index and text of the donor step name.
     let mut step_label = None;
     for (index, (point_data, names)) in named.iter().enumerate() {
@@ -2541,6 +2604,25 @@ fn draw_panel(
         } else {
             join_names(&parts)
         };
+        // Preserve the actual locations of close trials. A second triangle inside
+        // the square can otherwise look like a single accepted trial.
+        if name == "trial" {
+            let (x, y) = at(point_data);
+            let nearby = panel
+                .layers
+                .iter()
+                .filter(|layer| layer.role.starts_with("trial "))
+                .flat_map(|layer| &layer.points)
+                .filter(|p| finite(p) && **p != *point_data)
+                .filter(|p| {
+                    let (u, v) = at(p);
+                    (x - u).hypot(y - v) < ring_radius
+                })
+                .count();
+            if nearby > 0 {
+                name = format!("trial + {nearby} nearby");
+            }
+        }
         let mut forms = text_forms(&name);
         if view.data.stage == PopulationStage::DifferentialEvolution
             && let Some([base, donor]) = highlight.step
@@ -2565,8 +2647,9 @@ fn draw_panel(
             step_label = Some((index, name.clone()));
             forms = vec![vec![name.clone()], vec![prefix, step]];
         }
-        if joined == Some(index) {
-            joined_alone = Some((forms.clone(), own.clone()));
+        if let Some(k) = joined[index] {
+            let count_forms = count_forms(k);
+            joined_alone.push((index, k, forms.clone(), own.clone()));
             forms = forms
                 .iter()
                 .flat_map(|form| {
@@ -2578,40 +2661,47 @@ fn draw_panel(
         }
         let widths = forms.iter().map(|form| width_of(form)).collect();
         labels.push(Label {
+            stack: joined[index],
+            joined: joined[index].is_some(),
             point: at(point_data),
             forms,
             widths,
         });
         // A name that carries a stack count stays in the panel, so the count stays too.
-        label_names.push(if joined == Some(index) {
+        label_names.push(if joined[index].is_some() {
             Vec::new()
         } else {
             own
         });
     }
-    let mut stack_label = stack_note.filter(|_| joined.is_none()).map(|note| {
+    for k in separate {
+        let forms = count_forms(k);
         labels.push(Label {
-            point: at(&note.at),
-            widths: count_forms.iter().map(|form| width_of(form)).collect(),
-            forms: count_forms.clone(),
+            stack: Some(k),
+            joined: false,
+            point: at(&panel.stack_notes[k].at),
+            widths: forms.iter().map(|form| width_of(form)).collect(),
+            forms,
         });
         label_names.push(Vec::new());
-        labels.len() - 1
-    });
+    }
     let (mut spots, _) = place_labels(&labels, font, area, &obstacles);
-    // In a static view, a ring name that carries the stack count and has no free position drops
-    // the count: the name is placed again alone, as any other ring name, and the count goes to a
-    // footnote line (below).
-    let mut detached = false;
-    if !view.animated
-        && let (Some(j), Some((forms, own))) = (joined, joined_alone)
-        && !spots[j].free
-    {
-        labels[j].widths = forms.iter().map(|form| width_of(form)).collect();
-        labels[j].forms = forms;
-        label_names[j] = own;
-        detached = true;
-        spots = place_labels(&labels, font, area, &obstacles).0;
+    // If a combined label covers a mark, move just its count to the footnote.
+    let mut detached = Vec::new();
+    if !view.animated {
+        for (j, k, forms, own) in joined_alone {
+            if !spots[j].free {
+                labels[j].widths = forms.iter().map(|form| width_of(form)).collect();
+                labels[j].forms = forms;
+                labels[j].stack = None;
+                labels[j].joined = false;
+                label_names[j] = own;
+                detached.push(k);
+            }
+        }
+        if !detached.is_empty() {
+            spots = place_labels(&labels, font, area, &obstacles).0;
+        }
     }
     // In a static single-column view, the donor step name is wider than the small data area, so
     // without a free position it would cover the axes. A footnote line carries it instead, and
@@ -2619,16 +2709,11 @@ fn draw_panel(
     let mut moved_notes = Vec::new();
     if !view.animated
         && figure.column == FigureColumn::Single
-        && let Some((j, name)) = step_label.filter(|(j, _)| joined != Some(*j))
+        && let Some((j, name)) = step_label.filter(|(j, _)| labels[*j].stack.is_none())
         && !spots[j].free
     {
         labels.remove(j);
         label_names.remove(j);
-        if let Some(k) = stack_label.as_mut()
-            && *k > j
-        {
-            *k -= 1;
-        }
         spots = place_labels(&labels, font, area, &obstacles).0;
         moved_notes.push(format!(
             "{name} in ({}, {})",
@@ -2665,33 +2750,36 @@ fn draw_panel(
             .collect();
         if !moved.is_empty() {
             let mut kept_labels = Vec::new();
-            let mut kept_stack = None;
             for (k, label) in labels.into_iter().enumerate() {
                 if moved.contains(&k) {
                     moved_names.extend(label_names[k].iter().cloned());
                 } else {
-                    if stack_label == Some(k) {
-                        kept_stack = Some(kept_labels.len());
-                    }
                     kept_labels.push(label);
                 }
             }
             labels = kept_labels;
-            stack_label = kept_stack;
             spots = place_labels(&labels, font, area, &obstacles).0;
         }
     }
     // In a static view, a stack count without a free position would cover a mark or a link, and
     // no legend entry can take it. A footnote line carries it instead, and the other labels are
     // placed again without it.
-    if !view.animated
-        && let Some(note) = stack_note
-        && (detached || stack_label.is_some_and(|k| !spots[k].free))
-    {
-        if let Some(k) = stack_label.take() {
-            labels.remove(k);
+    if !view.animated {
+        for j in (0..labels.len()).rev() {
+            if let Some(k) = labels[j].stack
+                && !labels[j].joined
+                && !spots[j].free
+            {
+                detached.push(k);
+                labels.remove(j);
+            }
+        }
+        if spots.len() != labels.len() {
             spots = place_labels(&labels, font, area, &obstacles).0;
         }
+    }
+    for k in detached {
+        let note = &panel.stack_notes[k];
         let plain = |value: f64| signed(value).trim_start_matches('+').to_string();
         moved_notes.push(format!(
             "stack at ({}, {}) = ({}, {}): {}",
@@ -2704,7 +2792,7 @@ fn draw_panel(
     }
     let mut stack_svg = String::new();
     svg.push_str("<g class=\"ring-name\">");
-    for (index, (label, spot)) in labels.iter().zip(&spots).enumerate() {
+    for (label, spot) in labels.iter().zip(&spots) {
         let point = label.point;
         let end = nearest_on(spot.rect, point);
         let length = (end.0 - point.0).hypot(end.1 - point.1);
@@ -2738,18 +2826,16 @@ fn draw_panel(
             },
             h = hex(HIGHLIGHT_COLOR),
         );
-        if stack_label == Some(index) {
-            // The count leader ends in a dot at the counted point.
+        if label.stack.is_some() && !label.joined {
+            // Stop the leader at the marker edge so the parent plus stays visible.
+            let shrink = (view.base_radius / length).min(1.0);
             write!(
                 stack_svg,
-                "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{l}\" stroke-width=\"{LEADER_WIDTH}\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"1.6\" fill=\"{n}\" stroke=\"{BACKGROUND}\" stroke-width=\"0.5\"/>{text}</g>",
-                point.0,
-                point.1,
+                "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{l}\" stroke-width=\"{LEADER_WIDTH}\"/>{text}</g>",
+                point.0 + shrink * (end.0 - point.0),
+                point.1 + shrink * (end.1 - point.1),
                 end.0,
                 end.1,
-                point.0,
-                point.1,
-                n = hex(NEUTRAL_COLOR),
                 l = hex(NEUTRAL_COLOR),
             )
             .unwrap();

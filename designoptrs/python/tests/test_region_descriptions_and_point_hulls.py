@@ -30,11 +30,13 @@ class RegionDescriptionBehavior(unittest.TestCase):
         self.assertEqual(described["kind"], "box")
         self.assertTrue(described["complete"])
         self.assertIsNone(described["status"])
+        assert described["boundary"] is not None and described["bounds"] is not None
         np.testing.assert_allclose(described["boundary"], [[0.25, 0.25], [0.75, 0.75]])
         np.testing.assert_allclose(described["bounds"], described["boundary"])
         triangle = lower_left_triangle()
         convex = describe_geometry(triangle)
         self.assertEqual(convex["kind"], "convex")
+        assert convex["boundary"] is not None
         np.testing.assert_allclose(convex["boundary"], [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]], atol=1e-12)
         limited = describe_geometry(triangle, geometry={"maximum_combinations": 1})
         self.assertFalse(limited["complete"])

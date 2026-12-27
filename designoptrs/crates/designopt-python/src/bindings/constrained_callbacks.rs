@@ -950,7 +950,7 @@ fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIt
             .map(super::scalars::checked_extract)
             .transpose()?,
         step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
-        // A supplied tableau (for example from `solve_linear_program` with `retain_tableau`) is kept.
+        // A supplied tableau (for example from `simplex` with `retain_tableau`) is kept.
         tableau: omissible(dictionary, "tableau")?
             .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
             .transpose()?,

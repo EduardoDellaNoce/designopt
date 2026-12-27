@@ -70,7 +70,6 @@ fn iteration_to_python<'py>(
     record: &ConstrainedPatternSearchIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = point_records::record(py, record, &["constraints", "poll_evaluations"])?;
-    item.del_item("n_reused_values")?;
     item.set_item(
         "constraints",
         PyConstraintResiduals {
@@ -134,10 +133,11 @@ pub(super) fn result_to_python<'py>(
 /// - `constraints(point)`: returns ConstraintResiduals; the tolerance vectors set the residual lengths.
 /// - `options`: `search` (the `pattern_search` options; `search["max_evaluations"]` counts objective and
 ///   constraint rows together) and `skip_ruled_out_constraints` (default False).
+///   With `search["reuse_poll_values"]`, only complete objective and constraint pairs can be reused.
 /// - `progress(iteration)`: receives a copy of each poll iteration; True requests a stop.
 /// - `vectorized`: when True, both callbacks receive a 2-D array of design rows; `objective` returns one value
-///   per row and `constraints` returns one ConstraintResiduals per row. Only a complete poll is one call per
-///   callback; the first-improvement poll passes one row per call.
+///   per row and `constraints` returns one ConstraintResiduals per row. A complete poll batches new rows.
+///   A first-improvement poll passes one row per call.
 ///
 /// The objective is evaluated before the residuals; when the residual call is then denied, the objective
 /// rows stay counted. Returns a dict with the kept objective values and signed residuals (from the kept

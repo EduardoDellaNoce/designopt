@@ -672,6 +672,8 @@ def _bayesian_progress_frame(
     # between frames with and without tick labels.
     for labeled in (axis, acquisition_axis):
         labeled.yaxis.set_label_coords(-0.14, 0.5)
+        # A shared exponent belongs above the ticks, clear of the legend and panel title.
+        labeled.yaxis.get_offset_text().set(x=-0.035, ha="right", fontsize=text_size("panel_title"))
     acquisition_axis.set_title(
         panel_title,
         loc="left",
@@ -1147,11 +1149,9 @@ def plot_bayesian_progress_1d(
                 )
                 # A supplied acquisition without a zero test can be zero everywhere.
                 acquisition_axis.set_ylim(0.0, 1.05 * top or 1.0)
-                # Plain decimals without an offset text, one decimal count on the axis.
+                # Large scores need a shared power of ten to fit the left margin.
                 acquisition_axis.yaxis.set_major_locator(tick_locator(3))
-                formatter = ExactDecimalFormatter(useOffset=False)
-                formatter.set_scientific(False)
-                acquisition_axis.yaxis.set_major_formatter(formatter)
+                acquisition_axis.yaxis.set_major_formatter(ExactDecimalFormatter(useOffset=False))
             finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)
 

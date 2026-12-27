@@ -15,9 +15,7 @@ use designopt_point::nonlinear_branch_and_bound::{
 use designopt_point::outer_approximation::{
     OuterApproximationOptions, outer_approximation_with_callbacks,
 };
-use designopt_point::programming::{
-    LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
-};
+use designopt_point::programming::{LinearProgram, ProgramBounds, SimplexOptions, simplex};
 use designopt_point::spatial_branch_and_bound::{
     SpatialBranchAndBoundOptions, spatial_branch_and_bound_with_callbacks,
 };
@@ -115,7 +113,7 @@ fn warm_start_matches_designoptpy() -> Result<()> {
     model.constant = 1.;
     model.constraints.equality_matrix = array![[1., 1.]];
     model.constraints.equality_rhs = array![4.];
-    let parent = solve_linear_program(&model, &SimplexOptions::default())?;
+    let parent = simplex(&model, &SimplexOptions::default())?;
     let basis = parent.basis.unwrap();
     model.bounds.lower[1] = 2.;
     for case in cases(include_str!(
@@ -130,7 +128,7 @@ fn warm_start_matches_designoptpy() -> Result<()> {
             max_iterations: case["max_iterations"].as_u64().unwrap() as usize,
             ..Default::default()
         };
-        let result = solve_linear_program(&model, &options)?;
+        let result = simplex(&model, &options)?;
         outcome(
             &case,
             result.status,

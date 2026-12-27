@@ -32,6 +32,8 @@ pub const STACK_TOLERANCE: f64 = 0.005;
 
 /// Largest number of named ring groups in one panel outside SaDE.
 const HIGHLIGHT_NAMES: usize = 4;
+/// The highlighted donor and trial share one coordinate on a mixed projection.
+const DONOR_GUIDE: &str = "donor to trial";
 /// Largest central spread of the designs, as a fraction of the display range of a variable, that
 /// zooms the variable in a static view: one third, so a population that fills a third of a
 /// panel or less gets the panel.
@@ -48,7 +50,8 @@ const MAX_PANELS: usize = 64;
 /// Footnote of the differential-evolution views: the rule of binomial recombination, which the
 /// recombination panel shows only as a displacement from target to trial.
 const RECOMBINATION_NOTE: &str = "recombination: each trial coordinate comes from the donor vector or from the target; at least one comes from the donor vector";
-const STACK_FOOTNOTE: &str = "stack counts: n ... here = n designs within 0.5 % of the axis range (or of the bound range, if shorter) of the most crowded point, in both coordinates";
+const STACK_FOOTNOTE: &str =
+    "Stacks group designs within 0.5 % of each axis range or bound range, whichever is shorter.";
 /// Footnote of the differential-evolution views that states the donor rule. The projection onto
 /// the bounds can change the length and the direction of the step, so the step arrow, which ends
 /// at the recorded donor vector, is not always F times the difference.
@@ -524,7 +527,7 @@ pub struct StageHighlight {
     pub rings: Vec<HighlightRing>,
 }
 
-/// Count of the designs stacked on the most crowded point of a panel.
+/// Count of the designs stacked at one position in a panel.
 #[derive(Debug, Clone)]
 pub struct StackNote {
     /// Note text, such as `74 kept, 26 discarded here`.
@@ -561,8 +564,9 @@ pub struct StagePanel {
     pub arrows: Vec<StageArrows>,
     /// Rings and links of the highlighted decision.
     pub highlight: StageHighlight,
-    /// Stack count of the most crowded point, or `None` (panels without one, or no stack).
-    pub stack_note: Option<StackNote>,
+    /// Counts of disjoint stacks in order of decreasing neighborhood size.
+    /// A stack needs at least three designs and at least 5% of the counted rows.
+    pub stack_notes: Vec<StackNote>,
     /// Legend entries: marker layers, then connectors, then ring roles. Only the stage panels of
     /// the first pair have a legend. For particle swarm, the first panel holds the legend of the
     /// whole figure, which the drawing places above all panels.
@@ -624,6 +628,8 @@ pub struct PopulationStageData {
 /// whose trial was accepted, the first couple that crossed over, or the particle with the largest
 /// velocity.
 ///
+/// The differential evolution title identifies the source of each highlighted trial coordinate
+/// from the retained mask. Equal donor and target values alone cannot establish the source.
 /// Adaptive differential evolution uses the recorded strategy to select active sources,
 /// the step base and the difference pairs. The title numbers members from one. The trial
 /// panel keeps the donor ring and omits the target-to-trial link for current-to-rand.
@@ -637,8 +643,8 @@ pub struct PopulationStageData {
 /// connector lines would hide the markers, so a panel joins the designs of at most
 /// [`MAX_CONNECTED_GROUPS`] decisions, evenly spaced by index; the markers still show every
 /// design, and a footnote says how many decisions are joined. A converged population sits on one
-/// point and draws as one dot, so a stack note counts the designs within [`STACK_TOLERANCE`] of
-/// the bound range of the most crowded point.
+/// point and draws as one dot. Stack notes count designs within [`STACK_TOLERANCE`] of the
+/// smaller of the axis and bound ranges. Each design contributes to one stack at most.
 ///
 /// Inputs:
 /// - `history`: bounds (at least two variables, finite, `lower <= upper`), the retained
@@ -1276,7 +1282,7 @@ fn genetic_algorithm_panels<'a>(
     selection_panel.stacks = vec![("members", all_rows(current))];
     selection_panel.extras = vec![
         ("highlighted parents", LegendSymbol::Ring(RingRole::Member)),
-        ("highlighted links", LegendSymbol::Links { dashed: false }),
+        ("selected couple", LegendSymbol::Links { dashed: false }),
     ];
 
     let mut crossover_panel = PanelContent::new();
@@ -1285,7 +1291,7 @@ fn genetic_algorithm_panels<'a>(
     crossover_panel.layer(
         "child",
         masked(offspring, is_offspring, true),
-        styles::star(2.0, 1.0),
+        styles::star(4.0, 1.0),
     );
     crossover_panel
         .connectors
@@ -1304,10 +1310,14 @@ fn genetic_algorithm_panels<'a>(
         .enumerate()
         .map(|(k, &r)| (row(offspring, r), format!("child {}", k + 1)))
         .collect();
-    crossover_panel.extras = vec![(
-        "children of the highlighted couple",
-        LegendSymbol::Ring(RingRole::Child),
-    )];
+    crossover_panel.stacks = vec![
+        ("members", all_rows(current)),
+        ("children", masked(offspring, is_offspring, true)),
+    ];
+    crossover_panel.extras = vec![
+        ("highlighted children", LegendSymbol::Ring(RingRole::Child)),
+        ("parents to children", LegendSymbol::Links { dashed: false }),
+    ];
 
     let mut mutation_panel = PanelContent::new();
     mutation_panel.layer(
@@ -1323,7 +1333,7 @@ fn genetic_algorithm_panels<'a>(
     mutation_panel.layer(
         "child",
         masked(offspring, is_offspring, true),
-        styles::star(2.0, 1.0),
+        styles::star(4.0, 1.0),
     );
     mutation_panel.layer("mutated candidate", all_rows(mutated), styles::candidate());
     mutation_panel
@@ -1336,12 +1346,27 @@ fn genetic_algorithm_panels<'a>(
     mutation_panel.rings = children
         .iter()
         .enumerate()
-        .map(|(k, &r)| (row(mutated, r), format!("candidate {}", k + 1)))
+        .map(|(k, &r)| {
+            let note = if offspring.row(r) == mutated.row(r) {
+                " (unchanged)"
+            } else {
+                ""
+            };
+            (row(mutated, r), format!("candidate {}{note}", k + 1))
+        })
         .collect();
-    mutation_panel.extras = vec![(
-        "candidates of the highlighted couple",
-        LegendSymbol::Ring(RingRole::Candidate),
-    )];
+    mutation_panel.stacks = vec![
+        ("members", all_rows(current)),
+        ("children", masked(offspring, is_offspring, true)),
+        ("candidates", all_rows(mutated)),
+    ];
+    mutation_panel.extras = vec![
+        (
+            "highlighted candidates",
+            LegendSymbol::Ring(RingRole::Candidate),
+        ),
+        ("child to candidate", LegendSymbol::Links { dashed: false }),
+    ];
 
     let new = use_new.iter().filter(|&&a| a).count();
     let mut survivor_panel = PanelContent::new();
@@ -1399,10 +1424,14 @@ fn genetic_algorithm_panels<'a>(
         .collect();
     survivor_panel.extras = vec![
         (
-            "candidates of the highlighted couple",
+            "highlighted candidates",
             LegendSymbol::Ring(RingRole::Candidate),
         ),
         ("competing members", LegendSymbol::Ring(RingRole::Member)),
+        (
+            "candidate to competitor",
+            LegendSymbol::Links { dashed: false },
+        ),
     ];
     vec![
         selection_panel,
@@ -1808,53 +1837,71 @@ fn project(design: &ArrayView1<'_, f64>, [a, b]: [usize; 2]) -> [f64; 2] {
     [design[a], design[b]]
 }
 
-/// Return the stack note of named, projected design groups, or `None`.
-///
-/// Inputs: groups of projected positions, and the ranges of the two plotted coordinates (the bound
-/// ranges, or the shown axis ranges where a zoom makes them smaller).
-/// The tolerance of each coordinate is `max(STACK_TOLERANCE * range, smallest positive normal)`.
-/// For each design, the neighbors are the designs within the tolerance in both coordinates,
-/// itself included; the first design with the most neighbors marks the stack. Output: `None`
-/// when that count is below `max(3, 0.05 * total)`; otherwise the note
-/// `"<count> <name>, <count> <name> here"` (groups without a design at the stack left out) at
-/// the mean of the stacked designs. Nonfinite positions never count.
-fn stack_note(groups: &[(&str, Vec<[f64; 2]>)], ranges: [f64; 2]) -> Option<StackNote> {
-    let stacked: Vec<[f64; 2]> = groups.iter().flat_map(|(_, p)| p.iter().copied()).collect();
-    if stacked.is_empty() {
-        return None;
-    }
+/// Count disjoint neighborhoods in the panel projection. The densest ones take priority.
+/// Ties keep input order. A stack requires at least three designs and five percent of the rows.
+fn stack_notes(groups: &[(&str, Vec<[f64; 2]>)], ranges: [f64; 2]) -> Vec<StackNote> {
+    let stacked: Vec<_> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, (_, points))| points.iter().map(move |p| (group, p)))
+        .collect();
     let tolerance = ranges.map(|r| (STACK_TOLERANCE * r).max(f64::MIN_POSITIVE));
     let near = |p: &[f64; 2], q: &[f64; 2]| {
         (p[0] - q[0]).abs() <= tolerance[0] && (p[1] - q[1]).abs() <= tolerance[1]
     };
-    let mut best = (0usize, 0usize);
-    for (i, p) in stacked.iter().enumerate() {
-        let count = stacked.iter().filter(|q| near(q, p)).count();
-        if count > best.1 {
-            best = (i, count);
-        }
-    }
-    if (best.1 as f64) < f64::max(3.0, 0.05 * stacked.len() as f64) {
-        return None;
-    }
-    let center = stacked[best.0];
-    let parts: Vec<String> = groups
+    let threshold = 3.max(stacked.len().div_ceil(20));
+    let mut centers: Vec<_> = stacked
         .iter()
-        .filter_map(|(name, points)| {
-            let count = points.iter().filter(|p| near(p, &center)).count();
-            (count > 0).then(|| format!("{count} {name}"))
+        .enumerate()
+        .filter_map(|(i, (_, p))| {
+            let count = stacked.iter().filter(|(_, q)| near(q, p)).count();
+            (count >= threshold).then_some((i, count))
         })
         .collect();
-    let members: Vec<&[f64; 2]> = stacked.iter().filter(|p| near(p, &center)).collect();
-    let count = members.len() as f64;
-    let at = [
-        members.iter().map(|p| p[0]).sum::<f64>() / count,
-        members.iter().map(|p| p[1]).sum::<f64>() / count,
-    ];
-    Some(StackNote {
-        text: format!("{} here", parts.join(", ")),
-        at,
-    })
+    centers.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    let mut available = vec![true; stacked.len()];
+    let mut notes = Vec::new();
+    for (i, _) in centers {
+        if !available[i] {
+            continue;
+        }
+        let members: Vec<_> = stacked
+            .iter()
+            .enumerate()
+            .filter(|(j, (_, p))| available[*j] && near(p, stacked[i].1))
+            .collect();
+        if members.len() < threshold {
+            continue;
+        }
+        let mut counts = vec![0; groups.len()];
+        let mut at = [0.0; 2];
+        let count = members.len() as f64;
+        for (j, &(group, point)) in members {
+            available[j] = false;
+            counts[group] += 1;
+            for k in 0..2 {
+                at[k] += point[k] / count;
+            }
+        }
+        let parts: Vec<_> = groups
+            .iter()
+            .zip(counts)
+            .filter(|(_, n)| *n > 0)
+            .map(|((name, _), n)| {
+                let name = match (n, *name) {
+                    (1, "children") => "child",
+                    (1, word) => word.strip_suffix('s').unwrap_or(word),
+                    _ => name,
+                };
+                format!("{n} {name}")
+            })
+            .collect();
+        notes.push(StackNote {
+            text: format!("{} here", parts.join(", ")),
+            at,
+        });
+    }
+    notes
 }
 
 /// Name the rings of one panel from their decision names, with axis `spans` of the panel.
@@ -2400,6 +2447,25 @@ pub(crate) fn build(
         )
     });
     let contents = record_panels(record, adaptive, has_sade);
+    // The donor guide completes the two sides of the crossover rectangle only
+    // when the recorded choices differ on the displayed axes.
+    let donor_guide = |pair: [usize; 2]| {
+        let PopulationStageRecord::DifferentialEvolution {
+            donor_coordinates: Some(mask),
+            donor_vectors,
+            trial_vectors,
+            accepted,
+            ..
+        } = record
+        else {
+            return None;
+        };
+        let t = traced_target(accepted);
+        let donor = project(&donor_vectors.row(t), pair);
+        let trial = project(&trial_vectors.row(t), pair);
+        (mask[(t, pair[0])] != mask[(t, pair[1])] && donor != trial).then_some([donor, trial])
+    };
+    let has_guide = pairs.iter().any(|&pair| donor_guide(pair).is_some());
     let headings = if adaptive {
         &[
             "1. donor selection",
@@ -2455,6 +2521,10 @@ pub(crate) fn build(
                     for (i, layer) in layers.iter().enumerate() {
                         let (text, present) = match content.counts {
                             Some(counts) => (format!("{}: {}", layer.role, counts[i]), true),
+                            None if layer.role == "mutated candidate" => (
+                                "candidate (on star if unchanged)".into(),
+                                layer.points.iter().any(finite_point),
+                            ),
                             None => (layer.role.clone(), layer.points.iter().any(finite_point)),
                         };
                         legend.push(StageLegendEntry { text, present });
@@ -2497,6 +2567,16 @@ pub(crate) fn build(
                         });
                         symbols.push(*symbol);
                     }
+                    if stage == PopulationStage::DifferentialEvolution
+                        && stage_index == 2
+                        && (animated || has_guide)
+                    {
+                        legend.push(StageLegendEntry {
+                            text: DONOR_GUIDE.into(),
+                            present: has_guide,
+                        });
+                        symbols.push(LegendSymbol::Links { dashed: true });
+                    }
                 }
             }
             // The stack notes are counted once the axis limits are final (after a zoom).
@@ -2525,6 +2605,15 @@ pub(crate) fn build(
                             .map(|line| line.iter().map(|r| project(r, pair)).collect())
                             .collect(),
                     })
+                    .chain(
+                        donor_guide(pair)
+                            .filter(|_| stage_index == 2)
+                            .map(|points| StageConnectors {
+                                role: DONOR_GUIDE.into(),
+                                dashed: true,
+                                polylines: vec![points.to_vec()],
+                            }),
+                    )
                     .collect(),
                 arrows: content
                     .arrows
@@ -2569,7 +2658,7 @@ pub(crate) fn build(
                         })
                         .collect(),
                 },
-                stack_note: None,
+                stack_notes: Vec::new(),
                 legend,
                 x_limits: limits[a],
                 y_limits: limits[b],
@@ -2629,9 +2718,9 @@ pub(crate) fn build(
             ranges[a].min(panel.x_limits.1 - panel.x_limits.0),
             ranges[b].min(panel.y_limits.1 - panel.y_limits.0),
         ];
-        panel.stack_note = stack_note(groups, shown);
+        panel.stack_notes = stack_notes(groups, shown);
     }
-    let footnote = (animated || panels.iter().any(|p| p.stack_note.is_some()))
+    let footnote = (animated || panels.iter().any(|p| !p.stack_notes.is_empty()))
         .then(|| STACK_FOOTNOTE.to_string());
     // Ring names are placed in the final panel geometry: groups use the shown axis spans.
     for (panel, names) in panels.iter_mut().zip(&ring_names) {

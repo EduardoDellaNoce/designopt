@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 import numpy as np
 
 from designoptrs import Scene3d, diagnostic_svg, history_svg, history_xy_svg, truss_diagnostic_svg
+from designoptrs.contracts import HistoryLineName, Series2d
 
 SVG = "{http://www.w3.org/2000/svg}svg"
 
@@ -28,9 +29,9 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "x_linear_threshold needs x_scale symlog"):
             history_svg(values, axes={"x_linear_threshold": 1.0})
         with self.assertRaisesRegex(ValueError, "x_scale must be linear, log, or symlog"):
-            history_svg(values, axes={"x_scale": "logarithmic"})
+            history_svg(values, axes={"x_scale": "logarithmic"})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown figure option: y_scale"):
-            history_svg(values, figure={"y_scale": "log"})  # type: ignore[typeddict-unknown-key]
+            history_svg(values, figure={"y_scale": "log"})  # type: ignore[arg-type]
 
     def test_text_sizes_interpreter_and_figure_size_reach_the_svg(self) -> None:
         """The text-size, `interpreter`, and `figure_size` keys of `FigureOptions` reach the SVG."""
@@ -42,28 +43,29 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         self.assertIn("m^3", literal.svg)
         self.assertNotIn("baseline-shift", literal.svg)
         physical = ElementTree.fromstring(
-            history_svg(values, figure={"figure_size": [4.0, 3.0], "figure_size_units": "in"}).svg)
+            history_svg(values, figure={"figure_size": (4.0, 3.0), "figure_size_units": "in"}).svg)
         # A physical size converts at 100 pixels per inch.
         self.assertEqual((float(physical.attrib["width"]), float(physical.attrib["height"])), (400.0, 300.0))
         with self.assertRaisesRegex(ValueError, "interpreter must be tex or none"):
-            history_svg(values, figure={"interpreter": "latex"})
+            history_svg(values, figure={"interpreter": "latex"})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "font sizes must be finite and positive"):
             history_svg(values, figure={"legend_font_size": 0.0})
         with self.assertRaisesRegex(ValueError, "figure_size cannot be combined with width or height"):
-            history_svg(values, figure={"figure_size": [400.0, 300.0], "width": 400})
+            history_svg(values, figure={"figure_size": (400.0, 300.0), "width": 400})
         with self.assertRaisesRegex(ValueError, "figure_size_units needs figure_size"):
             history_svg(values, figure={"figure_size_units": "cm"})
 
     def test_history_lines_take_the_designoptpy_names(self) -> None:
         """history_xy_svg draws the "line", "stairs", and "stem" styles, and the former names raise ValueError."""
         coordinates, values = [0.0, 1.0, 2.0], [3.0, float("nan"), 1.0]
-        for line in ["line", "stairs", "stem"]:
+        styles: list[HistoryLineName] = ["line", "stairs", "stem"]
+        for line in styles:
             plot = history_xy_svg(coordinates, values, line=line)
             self.assertEqual(ElementTree.fromstring(plot.svg).tag, SVG)
             self.assertEqual((plot.plotted, plot.skipped), (2, 1))
         for old in ["straight", "step"]:
             with self.assertRaisesRegex(ValueError, "history line must be line, stairs, or stem"):
-                history_xy_svg(coordinates, values, line=old)
+                history_xy_svg(coordinates, values, line=old)  # type: ignore[arg-type]
 
     def test_truss_figure_takes_renamed_fields_and_layer_styles(self) -> None:
         """The truss figure takes its keywords and nested layer and label styles, and rejects unknown keys."""
@@ -73,6 +75,7 @@ class NativeFigureOptionBehavior(unittest.TestCase):
             element_response=[5.0, float("nan")], node_displacements=np.zeros((3, 2)))
         self.assertEqual((plot.plotted, plot.skipped), (1, 1))
         styled = truss_diagnostic_svg(nodes, members, style={
+            "show_node_numbers": True,
             "show_bar_numbers": True, "minimum_linewidth": 1.0, "maximum_linewidth": 4.0,
             "truss_options": {"linestyle": "dashed"},
             "undeformed_options": {"color": [255, 0, 0], "linestyle": "dotted", "linewidth": None},
@@ -88,26 +91,28 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         self.assertNotRegex(dashed.svg, core)
         self.assertIn("stroke-dasharray", dashed.svg)
         with self.assertRaisesRegex(ValueError, "compression_style must be hollow, dashed, or solid"):
-            truss_diagnostic_svg(nodes, members, style={"compression_style": "--"})  # type: ignore[typeddict-item]
+            truss_diagnostic_svg(nodes, members, style={"compression_style": "--"})  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             truss_diagnostic_svg(nodes, members, areas=[1.0, 2.0])  # type: ignore[call-arg]
         with self.assertRaisesRegex(ValueError, "unknown truss plot option: member_numbers"):
-            truss_diagnostic_svg(nodes, members, style={"member_numbers": True})  # type: ignore[typeddict-unknown-key]
+            truss_diagnostic_svg(nodes, members, style={"member_numbers": True})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown truss line option: width"):
-            truss_diagnostic_svg(nodes, members, style={"truss_options": {"width": 2.0}})  # type: ignore[typeddict-unknown-key]
+            truss_diagnostic_svg(nodes, members, style={"truss_options": {"width": 2.0}})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown truss label option: size"):
-            truss_diagnostic_svg(nodes, members, style={"bar_number_options": {"size": 2.0}})  # type: ignore[typeddict-unknown-key]
+            truss_diagnostic_svg(nodes, members, style={"bar_number_options": {"size": 2.0}})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "line pattern must be solid, dashed, or dotted"):
-            truss_diagnostic_svg(nodes, members, style={"deformed_options": {"linestyle": "--"}})  # type: ignore[typeddict-item]
+            truss_diagnostic_svg(nodes, members, style={"deformed_options": {"linestyle": "--"}})  # type: ignore[arg-type]
 
     def test_legend_columns_note_bar_camera_and_key_room_reach_the_svg(self) -> None:
         """The legend columns, note, bar style, `z_axis_left`, and truss key room change the figure."""
-        series = [{"points": [[0.0, float(k)], [1.0, float(k) + 1.0]], "label": f"series {k}"} for k in range(3)]
-        rows = diagnostic_svg(series, axes={"legend_columns": 1})  # type: ignore[arg-type]
-        self.assertNotEqual(rows.svg, diagnostic_svg(series).svg)  # type: ignore[arg-type]
+        series: list[Series2d] = [
+            {"points": [[0.0, float(k)], [1.0, float(k) + 1.0]], "label": f"series {k}"} for k in range(3)
+        ]
+        rows = diagnostic_svg(series, axes={"legend_columns": 1})
+        self.assertNotEqual(rows.svg, diagnostic_svg(series).svg)
         with self.assertRaisesRegex(ValueError, "legend_columns must be at least 1"):
-            diagnostic_svg(series, axes={"legend_columns": 0})  # type: ignore[arg-type]
-        self.assertIn("rule of the figure", diagnostic_svg(series, note="rule of the figure").svg)  # type: ignore[arg-type]
+            diagnostic_svg(series, axes={"legend_columns": 0})
+        self.assertIn("rule of the figure", diagnostic_svg(series, note="rule of the figure").svg)
         bar = diagnostic_svg([{"points": [[0.0, 1.0], [2.0, 1.0]], "style": "bar"}])
         self.assertEqual((bar.plotted, bar.skipped), (2, 0))
         scene = Scene3d(points=[{"position": [0.0, 0.0, 0.0]}, {"position": [1.0, 2.0, 3.0]}])

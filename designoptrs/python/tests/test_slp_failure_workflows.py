@@ -6,7 +6,7 @@ import numpy as np
 
 from designoptrs import (
     ConstraintResiduals, LinearProgram, PointBounds, optimize_constrained,
-    solve_linear_program,
+    simplex,
 )
 from designoptrs.contracts import FloatArray, ProgramResult, SimplexOptions
 
@@ -26,7 +26,7 @@ class NativeSlpFailureBehavior(unittest.TestCase):
 
         def fail(program: LinearProgram, options: SimplexOptions) -> ProgramResult:
             """Solve the elastic coefficient model, then inject its independent pivot-limit failure."""
-            inner = solve_linear_program(program, options=options)
+            inner = simplex(program, options=options)
             self.assertTrue(inner["success"], inner["message"])
             inner["status"] = "max_iterations"
             inner["success"] = False

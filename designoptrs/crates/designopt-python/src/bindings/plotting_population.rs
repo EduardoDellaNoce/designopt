@@ -473,15 +473,13 @@ fn panel_to_python<'py>(py: Python<'py>, panel: &StagePanel) -> PyResult<Bound<'
             .map(|step| points_array(py, step)),
     )?;
     highlight.set_item("rings", rings)?;
-    let stack_note = match &panel.stack_note {
-        Some(note) => {
-            let item = PyDict::new(py);
-            item.set_item("text", &note.text)?;
-            item.set_item("at", (note.at[0], note.at[1]))?;
-            Some(item)
-        }
-        None => None,
-    };
+    let stack_notes = PyList::empty(py);
+    for note in &panel.stack_notes {
+        let item = PyDict::new(py);
+        item.set_item("text", &note.text)?;
+        item.set_item("at", (note.at[0], note.at[1]))?;
+        stack_notes.append(item)?;
+    }
     let legend = PyList::empty(py);
     for entry in &panel.legend {
         let item = PyDict::new(py);
@@ -497,7 +495,7 @@ fn panel_to_python<'py>(py: Python<'py>, panel: &StagePanel) -> PyResult<Bound<'
     result.set_item("connectors", connectors)?;
     result.set_item("arrows", arrows)?;
     result.set_item("highlight", highlight)?;
-    result.set_item("stack_note", stack_note)?;
+    result.set_item("stack_notes", stack_notes)?;
     result.set_item("legend", legend)?;
     result.set_item("x_limits", panel.x_limits)?;
     result.set_item("y_limits", panel.y_limits)?;

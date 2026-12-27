@@ -293,7 +293,6 @@
       }
      ]
     },
-    "stack_note": null,
     "legend": [
      {
       "text": "population member",
@@ -312,10 +311,11 @@
       "present": true
      },
      {
-      "text": "highlighted links",
+      "text": "selected couple",
       "present": true
      }
-    ]
+    ],
+    "stack_notes": []
    },
    {
     "heading": "2. crossover",
@@ -532,7 +532,6 @@
       }
      ]
     },
-    "stack_note": null,
     "legend": [
      {
       "text": "population member",
@@ -555,10 +554,15 @@
       "present": true
      },
      {
-      "text": "children of the highlighted couple",
+      "text": "highlighted children",
+      "present": true
+     },
+     {
+      "text": "parents to children",
       "present": true
      }
-    ]
+    ],
+    "stack_notes": []
    },
    {
     "heading": "3. mutation",
@@ -708,7 +712,7 @@
         0.7000000000000001
        ],
        "role": "candidate",
-       "name": "candidate 1"
+       "name": "candidate 1 (unchanged)"
       },
       {
        "point": [
@@ -720,7 +724,6 @@
       }
      ]
     },
-    "stack_note": null,
     "legend": [
      {
       "text": "member paired with a child",
@@ -735,7 +738,7 @@
       "present": true
      },
      {
-      "text": "mutated candidate",
+      "text": "candidate (on star if unchanged)",
       "present": true
      },
      {
@@ -743,10 +746,15 @@
       "present": true
      },
      {
-      "text": "candidates of the highlighted couple",
+      "text": "highlighted candidates",
+      "present": true
+     },
+     {
+      "text": "child to candidate",
       "present": true
      }
-    ]
+    ],
+    "stack_notes": []
    },
    {
     "heading": "4. survivor selection",
@@ -881,7 +889,6 @@
       }
      ]
     },
-    "stack_note": null,
     "legend": [
      {
       "text": "member kept: 3",
@@ -900,14 +907,19 @@
       "present": true
      },
      {
-      "text": "candidates of the highlighted couple",
+      "text": "highlighted candidates",
       "present": true
      },
      {
       "text": "competing members",
       "present": true
+     },
+     {
+      "text": "candidate to competitor",
+      "present": true
      }
-    ]
+    ],
+    "stack_notes": []
    }
   ]
  }

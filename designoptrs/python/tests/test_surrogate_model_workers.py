@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import unittest
-from typing import Any
 
 import numpy as np
 
 from designoptrs import Classifier, Surrogate
+from designoptrs.contracts import (
+    EnsembleTreeOptions, RegressionFactoryOptions, StepwiseLinearOptions, SurrogateFitDiagnostics, SurrogateKind,
+)
 
 
-def _comparable(evidence: dict[str, Any] | None) -> dict[str, Any]:
+def _comparable(evidence: SurrogateFitDiagnostics | None) -> dict[str, object]:
     """Return model evidence without its elapsed time, which differs between any two fits."""
     assert evidence is not None
     return {key: value for key, value in evidence.items() if key != "elapsed_seconds"}
@@ -24,7 +26,7 @@ class NativeModelWorkers(unittest.TestCase):
         rows = np.arange(24.0)
         x = np.column_stack([rows / 23.0, np.sin(rows), np.cos(2.0 * rows)])
         y = np.column_stack([1.0 + 2.0 * x[:, 0] - x[:, 1] + 3.0 * x[:, 0] * x[:, 2], np.sin(3.0 * x[:, 0])])
-        cases: list[tuple[str, dict[str, Any]]] = [
+        cases: list[tuple[SurrogateKind, RegressionFactoryOptions | EnsembleTreeOptions | StepwiseLinearOptions]] = [
             ("regression-factory", {"trials": 4, "folds": 3, "retain_history": True}),
             ("ensemble-tree", {"trees": 8, "seed": 2}),
             ("ensemble-tree", {"trees": 8, "streams": "per-tree", "tree": {"maximum_features": 2}}),
@@ -32,7 +34,9 @@ class NativeModelWorkers(unittest.TestCase):
         ]
         for kind, options in cases:
             serial = Surrogate(kind, options=options)
-            parallel = Surrogate(kind, options={**options, "workers": 3})
+            parallel_options = options.copy()
+            parallel_options["workers"] = 3
+            parallel = Surrogate(kind, options=parallel_options)
             serial.fit(x, y)
             parallel.fit(x, y)
             np.testing.assert_array_equal(parallel.predict(x).mean, serial.predict(x).mean)

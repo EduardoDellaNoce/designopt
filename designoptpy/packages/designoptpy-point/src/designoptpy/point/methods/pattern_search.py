@@ -120,7 +120,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Largest number of polls, at least 0.
     max_evaluations : int, default=10000
         Largest number of objective rows (evaluated designs), at least 1. The start design
-        counts. A poll is cut to the remaining rows.
+        counts. Reused observations cost no rows.
     initial_mesh_size : float, default=0.1
         Mesh size of the first poll, as a fraction of each bound width. Finite and positive.
     mesh_expansion : float, default=2.0
@@ -140,7 +140,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
         other without ``objective_tolerance``. Tradeoff: a complete poll costs more rows per
         poll. Neither policy leads to a better basin in general.
     batch_poll : bool, default=False
-        True evaluates the whole poll in one callback batch instead of one call per row. It
+        True evaluates all new rows of a poll in one callback batch. It
         requires ``complete_poll=True``, because a first-improvement poll stops early. It suits
         a vectorized or parallel model. A deterministic model gives the same values, accepted
         rows, and row counts. Tradeoff: ``counts`` report fewer batches, and an
@@ -159,6 +159,12 @@ class PatternSearchOptions(ImmutableArrayRecord):
         MADS uses the level updates in the module docstring.
     constraint_handling : {"current", "progressive-barrier"}, default="current"
         Feasibility-first ranking or separate feasible and infeasible poll centers.
+    reuse_poll_values : bool, default=False
+        True stores the objective and constraint values of each design for this run.
+        A bitwise identical design reuses the pair. For example, clipping can give
+        the same point at a bound in several polls. This saves callback rows and can
+        change budget stops. It costs memory and skips new samples of noisy or stateful
+        callbacks. Use it only for deterministic callbacks with independent rows.
 
     Raises
     ------
@@ -183,6 +189,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
     poll: str = "coordinate"
     constraint_handling: str = "current"
+    reuse_poll_values: bool = False
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -210,6 +217,8 @@ class PatternSearchOptions(ImmutableArrayRecord):
             raise TypeError("complete_poll, batch_poll, and randomize_poll must be booleans.")
         if self.batch_poll and not self.complete_poll:
             raise ValueError("batch_poll requires complete_poll=True.")
+        if not isinstance(self.reuse_poll_values, bool):
+            raise TypeError("reuse_poll_values must be a bool.")
         object.__setattr__(
             self,
             "poll",
@@ -241,8 +250,8 @@ class PatternSearchIteration(IterationRecord):
     mesh_size : float
         Mesh size of this poll, before the update that follows it.
     poll_points : FloatArray
-        Evaluated poll points in poll order, shape (n_evaluated, n_variables). A first-improvement
-        poll or a budget stop can leave points unevaluated; they do not appear.
+        Points with new or reused values in poll order, shape (n_evaluated, n_variables).
+        A first-improvement poll or a budget stop can leave points out.
     poll_objectives : FloatArray
         Objective value of each row of ``poll_points``.
     poll_violations : FloatArray
@@ -257,6 +266,8 @@ class PatternSearchIteration(IterationRecord):
         Barrier limit after the poll, infinity while unbounded. None without a barrier.
     infeasible_point : FloatArray | None
         Infeasible barrier incumbent after the poll, shape (n_variables,), if available.
+    n_reused_values : int
+        Number of rows of ``poll_points`` that reused an observation without callbacks.
     """
 
     mesh_size: float
@@ -267,6 +278,7 @@ class PatternSearchIteration(IterationRecord):
     frame_size: float
     h_max: float | None = None
     infeasible_point: FloatArray | None = None
+    n_reused_values: int = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -330,6 +342,9 @@ def pattern_search(
     start = problem.initial_design[0].copy()
     values, constraints = evaluator.values_and_constraints(start)
     initial = _observation(start, float(values[0]), constraints)
+    known: dict[bytes, tuple[float, ConstraintValues]] = {}
+    if options.reuse_poll_values:
+        known[start.tobytes()] = (initial.objective, initial.constraints)
     current = initial
     barrier = _Barrier(initial) if options.constraint_handling == "progressive-barrier" else None
     # Keep the original coordinate method's termination rules for its existing callers.
@@ -387,18 +402,38 @@ def pattern_search(
             break
         if options.randomize_poll:
             poll_points = poll_points[generator.permutation(len(poll_points))]
-        poll_complete = len(poll_points) <= remaining
-        poll_points = poll_points[:remaining]
+        # A poll contains distinct rows. Only the first missing row beyond the
+        # budget cuts the poll short. Earlier repeats keep their poll positions.
+        if options.reuse_poll_values:
+            missing = [i for i, point in enumerate(poll_points) if point.tobytes() not in known]
+            poll_complete = len(missing) <= remaining
+            if not poll_complete:
+                poll_points = poll_points[: missing[remaining]]
+            new_points = poll_points[missing[:remaining]] if options.batch_poll else None
+        else:
+            poll_complete = len(poll_points) <= remaining
+            poll_points = poll_points[:remaining]
+            new_points = poll_points if options.batch_poll else None
         trials: list[_Observation] = []
         best: _Observation | None = None
-        batch = evaluator.values_and_constraints(poll_points) if options.batch_poll else None
+        batch = None
+        if new_points is not None and len(new_points):
+            batch = evaluator.values_and_constraints(new_points)
+        reused = 0
         for index, point in enumerate(poll_points):
-            if batch is None:
-                values, constraints = evaluator.values_and_constraints(point)
-                objective = float(values[0])
+            stored = known.get(point.tobytes()) if options.reuse_poll_values else None
+            if stored is not None:
+                objective, constraints = stored
+                reused += 1
             else:
-                objective = float(batch[0][index])
-                constraints = batch[1].row(index)
+                if batch is None:
+                    values, constraints = evaluator.values_and_constraints(point)
+                    objective = float(values[0])
+                else:
+                    objective = float(batch[0][index - reused])
+                    constraints = batch[1].row(index - reused)
+                if options.reuse_poll_values:
+                    known[point.tobytes()] = (objective, constraints)
             candidate = _observation(point, objective, constraints)
             trials.append(candidate)
             if barrier is not None:
@@ -433,6 +468,7 @@ def pattern_search(
                 poll_points=poll_points[: len(trials)],
                 poll_objectives=np.array([row.objective for row in trials]),
                 poll_violations=np.array([row.raw_violation for row in trials]),
+                n_reused_values=reused,
                 accepted=accepted,
             )
         )

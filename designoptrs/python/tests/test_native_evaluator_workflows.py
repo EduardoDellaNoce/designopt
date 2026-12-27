@@ -173,7 +173,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
             return (call, row)
 
         options: CompensationOptions = {
-            "initial_design": [0.0], "additional_starts": [[1.0]], "use_center": False, "use_closest": False,
+            "initial_design": np.array([0.0]), "additional_starts": [np.array([1.0])], "use_center": False, "use_closest": False,
             "do_not_optimize_if_initial_is_valid": False, "batch_start_evaluation": True,
             "maximum_optimizations": 0, "retention": {"designs": True, "evaluations": True},
         }

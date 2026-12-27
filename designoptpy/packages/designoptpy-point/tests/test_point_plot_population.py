@@ -579,6 +579,10 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
     assert_xy_data((plotted.axes[2],), "target_vector", current)
     assert_xy_data((plotted.axes[2],), "recombination_donor", donors)
     assert_xy_data((plotted.axes[2],), "trial_vector", trials)
+    assert any(
+        "Trial $x_1$ from donor, $x_2$ from target" in t.get_text() for t in plotted.figure.texts
+    )
+    assert any(t.get_text() == "donor" for t in plotted.axes[2].texts)
     # Binomial crossover mixes coordinates, so each recorded trial joins its target.
     recombination_lines = next(
         artist for artist in plotted.axes[2].collections if isinstance(artist, LineCollection)
@@ -605,6 +609,31 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
             )
             for segment in segments
         )
+
+
+def test_stage_labels_count_separate_stacks_and_keep_their_own_decisions() -> None:
+    """Two crowded positions must each show the decisions at that location."""
+    result = population_stage_result("genetic_algorithm")
+    record = result.history[-1]
+    current = np.repeat([[-0.7, 0.6], [0.7, -0.6]], 3, axis=0)
+    record = replace(record, starting_population=current, survivor_is_new=np.ones(6, dtype=bool))
+    plotted = plot_population_progress(
+        replace(result, history=(record,), initial_population=current),
+        stage="genetic_algorithm",
+        show_contour=False,
+        animate=False,
+    )
+    assert not isinstance(plotted, AnimationController)
+    for axis, expected in (
+        (plotted.axes[0], "3 members here"),
+        (plotted.axes[3], "3 discarded here"),
+    ):
+        counts = [
+            " ".join(text.get_text().split())
+            for text in axis.texts
+            if text.get_visible() and text.get_gid() == "stage-stack-note"
+        ]
+        assert counts == [expected, expected]
 
 
 def test_differential_evolution_faded_donor_keeps_the_caller_donor_hue() -> None:

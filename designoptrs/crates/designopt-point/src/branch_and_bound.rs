@@ -67,7 +67,7 @@ use serde::Serialize;
 
 use crate::exact_bounds::checked_gaps;
 use crate::programming::{
-    LinearProgram, ProgramBounds, ProgramResult, SimplexBasis, SimplexOptions, solve_linear_program,
+    LinearProgram, ProgramBounds, ProgramResult, SimplexBasis, SimplexOptions, simplex,
 };
 use crate::results::retain_record;
 use crate::{EvaluationCounts, OptimizationStatus};
@@ -441,7 +441,7 @@ fn solve(
         retain_tableau: false,
         ..Default::default()
     };
-    solve_linear_program(program, &options).ok()
+    simplex(program, &options).ok()
 }
 
 /// Minimize a linear objective with integer and continuous variables.

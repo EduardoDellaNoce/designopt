@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use designopt_point::programming::{
-    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
+    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, simplex,
 };
 use ndarray::{Array1, Array2};
 use serde_json::Value;
@@ -87,7 +87,7 @@ fn simplex_candidates_match_the_reference_vectors() {
             numbers(&case["equality_rhs"]),
         )
         .unwrap();
-        let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+        let result = simplex(&program, &SimplexOptions::default()).unwrap();
         let expected = &case["expected"];
         let status = expected["status"].as_str().expect("status");
         assert_eq!(result.status.as_str(), status, "{name}: {result:#?}");

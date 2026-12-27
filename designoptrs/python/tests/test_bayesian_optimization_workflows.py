@@ -182,7 +182,7 @@ class BayesianOptimizationBehavior(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "acquisition_optimizer must return a design vector"):
             bayesian_optimization(
                 parabola, DesignBox([0.0], [1.0]), options=SMALL,
-                acquisition_optimizer=lambda start, bounds, tolerances: "design",  # type: ignore[arg-type, return-value]
+                acquisition_optimizer=lambda start, bounds, tolerances: "design",
             )
 
     def test_modeled_feasibility_records_its_score_kind_and_feasibility_models(self) -> None:

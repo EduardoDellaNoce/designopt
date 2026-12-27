@@ -563,12 +563,15 @@ fn py_trust_region<'py>(
 /// - `objective(point)`: receives a copy of a point and returns a finite real value.
 /// - `options`: `max_iterations` 500, `max_evaluations` 10000, `initial_step` 0.05, `point_tolerance` 1e-7,
 ///   `objective_tolerance` 1e-10, `reflection` 1.0, `expansion` 2.0, `contraction` 0.5, `shrink` 0.5,
+///   `rank_check_interval` 1, `defer_constraint_witness` False,
 ///   `retain_history`, `retain_simplex`, and `retain_trials` True, `retain_evaluations` False,
-///   `history_stride` 1, and `history_limit` None.
+///   `history_stride` 1, and `history_limit` None. A larger positive rank check interval saves work
+///   but can delay a rebuild and change the search path.
 /// - `progress(update)`: receives a copy of each update; True requests a stop.
 /// - `constraints`: returns ConstraintResiduals. The tolerance vectors set the nonempty residual families;
-///   when both are omitted, every row has the tolerance 1e-6. The search compares raw objective values. Each
-///   accepted vertex keeps its own residuals, and the final feasibility uses them without another call.
+///   when both are omitted, every row has the tolerance 1e-6. The search compares raw objective values.
+///   By default each vertex keeps its own residuals. Deferral reserves one row for the returned vertex
+///   and skips trial constraints. This can change budget stops and the verdict of a stateful callback.
 ///
 /// Returns a dict with the best evaluated point, the contraction checks, the counts, the free coordinates,
 /// and the optional history. Raises `ValueError` for tolerances without `constraints`.
@@ -882,6 +885,12 @@ pub(super) fn simplex_options(
                 "expansion" => options.expansion = super::scalars::checked_extract(&value)?,
                 "contraction" => options.contraction = super::scalars::checked_extract(&value)?,
                 "shrink" => options.shrink = super::scalars::checked_extract(&value)?,
+                "rank_check_interval" => {
+                    options.rank_check_interval = super::scalars::checked_extract(&value)?
+                }
+                "defer_constraint_witness" => {
+                    options.defer_constraint_witness = super::scalars::checked_extract(&value)?
+                }
                 "retain_history" => {
                     options.retain_history = super::scalars::checked_extract(&value)?
                 }

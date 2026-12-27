@@ -131,7 +131,7 @@ fn filter_sqp_matches_designoptpy() -> Result<()> {
 /// Require both first-order tests on curved equalities and active inequalities.
 #[test]
 fn published_minima_pass_both_checks() -> Result<()> {
-    for number in [6, 14, 71, 72, 76, 100, 106] {
+    for number in [6, 8, 14, 71, 72, 76, 100, 106] {
         let case = hock_schittkowski(number)?;
         let problem = &case.problem;
         let mut rows = |x: ArrayView1<'_, f64>| problem.evaluate_constraints(x);
@@ -149,6 +149,13 @@ fn published_minima_pass_both_checks() -> Result<()> {
             result.success,
             "HS{number} after {} trials at {:?}: {:?} {}",
             result.n_iterations, result.point, result.status, result.message
+        );
+        // HS8 has a constant objective even far from either equality.
+        assert!(
+            problem
+                .evaluate_constraints(result.point.view())?
+                .violation()
+                <= 1e-6
         );
         assert!((result.objective_value.unwrap() - case.value).abs() <= 1e-6);
         assert!(

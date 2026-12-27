@@ -59,7 +59,10 @@ What a run prints, saves, and shows: a call of :func:`run`, and also direct exec
 the lesson, the swarm stability line, one table row per method, the objective rows of each
 search, and the elapsed time. It records the console output, two figures, and ``Results.json``
 in a new ``RESULTS/point_population_search/<timestamp>`` folder below the current folder.
-``search_paths.png`` shows the best design of each generation on the objective contours;
+``search_paths.png`` compares the best designs on the objective contours.
+Each detail panel scales the axes independently. Use the overview to compare distances and angles.
+The start is the best initial member.
+Arrows show the direction of long steps. The final marker shows the returned design.
 ``objective_error.png`` shows ``|f - f*|`` over the iterations. Then it shows the figures and
 waits until their windows close. ``results_folder=None``, or the script option ``--no-save``,
 writes no file. ``show_figures=False``, or ``--no-show``, shows no window.
@@ -85,6 +88,7 @@ import argparse
 import time
 from collections.abc import Sequence
 from contextlib import nullcontext
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -165,6 +169,127 @@ def _fraction(value: float, name: str) -> float:
     if not 0.0 <= real <= 1.0:
         raise ValueError(f"{name} must lie in [0, 1].")
     return real
+
+
+def _add_path_details(figure: Figure, result: PointLessonResult) -> None:
+    """Keep the contour overview and draw each run separately at its own scale."""
+    from matplotlib.lines import Line2D
+
+    from designoptpy.core.plotting import NEUTRAL_COLOR, darker_color, is_light_color, item_color
+    from designoptpy.point.plotting.base import FIELD_LINE_COLOR
+
+    figure.set_size_inches(2 * figure.get_figwidth(), 2 * figure.get_figheight())
+    grid = figure.add_gridspec(3, 2, height_ratios=(0.05, 1, 1))
+    overview = figure.axes[0]
+    overview.set_subplotspec(grid[2])
+    figure.suptitle("Best design at each iteration")
+    # Keep the contour map readable when several paths end at the same minimum.
+    for line in overview.lines:
+        if (line.get_gid() or "").startswith("search-path-"):
+            line.set_marker("None")
+            line.set_linewidth(1.0)
+    starts = np.stack([s.run.path[0] for s in result.summaries])
+    ends = np.stack([s.run.point for s in result.summaries])
+    # The seed determines which methods, if any, share the same initial best member.
+    shared = [
+        summary.run.method
+        for summary, start in zip(result.summaries, starts, strict=True)
+        if np.count_nonzero(np.all(starts == start, axis=1)) > 1
+    ]
+    note = (
+        "See the detail panels for short or overlapping paths. Each detail axis has its own scale."
+    )
+    if len(shared) == 3:
+        note += "\nAll three methods start at the same design."
+    elif len(shared) == 2:
+        note += f"\n{shared[0]} and {shared[1]} start at the same design."
+    subtitle = figure.add_subplot(grid[0, :])
+    subtitle.set_axis_off()
+    subtitle.text(0.5, 0.5, note, ha="center", va="center", color=NEUTRAL_COLOR, linespacing=1.5)
+    for positions, marker, label in ((starts, "s", "start"), (ends, "D", "final design")):
+        overview.plot(
+            positions[:, 0],
+            positions[:, 1],
+            marker,
+            label=label,
+            markerfacecolor="none",
+            markeredgecolor=NEUTRAL_COLOR,
+            markersize=7,
+            zorder=4,
+            clip_on=False,
+        )
+    contours = Line2D([], [], color=FIELD_LINE_COLOR, linewidth=0.8, label="objective contours")
+    overview.legend(
+        handles=[contours, *overview.lines],
+        title="Overview on objective contours",
+        title_fontsize="large",
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.02),
+        ncols=2,
+    )
+    for index, summary in enumerate(result.summaries):
+        axes = figure.add_subplot(grid[index + 3])
+        run = summary.run
+        path = run.path
+        color = item_color(index)
+        stroke = darker_color(color, 0.65) if is_light_color(color) else color
+        # A long step in one coordinate can hide nearly all motion in the other.
+        points = np.vstack((path, run.point))
+        center = (points.min(axis=0) + points.max(axis=0)) / 2
+        span = np.maximum(np.ptp(points, axis=0), 0.01)
+        axes.set_xlim(center[0] - 0.6 * span[0], center[0] + 0.6 * span[0])
+        axes.set_ylim(center[1] - 0.6 * span[1], center[1] + 0.6 * span[1])
+        axes.set_box_aspect(1)
+        axes.grid(True)
+        axes.set_xlabel("$x_{1}$")
+        axes.set_ylabel("$x_{2}$")
+        axes.plot(path[:, 0], path[:, 1], ".-", color=stroke, linewidth=1.5)
+        # Try alternate positions when two steps retrace the same route.
+        occupied = [path[0]]
+        for start, end in pairwise(path):
+            step = end - start
+            length = np.linalg.norm(step / span)
+            if length < 0.18:
+                continue
+            for fraction in (0.6, 0.25, 0.75):
+                position = start + fraction * step
+                # Leave the cluster of short final steps clear.
+                if np.linalg.norm((position - run.point) / span) < 0.12:
+                    continue
+                if any(np.linalg.norm((position - mark) / span) < 0.065 for mark in occupied):
+                    continue
+                occupied.append(position)
+                axes.annotate(
+                    "",
+                    xy=position + 0.02 * step / length,
+                    xytext=position - 0.035 * step / length,
+                    arrowprops={
+                        "arrowstyle": "-|>",
+                        "color": stroke,
+                        "shrinkA": 0,
+                        "shrinkB": 0,
+                        "mutation_scale": 15,
+                    },
+                )
+                break
+        axes.plot(*path[0], "s", color=color, markeredgecolor=stroke, markersize=9, label="start")
+        axes.plot(
+            *run.point,
+            "D",
+            color=NEUTRAL_COLOR,
+            markersize=7,
+            markeredgecolor="white",
+            markeredgewidth=1.1,
+            zorder=5,
+            label="final design",
+        )
+        axes.legend(
+            title=run.method,
+            title_fontsize="large",
+            loc="lower center",
+            bbox_to_anchor=(0.5, 1.02),
+            ncols=2,
+        )
 
 
 def run(
@@ -410,6 +535,7 @@ def run(
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     figures.extend(plot_point_lesson(lesson, summaries))
+                    _add_path_details(figures[0], lesson_result)
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figures[0], archive.path / "search_paths.png")

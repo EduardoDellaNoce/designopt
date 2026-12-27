@@ -332,8 +332,9 @@ class _ConstantDeviationSurrogate:
         )
 
 
+@pytest.mark.filterwarnings("error:constrained_layout not applied")
 def test_an_overflowing_band_is_an_input_error() -> None:
-    """A 95 % band with overflowing edges raises ValueError; a wide finite band is drawn."""
+    """Overflowing edges raise ValueError. Wide finite bands keep score ticks on the page."""
     results: dict[float, BayesianOptimizationResult] = {}
     # The band edges are +/- 1.96 * deviation. 1.96e308 exceeds the largest float64
     # (about 1.8e308) and overflows; 1.96e307 is finite.
@@ -358,6 +359,9 @@ def test_an_overflowing_band_is_an_input_error() -> None:
     )
     assert len(plots) == 3
     for plotted in plots:
+        plotted.figure.canvas.draw()
+        for label in plotted.axes[1].get_yticklabels():
+            assert label.get_window_extent().x0 >= plotted.figure.bbox.x0
         (band,) = plotted.axes[0].collections
         heights = np.asarray(band.get_paths()[0].vertices, dtype=np.float64)[:, 1]
         np.testing.assert_allclose(

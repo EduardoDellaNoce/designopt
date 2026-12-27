@@ -10,7 +10,7 @@
 use crate::PointBounds;
 use crate::constrained::{ConstraintLinearization, ConstraintResiduals, ConstraintTolerances};
 use crate::programming::{
-    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
+    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, simplex,
 };
 use ndarray::{Array1, Array2, ArrayView1};
 use num_rational::BigRational;
@@ -165,7 +165,7 @@ impl Planes<'_> {
             },
             integer_variables: Vec::new(),
         };
-        solve_linear_program(
+        simplex(
             &program,
             &SimplexOptions {
                 retain_history: false,

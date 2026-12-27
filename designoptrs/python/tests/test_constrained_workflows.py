@@ -1,7 +1,7 @@
 """Protect original-model constrained evidence and callback failures across native transformations."""
 
 from collections.abc import Callable, Mapping
-from typing import cast
+from typing import Literal, cast
 import unittest
 
 import numpy as np
@@ -73,10 +73,11 @@ class NativeConstrainedBehavior(unittest.TestCase):
             common: PenaltyOptions = {"common": {"max_evaluations": budget}}
             methods: tuple[ConstrainedMethod, ...] = ("penalty", "barrier",
                 "augmented-lagrangian", "slp", "sqp", "mma")
-            paths: dict[str, Callable[[Residual], Mapping[str, object]]] = {
-                method: (lambda residual, method=method: optimize_constrained(method, scalar, residual, [0.5], box, options=common))
-                for method in methods
-            }
+            def constrained(method: ConstrainedMethod) -> Callable[[Residual], Mapping[str, object]]:
+                """Bind each solver to its method before the test runs the callbacks."""
+                return lambda residual: optimize_constrained(method, scalar, residual, [0.5], box, options=common)
+
+            paths: dict[str, Callable[[Residual], Mapping[str, object]]] = {method: constrained(method) for method in methods}
             paths["feasible-start"] = lambda residual: find_feasible_start(residual, [0.5], box, options={"max_evaluations": budget})
             paths["nelder-mead"] = lambda residual: nelder_mead(scalar, [0.5], box, constraints=residual, options={"max_evaluations": budget})
             paths["pattern-search"] = lambda residual: pattern_search_with_constraints(scalar, [0.5], box, residual,
@@ -205,14 +206,14 @@ class NativeConstrainedBehavior(unittest.TestCase):
             return ConstraintResiduals([point[0] - 2.0])
 
         box = DesignBox([0.0], [2.0])
-        tolerances = {"inequality_tolerances": [1e-6]}
+        tolerances = [1e-6]
         with self.assertRaisesRegex(RuntimeError, "must be finite"):
-            optimize_constrained("sqp", scalar, residuals, [0.5], box, **tolerances)
-        rejected = optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="reject", **tolerances)
+            optimize_constrained("sqp", scalar, residuals, [0.5], box, inequality_tolerances=tolerances)
+        rejected = optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="reject", inequality_tolerances=tolerances)
         self.assertFalse(rejected["success"])
         self.assertGreater(rejected["rejected_evaluations"], 0)
         with self.assertRaisesRegex(ValueError, "nonfinite_policy"):
-            optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="ignore", **tolerances)
+            optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="ignore", inequality_tolerances=tolerances)  # type: ignore[arg-type]
 
     def test_constraint_jacobian_step_is_separate_from_the_gradient_step(self) -> None:
         """The `jacobian_step` and finite-difference Hessian `step` options are accepted and reach the same optimum."""
@@ -223,7 +224,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
     def test_one_sided_difference_scheme_takes_fewer_iteration_rows(self) -> None:
         """The `difference_scheme` common option selects the stencil, and an unknown name raises ValueError."""
-        def rows(scheme: str) -> int:
+        def rows(scheme: Literal["one-sided", "central"]) -> int:
             """Return the model rows of one SQP iteration with the named stencil."""
             result = optimize_constrained("sqp", lambda x: float((x[0] - 1.0) ** 2),
                 lambda x: ConstraintResiduals([x[0] - 0.5]), [0.2], DesignBox([0.0], [2.0]),
@@ -232,7 +233,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
         self.assertLess(rows("one-sided"), rows("central"))
         with self.assertRaisesRegex(ValueError, "one-sided"):
-            rows("forward")
+            rows("forward")  # type: ignore[arg-type]
 
     def test_transformations_keep_physical_objectives_and_verified_endpoints(self) -> None:
         """Native penalty, barrier, and multiplier updates reach the known active-constraint optimum."""
@@ -311,7 +312,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
             inequality_tolerances=[1e-6], equality_tolerances=[1e-6], options={"hessian": {"kind": "damped-bfgs"}})
         armijo = optimize_constrained("sqp", objective, residuals, [0.0, 0.0], bounds,
             inequality_tolerances=[1e-6], equality_tolerances=[1e-6],
-            options={"hessian": {"kind": "damped-bfgs"}, "line_search_options": {"kind": "backtracking_search"}})
+            options={"hessian": {"kind": "damped-bfgs"}, "line_search_options": {"kind": "backtracking-search"}})
         fresh = optimize_constrained("augmented-lagrangian", objective, residuals, [0.0, 0.0], bounds,
             inequality_tolerances=[1e-6], equality_tolerances=[1e-6],
             options={"reuse_observations": False})

@@ -68,6 +68,9 @@ pub(super) fn options_from_python(
                     options.randomize_poll = super::scalars::checked_extract(&value)?
                 }
                 "random_seed" => options.random_seed = super::scalars::checked_extract(&value)?,
+                "reuse_poll_values" => {
+                    options.reuse_poll_values = super::scalars::checked_extract(&value)?
+                }
                 "retain_history" => {
                     options.retain_history = super::scalars::checked_extract(&value)?
                 }
@@ -105,6 +108,7 @@ fn pattern_search_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     dictionary.set_item("complete_poll", options.complete_poll)?;
     dictionary.set_item("randomize_poll", options.randomize_poll)?;
     dictionary.set_item("random_seed", options.random_seed)?;
+    dictionary.set_item("reuse_poll_values", options.reuse_poll_values)?;
     dictionary.set_item("retain_history", options.retain_history)?;
     dictionary.set_item("history_stride", options.history_stride)?;
     dictionary.set_item("history_limit", options.history_limit)?;
@@ -117,7 +121,6 @@ fn iteration_to_python<'py>(
     record: &PatternSearchIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = point_records::record(py, record, &[])?;
-    item.del_item("n_reused_values")?;
     point_records::move_before(item, &["accepted"], "poll_evaluations")
 }
 
@@ -144,10 +147,12 @@ pub(super) fn result_to_python<'py>(
 ///   `initial_mesh_size` 0.1, `mesh_expansion` 2.0, `mesh_contraction` 0.5, `mesh_tolerance` 1e-6,
 ///   `objective_tolerance` 0.0, `complete_poll` False, `randomize_poll` False, `random_seed` 0,
 ///   `retain_history` True, `history_stride` 1, and `history_limit` None. A complete poll can cost more and
-///   follow another path than the default first-improvement poll.
+///   follow another path than the default first-improvement poll. `reuse_poll_values` (default False)
+///   stores one observation per design. Exact repeats skip callbacks and can change budget stops.
+///   This requires deterministic callbacks. Each poll reports the number of repeats in `n_reused_values`.
 /// - `progress(poll)`: receives a copy of each poll dict; True requests a stop.
 /// - `vectorized`: when True, `objective` receives a 2-D array of design rows and returns one value per row.
-///   Only a complete poll is one call; the first-improvement poll passes one row per call.
+///   A complete poll batches the rows that need evaluation. A first-improvement poll passes one row per call.
 ///
 /// Returns a dict with the best point, `status`, `solver_status` (the stop of the loop), the counts, the
 /// mesh size, the elapsed time, and the optional history. When the initial evaluation is denied, `feasible`

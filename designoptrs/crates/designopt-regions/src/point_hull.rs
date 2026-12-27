@@ -15,8 +15,7 @@ use crate::{
 use designopt_core::DeficitScore;
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
-    LinearConstraints, LinearProgram, PivotRule, ProgramBounds, SimplexOptions,
-    solve_linear_program,
+    LinearConstraints, LinearProgram, PivotRule, ProgramBounds, SimplexOptions, simplex,
 };
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
@@ -1039,7 +1038,7 @@ pub fn is_in_convex_hull_linear_programming(
         Array1::zeros(dimension + 1),
     )?;
     let tolerance = options.tolerance.max(1e-10);
-    let simplex = SimplexOptions {
+    let simplex_options = SimplexOptions {
         max_iterations: policy
             .maximum_linear_program_iterations
             .unwrap_or_else(|| linear_program_iteration_limit(dimension + 1, n_points)),
@@ -1067,7 +1066,7 @@ pub fn is_in_convex_hull_linear_programming(
                 ),
             ));
         }
-        let solved = solve_linear_program(&program, &simplex)?;
+        let solved = simplex(&program, &simplex_options)?;
         result.linear_programs += 1;
         result.pivots = result.pivots.saturating_add(solved.n_iterations);
         if solved.status == OptimizationStatus::Optimal

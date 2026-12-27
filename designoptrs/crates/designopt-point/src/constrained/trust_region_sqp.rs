@@ -32,14 +32,16 @@
 use super::barrier::{
     BarrierKkt, MuStrategy, SlackRows, barrier_fraction, barrier_kkt, bound_rows, factor_kkt,
     fraction_to_boundary, lagrangian_hessian, max_abs, mehrotra_probe, push_inside, reduce_mu,
+    refit_bound_kkt,
 };
 use super::byrd_omojokun::{merit_prediction, normal_step, tangential_step};
 use super::{
     ConstrainedCallbacks, ConstrainedDiagnostics, ConstrainedIteration,
-    ConstrainedOptimizationResult, ConstrainedOptions, ConstrainedProgressCallback, FinalCheck,
-    ModelCalls, ModelDerivatives, NonlinearConstraints, StationarityOptions, derivative_counts,
-    finish, keeps_records, known_derivatives, linearization_record, model_derivatives_with,
-    positive, qualify_stop, validate_problem_with_empty, validate_sweep_offsets,
+    ConstrainedOptimizationResult, ConstrainedOptions, ConstrainedProgressCallback,
+    DifferenceScheme, FinalCheck, ModelCalls, ModelDerivatives, NonlinearConstraints,
+    StationarityOptions, derivative_counts, finish, keeps_records, known_derivatives,
+    linearization_record, model_derivatives_with, positive, qualify_stop,
+    validate_problem_with_empty, validate_sweep_offsets,
 };
 use crate::accounting::{EvaluationBudget, EvaluationLedger};
 use crate::differentiation::stable_norm;
@@ -124,8 +126,12 @@ pub struct TrustRegionSqpOptions {
     /// Positive derivative row cap per batch. Default Some(1). None sends one sweep.
     pub evaluation_batch_size: Option<usize>,
     /// General gradient offsets for central differences. Default None.
+    /// With finite bounds the default fits a three-point stencil throughout the search.
+    /// The probes shift together near a bound to avoid roundoff from a short difference.
+    /// The fitted stencil needs all probes. The final check adds a nominal sweep
+    /// of up to two rows per free variable for each numerical derivative.
     pub gradient_relative_points: Option<Array1<f64>>,
-    /// General Jacobian offsets for central differences. Default None.
+    /// General Jacobian offsets. The rules for the gradient apply. Default None.
     pub jacobian_relative_points: Option<Array1<f64>>,
     /// Positive finite second-difference step. Default 1e-4.
     pub hessian_step: f64,
@@ -414,6 +420,23 @@ pub fn trust_region_sqp_with_callbacks(
     let mut completed = 0;
     let mut initial_gradient = None;
     let mut latest: Option<(Array1<f64>, ModelDerivatives)> = None;
+    // Keep one stencil as the barrier path approaches a bound from the interior.
+    let fitted = (common.difference_scheme == DifferenceScheme::Central
+        && free
+            .iter()
+            .any(|&i| bounds.lower()[i].is_finite() || bounds.upper()[i].is_finite()))
+    .then(|| array![-1., 0., 1.]);
+    let gradient_points = options
+        .gradient_relative_points
+        .as_ref()
+        .or_else(|| fitted.as_ref().filter(|_| callbacks.gradient.is_none()));
+    let jacobian_points = options.jacobian_relative_points.as_ref().or_else(|| {
+        fitted.as_ref().filter(|_| {
+            callbacks.jacobian.is_none()
+                && !(initial.residuals.inequality.is_empty()
+                    && initial.residuals.equality.is_empty())
+        })
+    });
     let mut evidence = None;
     let mut inequality_multipliers = None;
     let mut infeasible_candidate = false;
@@ -488,16 +511,12 @@ pub fn trust_region_sqp_with_callbacks(
                     &mut calls,
                     &current,
                     bounds,
-                    &check.derivatives.sweep(
-                        &gradient_step,
-                        options.gradient_relative_points.as_ref(),
-                        false,
-                    ),
-                    &check.derivatives.sweep(
-                        &jacobian_step,
-                        options.jacobian_relative_points.as_ref(),
-                        false,
-                    ),
+                    &check
+                        .derivatives
+                        .sweep(&gradient_step, gradient_points, false),
+                    &check
+                        .derivatives
+                        .sweep(&jacobian_step, jacobian_points, false),
                     common.difference_scheme,
                     callbacks,
                 )?
@@ -532,7 +551,8 @@ pub fn trust_region_sqp_with_callbacks(
             {
                 y = multipliers(&jacobian, &gradient)?;
             }
-            let dual = &gradient + &jacobian.t().dot(&y) - rows.t().dot(&z);
+            let lagrangian = &gradient + &jacobian.t().dot(&y);
+            let dual = &lagrangian - rows.t().dot(&z);
             let mut kkt = barrier_kkt(&c, &dual, &distances, &y, &z, mu)?;
             let feasible = current.residuals.feasible(&calls.constraints.tolerances)?;
             evidence = Some(kkt);
@@ -543,12 +563,14 @@ pub fn trust_region_sqp_with_callbacks(
                     .mapv(|v| v.max(0.)),
             );
             if feasible
-                && kkt.meets_tolerances(
+                && let Some(verified) = kkt.verified(
                     options.tolerance,
                     options.constraint_tolerance,
                     options.complementarity_tolerance,
+                    || refit_bound_kkt(&c, &lagrangian, &rows, &distances, &y, mu),
                 )
             {
+                evidence = Some(verified);
                 return Ok(Converged);
             }
             if completed >= common.max_iterations {
@@ -848,8 +870,8 @@ pub fn trust_region_sqp_with_callbacks(
         inequality_multipliers.as_ref(),
         known_derivatives(
             common.difference_scheme,
-            options.gradient_relative_points.as_ref(),
-            options.jacobian_relative_points.as_ref(),
+            gradient_points,
+            jacobian_points,
             latest.as_ref(),
         ),
     )?;

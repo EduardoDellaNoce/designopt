@@ -6,8 +6,7 @@
 use super::*;
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
-    LinearConstraints, LinearProgram, ProgramBounds, ProgramResult, SimplexOptions,
-    solve_linear_program,
+    LinearConstraints, LinearProgram, ProgramBounds, ProgramResult, SimplexOptions, simplex,
 };
 use designopt_regions::MembershipHalfSpace;
 
@@ -234,7 +233,7 @@ fn solve_chebyshev_program(
         constraints: LinearConstraints::new(matrix, rhs, equality_matrix, equality_rhs)?,
         integer_variables: Vec::new(),
     };
-    solve_linear_program(
+    simplex(
         &model,
         &SimplexOptions {
             max_iterations: (total_rows + equalities.len() + f + 1)

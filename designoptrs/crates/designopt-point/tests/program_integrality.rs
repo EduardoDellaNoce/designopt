@@ -5,8 +5,8 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_point::programming::{
-    LinearProgram, ProgramBounds, QuadraticInteriorPointOptions, SimplexOptions,
-    solve_linear_interior_point_with_progress, solve_linear_program,
+    LinearProgram, ProgramBounds, QuadraticInteriorPointOptions, SimplexOptions, simplex,
+    solve_linear_interior_point, solve_linear_interior_point_with_progress,
 };
 use ndarray::array;
 
@@ -34,11 +34,11 @@ fn integer_indices_select_admissible_intervals() -> Result<()> {
 fn continuous_solvers_reject_integer_restrictions_before_iteration() -> Result<()> {
     let mut model = LinearProgram::new(array![-1.], ProgramBounds::new(array![0.], array![1.5])?)?;
     model.integer_variables = vec![0];
-    let simplex = SimplexOptions::default();
+    let simplex_options = SimplexOptions::default();
     let interior = QuadraticInteriorPointOptions::default();
     for result in [
-        solve_linear_program(&model, &simplex),
-        solve_linear_program(&model, &interior),
+        simplex(&model, &simplex_options),
+        solve_linear_interior_point(&model, &interior),
         solve_linear_interior_point_with_progress(&model, &interior, &mut |_| {
             panic!("The solver must reject integrality before reporting progress")
         }),
@@ -51,7 +51,7 @@ fn continuous_solvers_reject_integer_restrictions_before_iteration() -> Result<(
 
     let mut relaxation = model.clone();
     relaxation.integer_variables.clear();
-    let optimum = solve_linear_program(&relaxation, &simplex)?;
+    let optimum = simplex(&relaxation, &simplex_options)?;
     assert!(optimum.success);
     assert_eq!(optimum.objective_value, Some(-1.5));
     Ok(())

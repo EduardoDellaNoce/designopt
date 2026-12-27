@@ -42,6 +42,7 @@ class TrustRegionDoglegTests(unittest.TestCase):
             else:
                 self.assertTrue(trial["ball_optimal"])
                 self.assertIsNone(trial["subspace_converged"])
+                assert trial["lambda_"] is not None
                 self.assertGreaterEqual(trial["lambda_"], 0.0)
 
     def test_dogleg_excludes_product_callbacks(self) -> None:

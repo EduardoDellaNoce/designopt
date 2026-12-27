@@ -4,6 +4,24 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Bayesian progress plots use a shared exponent when acquisition scores need long tick labels.
+- Comparison histories show very small normalized measures in scaled units to keep logarithmic axes readable.
+- A corner span or truss mass outside the floating-point range raises its specific error even under strict NumPy overflow settings.
+- Differential evolution stage plots identify the donor and the source of each displayed trial coordinate.
+- Population stage plots explain the highlighted links and count separate groups of overlapping designs.
+- The population search example separates the paths and marks their starts, directions and final designs.
+- Box metrics show crowded phase endings in iteration order.
+- Truss figures distinguish pinned and roller supports with hatched ground.
+- Added `show_node_numbers` to truss plots. The twelve-bar example uses it to trace joints across the three panels.
+- Large objective progress matrices give each panel more space. Variable histories can display opposite values near the floating-point limit.
+
+- Quadratic certificates retain the stationarity residual when large curvature terms cancel. An unresolved gap cannot certify an optimum.
+- Filter sequential quadratic programming bounds the restoration allowances using the cost of the zero step.
+- Pattern search can reuse exact poll repeats with `reuse_poll_values=True`. The default evaluates each request.
+- The Nelder–Mead option `defer_constraint_witness` now has the same name in DesignOptRs.
+- Replaced `solve_linear_program` with `solve_linear_highs` and `solve_linear_interior_point`. The native method takes `QuadraticInteriorPointOptions`.
+- Quadrotor seed repair keeps the evaluated design with the smallest maximum bridged deficit. It reports the solver's final point and status separately.
+
 - Point progress plots now animate by default where supported. Pass `animate=False` for a still figure.
 - The point dashboard now includes normalized histories, individual variables and coordinate pairs by default.
 - Added `plot_design_matrix` for both orientations of every coordinate pair and one iteration history per row.

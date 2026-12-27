@@ -29,9 +29,11 @@ from designoptpy.point import (
     CobylaOptions,
     CobyqaOptions,
     CovarianceMatrixAdaptationOptions,
+    DecompositionEvolutionOptions,
     DividingRectanglesOptions,
     DividingRectanglesResult,
     DogboxOptions,
+    EschOptions,
     FeasibleDirectionsOptions,
     FeasibleStartOptions,
     FilterSqpOptions,
@@ -40,6 +42,7 @@ from designoptpy.point import (
     GeneticAlgorithmOptions,
     GradientProjectionOptions,
     GradientProjectionResult,
+    HypervolumeEvolutionOptions,
     ImplicitFilteringOptions,
     InteriorPointOptions,
     Interval,
@@ -50,6 +53,7 @@ from designoptpy.point import (
     LinearConstraints,
     LocalOptions,
     MmaOptions,
+    MultiobjectiveBayesianOptions,
     MultiobjectiveOptimizationResult,
     MultistartOptions,
     MultistartResult,
@@ -66,6 +70,8 @@ from designoptpy.point import (
     PatternSearchOptions,
     PowellConjugateDirectionsOptions,
     QuasiNewtonOptions,
+    RadialBasisOptions,
+    RandomForestOptions,
     ReducedHessianSqpOptions,
     SamplingOptions,
     SequentialModelResult,
@@ -79,7 +85,9 @@ from designoptpy.point import (
     SqpOptions,
     StogoOptions,
     StogoResult,
+    StrengthParetoEvolutionOptions,
     SubplexOptions,
+    TreeParzenEstimatorOptions,
     TruncatedNewtonOptions,
     TrustRegionOptions,
     TrustRegionReflectiveOptions,
@@ -122,6 +130,7 @@ def _outside_design_solver(problem: OptimizationProblem) -> OptimizationResult:
     """SolverSpec fixture: evaluate x = 0.5 and x = 3, then return x = 3."""
     points = np.array([[0.5], [3.0]])
     values = problem.objective(points)
+    assert isinstance(values, np.ndarray)
     return OptimizationResult(
         problem=problem,
         point=points[1],
@@ -142,6 +151,7 @@ def _upper_bound_solver(
     """SolverSpec refinement fixture: return the upper bound with status CONVERGED."""
     points = np.vstack((problem.initial_design[0], problem.bounds.upper))
     values = problem.objective(points)
+    assert isinstance(values, np.ndarray)
     return OptimizationResult(
         problem=problem,
         point=points[1],
@@ -160,6 +170,7 @@ def _known_minimum_solver(problem: OptimizationProblem) -> OptimizationResult:
     """SolverSpec refinement fixture: return x = 0.2 as CONVERGED, without a check."""
     points = np.vstack((problem.initial_design[0], [0.2]))
     values = problem.objective(points)
+    assert isinstance(values, np.ndarray)
     return OptimizationResult(
         problem=problem,
         point=points[1],
@@ -179,6 +190,7 @@ def _two_point_refinement_solver(problem: OptimizationProblem) -> OptimizationRe
     # The last objective batch holds x = 0.8, so no matched observation of x = 0.6 exists.
     points = np.array([[0.6], [0.8]])
     values = problem.objective(points)
+    assert isinstance(values, np.ndarray)
     return OptimizationResult(
         problem=problem,
         point=points[0],
@@ -195,7 +207,7 @@ def _two_point_refinement_solver(problem: OptimizationProblem) -> OptimizationRe
 
 def _nested_backoff_solver(problem: OptimizationProblem) -> OptimizationResult:
     """SolverSpec refinement fixture: a sampling solve that adds the back-off 0.02."""
-    return solve(
+    result = solve(
         problem,
         "sampling",
         options=SamplingOptions(points=np.array([[1.0]])),
@@ -204,19 +216,23 @@ def _nested_backoff_solver(problem: OptimizationProblem) -> OptimizationResult:
         constraint_backoff=0.02,
         log_evaluations=True,
     )
+    assert isinstance(result, OptimizationResult)
+    return result
 
 
 def _quasi_newton_pair(
     problem: OptimizationProblem, *, options: QuasiNewtonOptions | None = None
 ) -> OptimizationResult:
     """SolverSpec fixture: a quasi-Newton search refined by quasi-Newton."""
-    return solve(
+    result = solve(
         problem,
         "quasi-newton",
         options=options,
         refinement="quasi-newton",
         refinement_options=options,
     )
+    assert isinstance(result, OptimizationResult)
+    return result
 
 
 @pytest.mark.parametrize(
@@ -284,11 +300,12 @@ def test_named_box_methods_find_known_minimum(
 
 def test_lincoa_workflow_keeps_the_linear_boundary_witness() -> None:
     """A lower cost outside the linear constraint must not displace the feasible result."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda x: (x[:, 0] - 2.0) ** 2,
         [[0.0]],
-        Bounds([-np.inf], [np.inf]),
-        linear_constraints=LinearConstraints(1, [[1.0]], [0.5]),
+        [-np.inf],
+        [np.inf],
+        linear_constraints=LinearConstraints(1, np.array([[1.0]]), np.array([0.5])),
     )
     result = solve(problem, "lincoa", options=LincoaOptions())
     assert isinstance(result, OptimizationResult)
@@ -392,15 +409,21 @@ def test_logged_local_runs_restore_caller_callbacks(
 
 
 @pytest.mark.parametrize(
-    "solver",
+    "solver,options",
     [
-        "strength-pareto-evolution",
-        "hypervolume-evolution",
-        "decomposition-evolution",
-        "multiobjective-bayesian",
+        ("strength-pareto-evolution", StrengthParetoEvolutionOptions(population_size=6, rng=3)),
+        ("hypervolume-evolution", HypervolumeEvolutionOptions(population_size=6, rng=3)),
+        ("decomposition-evolution", DecompositionEvolutionOptions(population_size=6, rng=3)),
+        ("multiobjective-bayesian", MultiobjectiveBayesianOptions(initial_evaluations=6, rng=3)),
     ],
 )
-def test_named_pareto_search_spends_only_the_initial_budget(solver: str) -> None:
+def test_named_pareto_search_spends_only_the_initial_budget(
+    solver: str,
+    options: StrengthParetoEvolutionOptions
+    | HypervolumeEvolutionOptions
+    | DecompositionEvolutionOptions
+    | MultiobjectiveBayesianOptions,
+) -> None:
     """Pareto solvers retain a tradeoff archive when the initial batch uses the cap."""
     problem = OptimizationProblem.from_bounds(
         lambda x: np.column_stack((x[:, 0], 1 - x[:, 0])),
@@ -409,13 +432,6 @@ def test_named_pareto_search_spends_only_the_initial_budget(solver: str) -> None
         [1.0],
         evaluation_budget=EvaluationBudget(total=6),
     )
-    _, controls = describe_solver(solver).load()
-    assert controls is not None
-    options = (
-        controls(initial_evaluations=6, rng=3)
-        if solver == "multiobjective-bayesian"
-        else controls(population_size=6, rng=3)
-    )
     result = solve(problem, solver, options=options, log_evaluations=True)
     assert isinstance(result, MultiobjectiveOptimizationResult)
     assert result.budget_exhausted and not result.success
@@ -423,8 +439,18 @@ def test_named_pareto_search_spends_only_the_initial_budget(solver: str) -> None
     assert_allclose(result.pareto_objectives.sum(axis=1), 1.0)
 
 
-@pytest.mark.parametrize("solver", ["radial-basis", "tree-parzen", "random-forest"])
-def test_sequential_models_keep_the_incumbent_witness_under_a_row_cap(solver: str) -> None:
+@pytest.mark.parametrize(
+    "solver,options",
+    [
+        ("radial-basis", RadialBasisOptions(rng=3)),
+        ("tree-parzen", TreeParzenEstimatorOptions(rng=3)),
+        ("random-forest", RandomForestOptions(rng=3)),
+    ],
+)
+def test_sequential_models_keep_the_incumbent_witness_under_a_row_cap(
+    solver: str,
+    options: RadialBasisOptions | TreeParzenEstimatorOptions | RandomForestOptions,
+) -> None:
     """A final constraint check must not consume the last row after a complete trial."""
     problem = OptimizationProblem.from_bounds(
         _distance_to_point_two,
@@ -434,9 +460,7 @@ def test_sequential_models_keep_the_incumbent_witness_under_a_row_cap(solver: st
         constraints=NonlinearConstraints(inequality=lambda x: x[:, 0] - 0.5),
         evaluation_budget=EvaluationBudget(total=23),
     )
-    _, controls = describe_solver(solver).load()
-    assert controls is not None
-    result = solve(problem, solver, options=controls(rng=3), log_evaluations=True)
+    result = solve(problem, solver, options=options, log_evaluations=True)
     assert isinstance(result, SequentialModelResult)
     assert result.status == OptimizationStatus.MAX_EVALUATIONS and not result.success
     assert result.counts.objective == result.counts.constraints == 11
@@ -469,6 +493,7 @@ def test_annealing_schedule_counts_start_checks_against_the_shared_limit(start: 
     )
     assert tied.status == tied.solver_status == OptimizationStatus.MAX_EVALUATIONS
     assert tied.budget_exhausted and not tied.success
+    assert isinstance(tied, OptimizationResult) and isinstance(full, OptimizationResult)
     assert_allclose(tied.point, full.point)
 
 
@@ -637,6 +662,7 @@ def test_augmented_lagrangian_dispatch_keeps_original_objective() -> None:
     result = solve(problem, "augmented-lagrangian", options=AugmentedLagrangianOptions())
     assert result.success
     # The equality fixes x = 1, where the original objective (x - 2)**2 is 1.
+    assert isinstance(result, OptimizationResult)
     assert_allclose(result.objective_value, 1.0, atol=3e-6)
 
 
@@ -664,6 +690,7 @@ def test_named_residual_methods_fit_inconsistent_data(
     )
     result = solve(problem, solver, options=options)
     assert result.success
+    assert isinstance(result, OptimizationResult)
     assert_allclose(result.point, [2.0], atol=1e-6)
     assert_allclose(result.objective_value, 1.0, atol=1e-10)
 
@@ -705,15 +732,16 @@ def test_dispatch_rejects_integer_local_solvers_and_runs_sampling() -> None:
         # Rows 0.2 and 1.8 project to 0 and 2; the square is smallest at 0.
         options=SamplingOptions(points=np.array([[0.2], [1.8]])),
     )
+    assert isinstance(result, OptimizationResult)
     assert_allclose(result.point, np.array([0.0]))
 
 
 def test_workflow_options_require_a_named_solver() -> None:
     """Workflow options fail for an anonymous callable solver and for residual solvers."""
-    problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
+    problem = OptimizationProblem.from_bounds(lambda x: x[:, 0] ** 2, [[0.5]], [-1.0], [1.0])
     with pytest.raises(ValueError, match="workflow"):
         solve(problem, lambda current: solve(current), log_evaluations=True)
-    residual = LeastSquaresProblem(residual=lambda x: x - 1.0, initial_design=[0.0])
+    residual = LeastSquaresProblem(residual=lambda x: x - 1.0, initial_design=np.array([0.0]))
     with pytest.raises(ValueError, match="workflow"):
         solve(residual, "gauss-newton", log_evaluations=True)
 
@@ -725,9 +753,12 @@ def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation()
         "designoptpy.point.adapters.scipy_minimize",
         "designoptpy.point.adapters.ScipyMinimizeOptions",
     )
-    problem = OptimizationProblem(lambda points: points[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2, [[0.5]], [-1.0], [1.0]
+    )
     result = solve(problem, spec, options=ScipyMinimizeOptions(scipy_options={"maxiter": 5}))
     assert result.success
+    assert isinstance(result, OptimizationResult)
     np.testing.assert_allclose(result.point, [0.0], atol=1e-6)
     with pytest.raises(TypeError, match="ScipyMinimizeOptions"):
         solve(problem, spec, options=LocalOptions())
@@ -747,7 +778,7 @@ def test_solve_selects_the_scipy_method_and_seeds_differential_evolution(
     import designoptpy.point.adapters as adapters
 
     requested: list[object] = []
-    scipy_call = adapters.minimize
+    from scipy.optimize import minimize as scipy_call
 
     def recording_minimize(*arguments: object, **keywords: object) -> object:
         """Record the requested method, then call SciPy."""
@@ -769,8 +800,10 @@ def test_solve_selects_the_scipy_method_and_seeds_differential_evolution(
         )
         for _ in range(2)
     ]
-    np.testing.assert_array_equal(seeded[0].point, seeded[1].point)
-    assert seeded[0].counts == seeded[1].counts
+    first, second = seeded
+    assert isinstance(first, OptimizationResult) and isinstance(second, OptimizationResult)
+    np.testing.assert_array_equal(first.point, second.point)
+    assert first.counts == second.counts
 
 
 def test_solver_descriptions_drive_a_bounded_solve() -> None:
@@ -786,17 +819,17 @@ def test_solver_descriptions_drive_a_bounded_solve() -> None:
     with pytest.raises(ValueError, match="scalar"):
         replace(description, problem_family="multiobjective")
     with pytest.raises(TypeError, match="local"):
-        replace(description, local=1)
+        replace(description, local=1)  # type: ignore[arg-type]
     assert description.options_type is not None
     function, options_type = description.load()
     assert callable(function)
-    assert options_type is not None
+    assert options_type is not None and issubclass(options_type, PatternSearchOptions)
     options = options_type(max_iterations=0)
     result = solve(problem, description, options=options)
     assert isinstance(result, OptimizationResult)
     assert result.n_iterations == 0
     with pytest.raises(FrozenInstanceError):
-        description.name = "changed"
+        description.name = "changed"  # type: ignore[misc]
     scalar = list_solvers(problem_family="scalar")
     assert description.name in {item.name for item in scalar}
     assert all(item.problem_family == "scalar" for item in scalar)
@@ -807,13 +840,13 @@ def test_solver_descriptions_drive_a_bounded_solve() -> None:
 
 def test_solver_requests_reject_unknown_names_and_problem_families() -> None:
     """Unknown solver names and problem families fail before any solver runs."""
-    problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
+    problem = OptimizationProblem.from_bounds(lambda x: x[:, 0] ** 2, [[0.5]], [-1.0], [1.0])
     with pytest.raises(ValueError, match="solver"):
         solve(problem, "missing-solver")
     with pytest.raises(ValueError, match="solver"):
         describe_solver("missing-solver")
     with pytest.raises(ValueError, match="problem_family"):
-        list_solvers(problem_family="unknown")
+        list_solvers(problem_family="unknown")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -958,11 +991,12 @@ def test_workflow_options_reach_each_named_solver() -> None:
 
 def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
     """Feasible-start recovery moves an infeasible start before the main solve."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda x: (x[:, 0] - 1.0) ** 2,
         [[0.9]],
-        Bounds([0.0], [1.0]),
-        NonlinearConstraints(inequality=lambda x: x[:, :1] - 0.8),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, :1] - 0.8),
     )
     # The start 0.9 violates x <= 0.8; the constrained minimum of (x - 1)**2 is x = 0.8.
     plain = solve(problem, "scipy-minimize")
@@ -977,11 +1011,12 @@ def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
 
 def test_recovery_weights_squared_equality_residuals() -> None:
     """The equality weight moves the recovery compromise, and a zero weight is rejected."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda x: x[:, 0],
         [[0.0]],
-        Bounds([0.0], [3.0]),
-        NonlinearConstraints(
+        [0.0],
+        [3.0],
+        constraints=NonlinearConstraints(
             combined=lambda x: (2.0 - x[:, :1], x[:, :1] - 1.0),
         ),
     )
@@ -1000,9 +1035,11 @@ def test_recovery_weights_squared_equality_residuals() -> None:
         np.testing.assert_allclose(result.feasibility_result.point, [expected], atol=1e-4)
         np.testing.assert_allclose(result.initial_point, result.feasibility_result.point)
         # The retained recovery problem keeps the weight of its objective value.
-        assert result.feasibility_result.problem.objective(
+        values = result.feasibility_result.problem.objective(
             result.feasibility_result.point.reshape(1, -1)
-        )[0] == pytest.approx(result.feasibility_result.objective_value, rel=1e-12)
+        )
+        assert isinstance(values, np.ndarray)
+        assert values[0] == pytest.approx(result.feasibility_result.objective_value, rel=1e-12)
     with pytest.raises(
         ValueError, match=r"^equality_residual_weight must be finite and positive\.$"
     ):
@@ -1038,11 +1075,12 @@ def test_recovery_without_stationarity_check_keeps_the_recovered_design() -> Non
 
 def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None:
     """Equal seeds repeat integer recovery and the main search; results keep the controls."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 3.0) ** 2,
         [[0.0]],
-        Bounds([0.0], [4.0]),
-        NonlinearConstraints(inequality=lambda points: 2.0 - points[:, 0]),
+        [0.0],
+        [4.0],
+        constraints=NonlinearConstraints(inequality=lambda points: 2.0 - points[:, 0]),
         integer_variables=np.array([0]),
     )
     results = [
@@ -1058,22 +1096,26 @@ def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None
         )
         for _ in range(2)
     ]
-    assert all(isinstance(result, OptimizationResult) for result in results)
-    np.testing.assert_allclose(results[0].point, results[1].point, atol=1e-12)
-    assert results[0].counts == results[1].counts
-    assert results[0].feasibility_result is not None
-    assert results[0].feasibility_options.integer_max_iterations == 4
-    assert results[0].feasibility_options.rng is not None
-    assert results[0].problem.constraints.evaluate(results[0].point).feasible()[0]
+    first, second = results
+    assert isinstance(first, OptimizationResult) and isinstance(second, OptimizationResult)
+    np.testing.assert_allclose(first.point, second.point, atol=1e-12)
+    assert first.counts == second.counts
+    assert first.feasibility_result is not None
+    assert first.feasibility_options is not None
+    assert first.feasibility_options.integer_max_iterations == 4
+    assert first.feasibility_options.rng is not None
+    assert first.problem.constraints is not None
+    assert first.problem.constraints.evaluate(first.point).feasible()[0]
 
 
 def test_recovery_has_an_independent_hard_callback_budget() -> None:
     """Recovery stops at its own callback budget, and the main solver then runs without it."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
         [[0.0]],
-        Bounds([-2.0], [2.0]),
-        NonlinearConstraints(inequality=lambda points: 1.0 - points[:, 0]),
+        [-2.0],
+        [2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: 1.0 - points[:, 0]),
     )
     result = solve(
         problem,
@@ -1088,9 +1130,23 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
 
 
 @pytest.mark.parametrize(
-    "solver", ["simulated-annealing", "basin-hopping", "multistart", "simplicial-homology", "esch"]
+    "solver,options",
+    [
+        ("simulated-annealing", SimulatedAnnealingOptions(max_evaluations=0)),
+        ("basin-hopping", BasinHoppingOptions(max_evaluations=0)),
+        ("multistart", MultistartOptions(max_evaluations=0)),
+        ("simplicial-homology", SimplicialHomologyOptions(max_evaluations=0)),
+        ("esch", EschOptions(max_evaluations=0)),
+    ],
 )
-def test_best_feasible_selection_needs_an_observed_merit(solver: str) -> None:
+def test_best_feasible_selection_needs_an_observed_merit(
+    solver: str,
+    options: SimulatedAnnealingOptions
+    | BasinHoppingOptions
+    | MultistartOptions
+    | SimplicialHomologyOptions
+    | EschOptions,
+) -> None:
     """An unevaluated start cannot replace a budget stop even if it satisfies every constraint."""
     problem = OptimizationProblem.from_bounds(
         _distance_to_point_two,
@@ -1099,9 +1155,7 @@ def test_best_feasible_selection_needs_an_observed_merit(solver: str) -> None:
         [1.0],
         constraints=NonlinearConstraints(inequality=lambda x: x[:, 0] - 1),
     )
-    _, controls = describe_solver(solver).load()
-    assert controls is not None
-    result = solve(problem, solver, options=controls(max_evaluations=0), return_best_feasible=True)
+    result = solve(problem, solver, options=options, return_best_feasible=True)
     assert result.status == OptimizationStatus.MAX_EVALUATIONS and result.budget_exhausted
     assert result.counts.objective == result.counts.constraints == 0
     assert not result.success and result.feasible is None
@@ -1109,11 +1163,12 @@ def test_best_feasible_selection_needs_an_observed_merit(solver: str) -> None:
 
 def test_best_feasible_selection_replaces_an_infeasible_final_design() -> None:
     """Best-feasible selection returns the feasible start when the final design is infeasible."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda x: -x[:, 0],
         [[0.0]],
-        Bounds([-1.0], [1.0]),
-        NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 - 0.25),
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 - 0.25),
     )
     # The default penalty constant is zero, so the merit -x ignores x**2 <= 0.25.
     # One step reaches the bound x = 1, which violates the constraint.
@@ -1140,11 +1195,12 @@ def test_best_feasible_selection_status_describes_the_returned_design(
     options: LocalOptions, solver_status: OptimizationStatus
 ) -> None:
     """A selected earlier design gets BEST_FEASIBLE_SELECTED; solver_status keeps the stop."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda x: -x[:, 0],
         [[0.0]],
-        Bounds([-1.0], [1.0]),
-        NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 - 0.25),
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 - 0.25),
     )
     selected = solve(problem, "steepest-descent", options=options, return_best_feasible=True)
     assert isinstance(selected, OptimizationResult)
@@ -1209,8 +1265,8 @@ def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:
 
 def test_spec_without_options_type_calls_a_solver_without_an_options_parameter() -> None:
     """A SolverSpec without an options type calls its solver without the options keyword."""
-    problem = OptimizationProblem(
-        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], Bounds([0.0], [1.0])
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], [0.0], [1.0]
     )
     spec = SolverSpec("known-minimum", f"{__name__}._known_minimum_solver", None)
     # The direct, workflow, and refinement calls all reach the one-argument solver.
@@ -1228,7 +1284,7 @@ def test_best_feasible_selection_replaces_a_final_design_outside_the_bounds() ->
     # The fixture stands for any solver that returns a design outside the domain.
     # Workflow options apply only to named solvers, so a SolverSpec selects it.
     spec = SolverSpec("outside-design", f"{__name__}._outside_design_solver", None)
-    problem = OptimizationProblem(lambda points: -points[:, 0], [[0.5]], Bounds([0.0], [1.0]))
+    problem = OptimizationProblem.from_bounds(lambda points: -points[:, 0], [[0.5]], [0.0], [1.0])
     result = solve(problem, spec, return_best_feasible=True)
     assert isinstance(result, OptimizationResult)
     np.testing.assert_allclose(result.point, [0.5], atol=0.0)
@@ -1246,7 +1302,7 @@ def test_pattern_search_workflow_stops_at_the_linear_constraint() -> None:
         np.array([0.1]),
         np.array([0.0]),
         np.array([1.0]),
-        linear_constraints=LinearConstraints(1, [[1.0]], [0.5]),
+        linear_constraints=LinearConstraints(1, np.array([[1.0]]), np.array([0.5])),
     )
     constrained = solve(
         problem,
@@ -1264,7 +1320,7 @@ def test_pattern_search_workflow_stops_at_the_linear_constraint() -> None:
 
 def test_refinement_requires_a_scalar_solver_and_its_own_name() -> None:
     """Refinement needs a named scalar solver, and refinement options need a refinement."""
-    problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
+    problem = OptimizationProblem.from_bounds(lambda x: x[:, 0] ** 2, [[0.5]], [-1.0], [1.0])
     with pytest.raises(ValueError, match="refinement"):
         solve(problem, "pattern-search", refinement="pareto-search")
     with pytest.raises(TypeError, match="refinement"):
@@ -1273,10 +1329,11 @@ def test_refinement_requires_a_scalar_solver_and_its_own_name() -> None:
         solve(problem, "pattern-search", refinement_options=ScipyMinimizeOptions())
     with pytest.raises(ValueError, match="refinement"):
         solve(
-            OptimizationProblem(
+            OptimizationProblem.from_bounds(
                 lambda x: np.column_stack((x[:, 0] ** 2, (1.0 - x[:, 0]) ** 2)),
                 [[0.5]],
-                Bounds([0.0], [1.0]),
+                [0.0],
+                [1.0],
             ),
             "pareto-search",
             options=ParetoSearchOptions(max_iterations=0, population_size=2),
@@ -1286,11 +1343,12 @@ def test_refinement_requires_a_scalar_solver_and_its_own_name() -> None:
 
 def test_repaired_sequential_initial_point_and_value_form_one_coherent_record() -> None:
     """After recovery, the sequential initial point and initial objective match."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda x: x[:, 0] ** 2,
         [[0.0]],
-        Bounds([0.0], [2.0]),
-        NonlinearConstraints(equality=lambda x: x[:, 0] - 1.0),
+        [0.0],
+        [2.0],
+        constraints=NonlinearConstraints(equality=lambda x: x[:, 0] - 1.0),
     )
     result = solve(
         problem,
@@ -1314,7 +1372,7 @@ def test_feasible_start_logging_and_refinement_retain_each_phase() -> None:
         np.array([0.9]),
         np.array([0.0]),
         np.array([1.0]),
-        linear_constraints=LinearConstraints(1, [[1.0]], [0.8]),
+        linear_constraints=LinearConstraints(1, np.array([[1.0]]), np.array([0.8])),
     )
     local = solve(
         problem,
@@ -1364,10 +1422,11 @@ def test_feasible_start_logging_and_refinement_retain_each_phase() -> None:
 
 def test_refinement_merit_matches_its_objective_value() -> None:
     """The merit of a refinement result uses the scalarizer of the refinement phase."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda points: np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2)),
         [[0.8]],
-        Bounds([-2.0], [2.0]),
+        [-2.0],
+        [2.0],
     )
     # 10 x**2 + (x - 1)**2 has its minimum 10/11 at x = 1/11. The default sum gives 101/121
     # there, so a merit that fell back to the default would disagree with objective_value.
@@ -1391,11 +1450,12 @@ def test_retained_workflow_results_use_caller_callbacks_after_the_budget_is_used
 
     def problem_with(budget: EvaluationBudget | None) -> OptimizationProblem:
         """Return min (x - 0.2)**2 subject to x >= 0.4 on [0, 1], started at x = 0.1."""
-        return OptimizationProblem(
+        return OptimizationProblem.from_bounds(
             _distance_to_point_two,
             [[0.1]],
-            Bounds([0.0], [1.0]),
-            NonlinearConstraints(inequality=_at_least_point_four),
+            [0.0],
+            [1.0],
+            constraints=NonlinearConstraints(inequality=_at_least_point_four),
             evaluation_budget=budget,
         )
 
@@ -1439,7 +1499,7 @@ def test_nested_workflow_phases_use_caller_callbacks() -> None:
         f"{__name__}._quasi_newton_pair",
         "designoptpy.point.options.QuasiNewtonOptions",
     )
-    problem = OptimizationProblem(_distance_to_point_two, [[0.9]], Bounds([0.0], [1.0]))
+    problem = OptimizationProblem.from_bounds(_distance_to_point_two, [[0.9]], [0.0], [1.0])
     # A nested phase that kept a counted callback, a local function, would make pickle fail.
     settings = QuasiNewtonOptions(max_iterations=2)
     result = solve(
@@ -1494,8 +1554,8 @@ def test_refinement_caps_combined_logs_without_losing_evaluated_rows() -> None:
         constraint_rows += len(points)
         return -np.ones(len(points))
 
-    problem = OptimizationProblem(
-        objective, [[0.8]], Bounds([0.0], [1.0]), NonlinearConstraints(inequality=constraint)
+    problem = OptimizationProblem.from_bounds(
+        objective, [[0.8]], [0.0], [1.0], constraints=NonlinearConstraints(inequality=constraint)
     )
     result = solve(
         problem,
@@ -1534,6 +1594,8 @@ def test_refinement_caps_combined_logs_without_losing_evaluated_rows() -> None:
     ):
         assert search is not None and refinement is not None
         np.testing.assert_allclose(combined.inputs[-1], refinement.inputs[-1], atol=0.0)
+        assert search.number_of_evaluations is not None
+        assert refinement.number_of_evaluations is not None
         assert combined.number_of_evaluations == (
             search.number_of_evaluations + refinement.number_of_evaluations
         )
@@ -1541,11 +1603,12 @@ def test_refinement_caps_combined_logs_without_losing_evaluated_rows() -> None:
 
 def test_logged_problem_keeps_one_residual_per_linear_constraint() -> None:
     """Logging keeps one residual per linear constraint in the returned problem."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda x: (x[:, 0] - 2.0) ** 2,
         [[1.0]],
-        Bounds([0.0], [2.0]),
-        linear_constraints=LinearConstraints(1, [[1.0]], [1.5]),
+        [0.0],
+        [2.0],
+        linear_constraints=LinearConstraints(1, np.array([[1.0]]), np.array([1.5])),
     )
     result = solve(
         problem,
@@ -1566,11 +1629,12 @@ def test_evaluation_logging_leaves_returned_design_and_counts_unchanged(
     solver: str, return_best_feasible: bool
 ) -> None:
     """Evaluation logging leaves the returned design, objective value, and counts unchanged."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 1.0) ** 2,
         [[0.0]],
-        Bounds([-1.0], [1.0]),
-        NonlinearConstraints(inequality=lambda points: points[:, :1] ** 2 - 0.25),
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, :1] ** 2 - 0.25),
     )
     plain = solve(problem, solver, return_best_feasible=return_best_feasible)
     logged = solve(problem, solver, return_best_feasible=return_best_feasible, log_evaluations=True)
@@ -1604,11 +1668,12 @@ def test_logging_counts_each_call_of_separate_constraint_callbacks() -> None:
         received["equality"] += len(points)
         return points[:, :1] - 0.3
 
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         objective,
         [[0.9, 0.9]],
-        Bounds([0.0, 0.0], [1.0, 1.0]),
-        NonlinearConstraints(inequality=inequality, equality=equality),
+        [0.0, 0.0],
+        [1.0, 1.0],
+        constraints=NonlinearConstraints(inequality=inequality, equality=equality),
     )
     # SLSQP requests the inequality and the equality group in separate calls.
     counts: dict[bool, tuple[int, int, int | None, int | None]] = {}
@@ -1657,7 +1722,7 @@ def test_generated_population_skips_absent_start_and_checks_restrictions(
         [0.0, 0.0],
         [1.0, 1.0],
         constraints=NonlinearConstraints(inequality=inequality),
-        linear_constraints=LinearConstraints(2, [[1.0, 1.0]], [2.0]),
+        linear_constraints=LinearConstraints(2, np.array([[1.0, 1.0]]), np.array([2.0])),
         integer_variables=[1],
     )
     generator = np.random.default_rng(21)
@@ -1734,10 +1799,12 @@ def test_final_check_rejects_a_fractional_returned_integer_design() -> None:
     def fractional_solver(problem: OptimizationProblem) -> OptimizationResult:
         """Return x = 0.5 with a convergence claim that ignores the integer restriction."""
         point = np.array([0.5])
+        values = problem.objective(point.reshape(1, -1))
+        assert isinstance(values, np.ndarray)
         return OptimizationResult(
             problem=problem,
             point=point,
-            objective_value=float(problem.objective(point.reshape(1, -1))[0]),
+            objective_value=float(values[0]),
             status=OptimizationStatus.CONVERGED,
             success=True,
             message="Backend claimed convergence.",
@@ -1758,13 +1825,14 @@ def test_final_check_rejects_a_fractional_returned_integer_design() -> None:
     assert not result.feasible
     assert not result.success
     assert result.status is OptimizationStatus.INFEASIBLE
+    assert isinstance(result, OptimizationResult)
     assert result.point[0] == pytest.approx(0.5, abs=1e-12)
 
 
 def test_refinement_workflow_keeps_a_better_search_design() -> None:
     """A costlier or infeasible refinement does not replace a better qualified search design."""
-    problem = OptimizationProblem(
-        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], Bounds([0.0], [1.0])
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], [0.0], [1.0]
     )
     # The search reaches x = 0.2. The refinements end at the bound x = 1 (objective 0.64)
     # and at x = 3, outside the bounds.
@@ -1804,8 +1872,8 @@ def test_refinement_workflow_keeps_a_better_search_design() -> None:
 
 def test_refinement_workflow_returns_a_qualified_refinement_that_costs_no_more() -> None:
     """A qualified refinement that costs no more than the search design is returned."""
-    problem = OptimizationProblem(
-        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], Bounds([0.0], [1.0])
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], [0.0], [1.0]
     )
     # Two pattern-search iterations stop away from x = 0.2. The custom refinement leaves
     # the final check to the workflow (feasible None).
@@ -1856,11 +1924,12 @@ def test_best_feasible_selection_reuses_the_residuals_of_gradient_records(solver
 
 def _half_bound_problem(upper: float = 1.0) -> OptimizationProblem:
     """Return min x subject to 0.5 - x <= 0 (tolerance 1e-6) on [0, upper], started at upper."""
-    return OptimizationProblem(
+    return OptimizationProblem.from_bounds(
         lambda points: points[:, 0],
         [[upper]],
-        Bounds([0.0], [upper]),
-        NonlinearConstraints(inequality=lambda points: 0.5 - points[:, :1]),
+        [0.0],
+        [upper],
+        constraints=NonlinearConstraints(inequality=lambda points: 0.5 - points[:, :1]),
     )
 
 
@@ -1996,7 +2065,7 @@ def test_constraint_backoff_rejects_invalid_requests() -> None:
         calls["count"] += 1
         return points[:, 0]
 
-    problem = OptimizationProblem(objective, [[1.0]], Bounds([0.0], [2.0]))
+    problem = OptimizationProblem.from_bounds(objective, [[1.0]], [0.0], [2.0])
     integer = replace(problem, integer_variables=np.array([0]))
     # A back-off of an integer coordinate would move it off the integer lattice,
     # and a Pareto archive has no single returned design to qualify.
@@ -2044,6 +2113,7 @@ def test_tightened_refinement_phase_keeps_its_tightened_problem() -> None:
     # The retained refinement problem keeps the shifted residual 0.5 - x + 1e-3.
     shifted = refined.problem.evaluate_constraints([[0.5]])
     assert_allclose(shifted.inequality, [[1e-3]], rtol=1e-12)
+    assert shifted.inequality_tolerance is not None
     assert_allclose(shifted.inequality_tolerance, [1e-4], rtol=1e-12)
     original = result.search_result.problem.evaluate_constraints([[0.5]])
     assert_allclose(original.inequality, [[0.0]], atol=0.0)
