@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added illustrated Rust examples for StoGO box selection and ESCH mutation.
+
 - Added `stogo` for smooth box objectives. Sampled gradients rank boxes without certifying a global minimum.
 - Added `esch` with bounded Cauchy mutation and integer coordinates to population search.
 

@@ -176,7 +176,8 @@ pub fn population_stage_history<'a>(
                         .map(|best| best.view()),
                 }
             }
-            PopulationDetails::ControlledRandomSearch(_)
+            PopulationDetails::Esch(_)
+            | PopulationDetails::ControlledRandomSearch(_)
             | PopulationDetails::StochasticRankingEvolutionStrategy(_)
             | PopulationDetails::NaturalEvolutionStrategy(_)
             | PopulationDetails::ArtificialBeeColony(_)

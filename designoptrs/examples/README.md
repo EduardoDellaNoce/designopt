@@ -160,8 +160,10 @@ After the tutorials, continue with the topic that you need.
 | [pareto_search_demo](src/bin/pareto_search_demo.rs) | Search a two-objective problem whose Pareto front and hypervolume are known. |
 | [dividing_rectangles](src/bin/dividing_rectangles.rs) | Link supporting slopes to the rectangles that DIRECT divides. |
 | [simulated_annealing](src/bin/simulated_annealing.rs) | See how a temperature reset changes the chance of accepting an uphill move. |
+| [stogo](src/bin/stogo.rs) | See how a local gradient changes the next split and why a box estimate can miss a better design. |
 | [basin_hopping](src/bin/basin_hopping.rs) | Distinguish the random trial, the accepted local minimum and the best design. |
 | [multistart](src/bin/multistart.rs) | Compare the starts and minima of three policies on the same samples. |
+| [esch](src/bin/esch.rs) | Trace a crossover and a bounded Cauchy draw to see which designs survive. |
 | [controlled_random_search](src/bin/controlled_random_search.rs) | Follow a rejected reflection and the mutation that replaces the worst member. |
 | [stochastic_ranking_evolution_strategy](src/bin/stochastic_ranking_evolution_strategy.rs) | See why the first parent can differ from the best feasible design. |
 | [natural_evolution_strategy](src/bin/natural_evolution_strategy.rs) | Compare full and diagonal covariance updates from the same ranked samples. |
