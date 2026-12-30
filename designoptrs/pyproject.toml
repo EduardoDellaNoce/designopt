@@ -33,6 +33,7 @@ features = ["python"]
 # `maturin develop --profile dev` requests an unoptimized build for binding work.
 profile = "release"
 include = [
+    { path = "python/examples/**/*.py", format = "sdist" },
     { path = "python/tests/**/*.py", format = "sdist" },
     { path = "python/qualification/**/*.py", format = "sdist" },
     { path = "python/**/*.md", format = "sdist" },

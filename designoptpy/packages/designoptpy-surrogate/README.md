@@ -101,5 +101,5 @@ The module docstring of `designoptpy.surrogate.model_protocols` lists them.
 ## Learn more
 
 - [Tutorial 03](../../examples/tutorials/tutorial_03_surrogate_model.py) trains a surrogate of a hollow sphere in two stages.
-- The [simple examples](../../examples/simple_examples/README.md) compare models, samplers, and classifiers.
+- The [surrogate examples](../../examples/surrogate_models/README.md) compare models, samplers, and classifiers.
 - Each function and class documents its options, defaults, and limits. Use `help()`, for example `help(designoptpy.surrogate.GaussianProcessSurrogate)`.

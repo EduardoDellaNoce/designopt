@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Reorganized mathematical examples by topic. The [examples index](examples/README.md) links to the new script and import locations.
 - Bayesian progress plots use a shared exponent when acquisition scores need long tick labels.
 - Comparison histories show very small normalized measures in scaled units to keep logarithmic axes readable.
 - A corner span or truss mass outside the floating-point range raises its specific error even under strict NumPy overflow settings.

@@ -25,10 +25,10 @@ from designoptpy.sso import (
     CompensationScoring,
     MappingEvaluator,
 )
-from examples.simple_examples import (
+from examples.research_studies import (
     benchmarking_solution_compensation_spaces as compensation_study,
 )
-from examples.simple_examples.benchmarking_solution_compensation_spaces import (
+from examples.research_studies.benchmarking_solution_compensation_spaces import (
     POLICY_NAMES,
     CompensationBenchmarkResult,
     CompensationSweepSettings,

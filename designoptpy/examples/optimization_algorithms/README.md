@@ -16,6 +16,7 @@ Use `--no-gif` to skip replay files and keep sliders. Use `--static` for stills 
 In Python, pass `save_gifs=False` or `animate=False` to lessons with replay controls.
 
 Choose a tier by the question you want to answer. Each lesson runs on its own.
+To try several methods on one problem, open the [comparisons](comparisons/README.md).
 
 | How do I take a step? | How do I handle constraints or limited information? | How do I choose among competing designs? |
 | --- | --- | --- |
@@ -44,6 +45,10 @@ Each method starts at the same place on the same bowl. Predict the second move b
 The Newton and quasi-Newton figures follow the complete run in the Rosenbrock valley.
 In `directions.png`, the upper panel shows the last step. The lower panel shows the path.
 In `gradient_norm.png`, compare the gradient at each step start with the accepted step length.
+
+Companion exercises. Compare [two curvature updates](tier_02_gradient_methods/quasi_newton_updates.py)
+after the same step. Then see how a [restart](tier_02_gradient_methods/conjugate_gradient_restarts.py)
+changes a conjugate direction.
 
 ## Tier 03. Searching without derivatives
 
@@ -78,6 +83,9 @@ In `gradient_norm.png`, compare the gradient at each step start with the accepte
 | [Powell hybrid](tier_05_fitting_and_equations/powell_hybrid.py) | Does a stationary residual imply a root? |
 | [Broyden](tier_05_fitting_and_equations/broyden.py) | Why do two updates predict different roots? |
 
+Companion exercise. See how [Huber loss](tier_05_fitting_and_equations/robust_fit.py)
+limits the effect of one shifted observation on a fitted line.
+
 ## Tier 06. Bounds and feasible directions
 
 | Lesson | Question to investigate |
@@ -111,6 +119,9 @@ In `gradient_norm.png`, compare the gradient at each step start with the accepte
 | [Reduced-Hessian SQP](tier_08_nonlinear_constraints/reduced_hessian_sqp.py) | How do two slopes reveal curvature along a feasible line? |
 | [Trust-region SQP](tier_08_nonlinear_constraints/trust_region_sqp.py) | Which part of the step reduces the violation? |
 | [Filter SQP](tier_08_nonlinear_constraints/filter_sqp.py) | When can the filter reject a cheaper trial? |
+
+Companion exercise. Compare [reciprocal and quadratic models](tier_08_nonlinear_constraints/quadratic_approximation.py)
+with the same initial slope. Why do the first steps differ?
 
 ## Tier 09. Derivative-free models and meshes
 
@@ -167,6 +178,9 @@ In `gradient_norm.png`, compare the gradient at each step start with the accepte
 | [Stochastic ranking evolution strategy](tier_12_population_methods/stochastic_ranking_evolution_strategy.py) | Why can an infeasible design become the first parent? |
 | [ESCH](tier_12_population_methods/esch.py) | Can one Cauchy mutation beat both parents? |
 
+Companion exercise. Trace [mixed-integer operators](tier_12_population_methods/mixed_integer_operators.py)
+through crossover and mutation. When does the coordinate become an integer?
+
 ## Tier 13. Multiple objectives
 
 | Lesson | Question to investigate |
@@ -221,10 +235,7 @@ for step in result.history[:2]:
 
 ## Compare methods
 
-- [Four gradient directions](../simple_examples/point_gradient_search.py) follow the same Rosenbrock valley.
-- [Constrained searches](../simple_examples/point_constrained_search.py) approach the same active boundary.
-- [Mathematical programs](../simple_examples/programming_solver_demos.py) let you compare solver results with hand calculations.
-- [Population methods](../simple_examples/point_population_search.py) search a landscape with four minima.
-- [Progress views](../simple_examples/point_progress_views.py) replay the steps of complete searches.
-
+[Compare gradient directions](comparisons/point_gradient_search.py) in a Rosenbrock valley,
+or [watch populations change](comparisons/population_progress_views.py) one stage at a time.
+The [comparison index](comparisons/README.md) lists the problems and the decisions you can inspect.
 The [point optimization tutorial](../tutorials/tutorial_06_point_optimization.py) also introduces the SciPy adapters.

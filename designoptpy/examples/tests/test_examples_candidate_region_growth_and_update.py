@@ -12,7 +12,7 @@ import pytest
 
 from designoptpy.core.arrays import BoolArray, FloatArray
 from designoptpy.sso import CandidateRegion
-from examples.simple_examples.candidate_region_growth_and_update import (
+from examples.solution_spaces.candidate_region_growth_and_update import (
     CANDIDATE_METHODS,
     CandidateMethod,
     fit_and_grow,

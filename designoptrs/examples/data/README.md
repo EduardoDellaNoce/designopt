@@ -121,8 +121,8 @@ A saved run copies the table to `Files/batch_tutorial_sphere.xlsx` in its run fo
 They are byte-identical copies of the DesignOptPy workbooks of the same lesson:
 
 ```text
-designoptpy/examples/simple_examples/data/noisy_linear_data/NoisyLinearData.xlsx
-designoptpy/examples/simple_examples/data/noisy_linear_data/XRayInputNoisyLinearData.xlsx
+designoptpy/examples/surrogate_models/data/noisy_linear_data/NoisyLinearData.xlsx
+designoptpy/examples/surrogate_models/data/noisy_linear_data/XRayInputNoisyLinearData.xlsx
 ```
 
 The lesson resolves this folder relative to the crate manifest, so another working directory does not change the input location.

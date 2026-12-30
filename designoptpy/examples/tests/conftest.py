@@ -9,13 +9,34 @@ tests which create pyplot figures keeps the same figure cleanup in its own
 ``tests/conftest.py``.
 
 Example functions save their results and show their figures by default, so each test opts
-out explicitly. The two fixtures here are a second layer of protection for a missed opt-out.
+out explicitly. The automatic fixtures protect against a missed opt-out.
 """
 
+import os
+import random
 import sys
 from collections.abc import Iterator
+from importlib import import_module
 
 import pytest
+
+
+@pytest.fixture(scope="session")
+def load_svm() -> None:
+    """Load the support vector machine dependency without changing the state under test."""
+    # On first import, scikit-learn sets OpenMP defaults and Rich draws a style identifier.
+    # Restore state before the lesson runs so the state guard still checks the entire lesson.
+    defaults = {key: os.environ.get(key) for key in ("KMP_DUPLICATE_LIB_OK", "KMP_INIT_AT_FORK")}
+    stream = random.getstate()
+    try:
+        import_module("sklearn.svm")
+    finally:
+        random.setstate(stream)
+        for key, value in defaults.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 @pytest.fixture(autouse=True, scope="session")

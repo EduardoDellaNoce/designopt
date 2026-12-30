@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 
-from examples.simple_examples.product_sampling_comparison import compare_product_samplers
+from examples.solution_spaces.product_sampling_comparison import compare_product_samplers
 
 
 def test_both_samplers_return_members_of_the_product() -> None:

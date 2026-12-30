@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The Rust example guide now starts with language and task choices. The algorithm tiers have their own index.
+- Python, Julia and C++ have runnable lessons with independent checks. Python also covers tables, archives, plots and Box X-Ray.
+
 - Differential evolution stage plots identify the donor and the source of each displayed trial coordinate.
 - Population stage plots explain highlighted links. Each panel now returns `stack_notes` for multiple groups instead of one `stack_note`.
 - The population search example separates the paths and marks their starts, directions and final designs.

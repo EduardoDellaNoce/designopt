@@ -17,23 +17,11 @@ import pytest
 EXAMPLES_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = EXAMPLES_ROOT.parent
 
-# Every script in the tutorials folder: the numbered lessons and starting_recipes.py. A file
-# whose name starts with "_", such as the shared lesson helpers, is a module, not a script.
-TUTORIAL_SCRIPTS = sorted(
-    path for path in (EXAMPLES_ROOT / "tutorials").glob("*.py") if not path.name.startswith("_")
-)
-
-# Discover lessons in nested tiers as well as standalone examples.
-EXAMPLE_SCRIPTS = sorted(
+# Support modules start with an underscore. Discover new topics and nested lessons together.
+SCRIPTS = sorted(
     path
-    for category in (
-        "application_examples",
-        "simple_examples",
-        "research_studies",
-        "optimization_algorithms",
-    )
-    for path in (EXAMPLES_ROOT / category).rglob("*.py")
-    if not path.name.startswith("_")
+    for path in EXAMPLES_ROOT.rglob("*.py")
+    if "tests" not in path.relative_to(EXAMPLES_ROOT).parts and not path.name.startswith("_")
 )
 
 
@@ -72,31 +60,18 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
         )
 
 
-def _assert_runs_cleanly(script: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` and return its process; report its output when it exits nonzero."""
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "script", SCRIPTS, ids=[path.relative_to(EXAMPLES_ROOT).as_posix() for path in SCRIPTS]
+)
+def test_example_script_runs_cleanly(script: Path) -> None:
+    """Each script records a run from an unrelated folder. A silent exit misses the lesson."""
 
     result = _run_script(script)
     assert result.returncode == 0, (
         f"{script.relative_to(REPO_ROOT)} exited with {result.returncode}\n"
         f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
     )
-    return result
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("script", TUTORIAL_SCRIPTS, ids=[path.stem for path in TUTORIAL_SCRIPTS])
-def test_tutorial_runs_cleanly(script: Path) -> None:
-    """Each tutorial script runs directly and records its run by default."""
-
-    result = _assert_runs_cleanly(script)
     assert "Run folder: " in result.stdout, (
         f"{script.relative_to(REPO_ROOT)} recorded no run folder\n--- stdout ---\n{result.stdout}"
     )
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("script", EXAMPLE_SCRIPTS, ids=[path.stem for path in EXAMPLE_SCRIPTS])
-def test_example_script_runs_cleanly(script: Path) -> None:
-    """Each example script runs directly from an unrelated working directory."""
-
-    _assert_runs_cleanly(script)

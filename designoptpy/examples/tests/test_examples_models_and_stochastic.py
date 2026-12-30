@@ -5,7 +5,9 @@
 
 import numpy as np
 from numpy.testing import assert_allclose
-from optimization_algorithms.tier_09_derivative_free_models import (
+
+from designoptpy.point import NewuoaIteration, UobyqaIteration
+from examples.optimization_algorithms.tier_09_derivative_free_models import (
     bobyqa,
     cobyla,
     cobyqa,
@@ -16,7 +18,7 @@ from optimization_algorithms.tier_09_derivative_free_models import (
     newuoa,
     uobyqa,
 )
-from optimization_algorithms.tier_10_stochastic_and_proximal import (
+from examples.optimization_algorithms.tier_10_stochastic_and_proximal import (
     adagrad,
     adam,
     amsgrad,
@@ -27,8 +29,6 @@ from optimization_algorithms.tier_10_stochastic_and_proximal import (
     rmsprop,
     stochastic_gradient,
 )
-
-from designoptpy.point import NewuoaIteration, UobyqaIteration
 
 
 def test_interpolation_recovers_or_retains_curvature() -> None:

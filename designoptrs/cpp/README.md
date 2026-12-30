@@ -101,7 +101,6 @@ Read the documentation of an operation before you choose its options: each opera
 
 ## Learn more
 
-- [box_sampling.cpp](examples/box_sampling.cpp): boxes, fixed coordinates, and copied arrays. Run it first.
-- [lbfgs_callbacks.cpp](examples/lbfgs_callbacks.cpp): gradients, counted probes, progress callbacks, and the full result record.
+- [Runnable C++ lessons](examples/README.md) cover sampling, callbacks, optimization, solution spaces, surrogate models and engineering problems.
 - [designopt.hpp](include/designopt/designopt.hpp): the reference for every type and call.
 - [CONTRIBUTING.md](../CONTRIBUTING.md#test-the-c-interface): the test procedure in C++17 and C++20.

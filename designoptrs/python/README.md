@@ -16,6 +16,9 @@ python -m pip install designoptrs
 Wheels exist for CPython 3.11 to 3.14. The only runtime dependency is NumPy 2.
 To build from source, see [CONTRIBUTING.md](https://github.com/EduardoDellaNoce/designopt/blob/main/designoptrs/CONTRIBUTING.md#build-the-python-package).
 
+The [runnable Python lessons](https://github.com/EduardoDellaNoce/designopt/tree/main/designoptrs/python/examples)
+show how to prepare a problem, inspect the result and check it independently.
+
 ## Minimize a smooth function
 
 ```python

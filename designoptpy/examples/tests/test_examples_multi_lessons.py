@@ -5,7 +5,9 @@
 
 import numpy as np
 from numpy.testing import assert_allclose
-from optimization_algorithms.tier_13_multiple_objectives import (
+
+from designoptpy.point import pareto_hypervolume
+from examples.optimization_algorithms.tier_13_multiple_objectives import (
     adaptive_geometry,
     decomposition_evolution,
     hypervolume_evolution,
@@ -13,7 +15,7 @@ from optimization_algorithms.tier_13_multiple_objectives import (
     scalarized_pareto_front,
     strength_pareto_evolution,
 )
-from optimization_algorithms.tier_14_expensive_evaluations import (
+from examples.optimization_algorithms.tier_14_expensive_evaluations import (
     bayesian_optimization,
     multiobjective_bayesian_optimization,
     parego,
@@ -22,8 +24,6 @@ from optimization_algorithms.tier_14_expensive_evaluations import (
     successive_halving,
     tree_parzen_estimator,
 )
-
-from designoptpy.point import pareto_hypervolume
 
 
 def test_front_searches_cover_the_segment_between_targets() -> None:

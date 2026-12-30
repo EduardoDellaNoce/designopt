@@ -19,7 +19,7 @@ import pytest
 import examples.application_examples.xray_session as example
 from designoptpy.sso.xray import parse_xray_workbook
 from examples.application_examples import xray_stored_data
-from examples.simple_examples.data_to_model_to_solution_space import XRAY_FILE
+from examples.surrogate_models.data_to_model_to_solution_space import XRAY_FILE
 
 
 def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:

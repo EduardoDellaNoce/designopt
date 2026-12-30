@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 def main() -> None:
     """Verify the archived lockfile before Cargo can modify it."""
     project = Path(__file__).resolve().parents[2]
+    lessons = project / "python" / "examples"
     lock = (project / "Cargo.lock").read_bytes()
     artifacts = project.parent / ".artifacts"
     artifacts.mkdir(exist_ok=True)
@@ -33,6 +34,10 @@ def main() -> None:
         with tarfile.open(archive) as source:
             source.extractall(work / "source", filter="data")
         (root,) = (work / "source").iterdir()
+        for lesson in lessons.rglob("*.py"):
+            archived = root / lesson.relative_to(project)
+            if not archived.is_file():
+                raise RuntimeError(f"Missing lesson in the source distribution: {lesson.name}")
         if (root / "Cargo.lock").read_bytes() != lock:
             raise RuntimeError(
                 "The archive and workspace contain different Cargo.lock files"

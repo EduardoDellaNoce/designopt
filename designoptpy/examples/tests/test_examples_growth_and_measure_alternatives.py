@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from designoptpy.sso import OptimizationPhase
-from examples.simple_examples.growth_and_measure_alternatives import (
+from examples.solution_spaces.growth_and_measure_alternatives import (
     ALTERNATIVES,
     compare_alternatives,
     run,

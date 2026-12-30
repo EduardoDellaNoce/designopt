@@ -55,7 +55,7 @@ Interactive path. Import the module and try other slacks without figures:
 >>> geometry = run(slack_values=slacks, results_folder=None, show_figures=False)  # doctest: +SKIP
 
 Compare ``geometry.planar_cuts[k].anchor`` across the slacks. See also the example
-``simple_examples/trimming_proposals.py``: it draws the trimming proposals of one target among
+``solution_spaces/trimming_proposals.py``: it draws the trimming proposals of one target among
 padding designs at one slack.
 """
 

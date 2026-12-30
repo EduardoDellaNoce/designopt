@@ -13,8 +13,8 @@ import pytest
 from numpy.testing import assert_array_equal
 
 from designoptpy.core.io import read_run_results
-from examples.simple_examples.two_ellipses_box_requirement_space import run as run_box_lesson
-from examples.simple_examples.two_ellipses_component_requirement_space import (
+from examples.solution_spaces.two_ellipses_box_requirement_space import run as run_box_lesson
+from examples.solution_spaces.two_ellipses_component_requirement_space import (
     run as run_component_lesson,
 )
 

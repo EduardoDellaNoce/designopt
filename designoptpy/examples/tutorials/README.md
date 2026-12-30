@@ -1,6 +1,6 @@
 # DesignOptPy tutorials
 
-[All examples](../README.md) · [Mathematical examples](../simple_examples/README.md) ·
+[All examples](../README.md) · [Solution spaces](../solution_spaces/README.md) ·
 [Physical applications](../application_examples/README.md)
 
 Ten short lessons teach the DesignOptPy workflow in order: a model predicts the outputs of a design,

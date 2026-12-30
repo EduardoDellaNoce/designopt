@@ -18,16 +18,16 @@ from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.evaluation import DeficitScoringPolicy
 from designoptpy.core.plotting.style import SIGNED_ZERO_COLOR
 from examples.application_examples.truss_analysis_cases import run as truss_cases_lesson
-from examples.simple_examples.bounding_box_samples import run as bounding_box_lesson
-from examples.simple_examples.coefficient_extraction import run as coefficient_lesson
-from examples.simple_examples.color_gallery import run as color_gallery_lesson
-from examples.simple_examples.convex_hull_membership import run as hull_lesson
-from examples.simple_examples.ellipse_classification import run as ellipse_lesson
-from examples.simple_examples.performance_score_contour import run as score_contour_lesson
-from examples.simple_examples.runge_kutta_oscillator import run as oscillator_lesson
-from examples.simple_examples.sampling_methods import narrow_corner, outside_circle
-from examples.simple_examples.sampling_methods import run as sampling_lesson
-from examples.simple_examples.signal_filtering import run as filtering_lesson
+from examples.numerical_tools.bounding_box_samples import run as bounding_box_lesson
+from examples.numerical_tools.coefficient_extraction import run as coefficient_lesson
+from examples.numerical_tools.color_gallery import run as color_gallery_lesson
+from examples.numerical_tools.convex_hull_membership import run as hull_lesson
+from examples.numerical_tools.ellipse_classification import run as ellipse_lesson
+from examples.numerical_tools.performance_score_contour import run as score_contour_lesson
+from examples.numerical_tools.runge_kutta_oscillator import run as oscillator_lesson
+from examples.numerical_tools.sampling_methods import narrow_corner, outside_circle
+from examples.numerical_tools.sampling_methods import run as sampling_lesson
+from examples.numerical_tools.signal_filtering import run as filtering_lesson
 
 LESSONS_WITH_FIGURES: dict[
     str, Callable[..., ImmutableArrayRecord | tuple[ImmutableArrayRecord, ...]]

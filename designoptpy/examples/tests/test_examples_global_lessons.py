@@ -7,9 +7,10 @@ from pathlib import Path
 
 import numpy as np
 from numpy.testing import assert_allclose
-from optimization_algorithms.tier_11_global_search import sampling_optimization, stogo
-from optimization_algorithms.tier_12_population_methods import esch, genetic_algorithm
 from PIL.GifImagePlugin import GifImageFile
+
+from examples.optimization_algorithms.tier_11_global_search import sampling_optimization, stogo
+from examples.optimization_algorithms.tier_12_population_methods import esch, genetic_algorithm
 
 
 def test_sampling_keeps_the_cheapest_observed_row() -> None:

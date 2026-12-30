@@ -23,7 +23,7 @@ share each component design, and how much the family saves against products desi
    several valid starts. These designs are the cost reference of the family.
 
 Then it compares the family cost with the independent designs (:func:`cost_summary`), prints
-the reports, and draws the figures (``uav_product_family_figures.py``).
+the reports, and draws the figures (``_uav_product_family_figures.py``).
 
 Running the example
 -------------------
@@ -63,7 +63,7 @@ again with ``product_views``; this also works without a run folder::
     import matplotlib.pyplot as plt
 
     from examples.application_examples.uav_product_family import FAST_FIRST_RUN, run
-    from examples.application_examples.uav_product_family_figures import draw_family_figures
+    from examples.application_examples._uav_product_family_figures import draw_family_figures
 
     result = run(FAST_FIRST_RUN, results_folder=None, show_figures=False)
     draw_family_figures(result, product_views=(3,))
@@ -253,6 +253,13 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure
 
 if TYPE_CHECKING or __package__:
+    from ._uav_product_family_results import (
+        EvaluationSeries,
+        read_uav_figure_data,
+        uav_figure_data,
+        write_product_checkpoint,
+        write_uav_results,
+    )
     from .quadrotor_uav import (
         QUADROTOR_COMPONENTS,
         ComponentName,
@@ -261,13 +268,6 @@ if TYPE_CHECKING or __package__:
         component_physical_feasibility,
         drone_individual_design_model,
         quadrotor_uav_model,
-    )
-    from .uav_product_family_results import (
-        EvaluationSeries,
-        read_uav_figure_data,
-        uav_figure_data,
-        write_product_checkpoint,
-        write_uav_results,
     )
     from .uav_seed_search import (
         UavProblem,
@@ -278,6 +278,13 @@ if TYPE_CHECKING or __package__:
         uav_variant_evaluator,
     )
 else:
+    from _uav_product_family_results import (
+        EvaluationSeries,
+        read_uav_figure_data,
+        uav_figure_data,
+        write_product_checkpoint,
+        write_uav_results,
+    )
     from quadrotor_uav import (
         QUADROTOR_COMPONENTS,
         ComponentName,
@@ -286,13 +293,6 @@ else:
         component_physical_feasibility,
         drone_individual_design_model,
         quadrotor_uav_model,
-    )
-    from uav_product_family_results import (
-        EvaluationSeries,
-        read_uav_figure_data,
-        uav_figure_data,
-        write_product_checkpoint,
-        write_uav_results,
     )
     from uav_seed_search import (
         UavProblem,
@@ -359,7 +359,7 @@ class UavFamilyError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class UavFigureOptions:
-    """Store the display settings of the study figures (``uav_product_family_figures.py``).
+    """Store the display settings of the study figures (``_uav_product_family_figures.py``).
 
     The defaults draw every element of every figure at the default sizes. The record holds
     no Matplotlib object, so this module needs no Matplotlib import.
@@ -378,7 +378,7 @@ class UavFigureOptions:
         scales with the figures: for ``figure_size=(W, H)``, its base size is ``10 * scale``
         points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10 points and
         ``(3.2, 2.2)`` gives 5 points. The label offsets of a 3-D view scale too (the Notes of
-        ``uav_product_family_figures._new_axes`` explain how). Tradeoff: markers and
+        ``_uav_product_family_figures._new_axes`` explain how). Tradeoff: markers and
         line widths keep their point sizes, so they are relatively larger in a reduced figure.
         The SSO convergence views keep their own sizes and style.
     formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
@@ -3696,7 +3696,7 @@ class UavFamilyResult(ImmutableArrayRecord):
     -----
     The record holds live objects (regions, solver records) without a file form. A run with a
     run folder saves their numerical outcomes in ``Results.json`` and the checkpoints
-    (:mod:`uav_product_family_results`); :func:`redraw_figures` draws the figures from them.
+    (:mod:`_uav_product_family_results`); :func:`redraw_figures` draws the figures from them.
     """
 
     options: UavFamilyOptions
@@ -4157,9 +4157,9 @@ def run(
             step_started = time.perf_counter()
             # Matplotlib loads only when the run draws figures.
             if TYPE_CHECKING or __package__:
-                from .uav_product_family_figures import draw_family_figures
+                from ._uav_product_family_figures import draw_family_figures
             else:
-                from uav_product_family_figures import draw_family_figures
+                from _uav_product_family_figures import draw_family_figures
             # The case figures are only saved, so they need the run folder.
             case = settings.case_figures and run_folder is not None
             figures = draw_family_figures(
@@ -4231,7 +4231,7 @@ def redraw_figures(
     product_views : collection of int, default=()
         One-based products whose per-product solution-space figures are summary figures, so
         they are shown and kept also without a run folder (see
-        ``uav_product_family_figures.draw_family_figures``).
+        ``_uav_product_family_figures.draw_family_figures``).
     options : UavFigureOptions or None, default=None
         Display settings of the redraw; ``None`` uses ``UavFigureOptions()``. The saved settings
         of the run are informative only.
@@ -4267,9 +4267,9 @@ def redraw_figures(
     figures: tuple[Figure, ...] = ()
     # Matplotlib loads only when figures are drawn.
     if TYPE_CHECKING or __package__:
-        from .uav_product_family_figures import draw_family_figures
+        from ._uav_product_family_figures import draw_family_figures
     else:
-        from uav_product_family_figures import draw_family_figures
+        from _uav_product_family_figures import draw_family_figures
     with (
         nullcontext()
         if results_folder is None

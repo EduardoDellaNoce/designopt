@@ -68,7 +68,7 @@ designoptpy-xray = { workspace = true }
 
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers -m 'not slow'"
-pythonpath = [".", "examples"]
+pythonpath = ["."]
 testpaths = ["packages", "apps", "examples", "tests"]
 # Preserve pytest's default exclusions and skip generated run output when a folder is selected.
 norecursedirs = [
@@ -99,7 +99,6 @@ mypy_path = [
     "packages/designoptpy-sso/src",
     "packages/designoptpy-truss/src",
     "apps/designoptpy-xray/src",
-    "examples",
 ]
 files = [
     "packages/designoptpy-core/src",
@@ -108,11 +107,7 @@ files = [
     "packages/designoptpy-sso/src",
     "packages/designoptpy-truss/src",
     "apps/designoptpy-xray/src",
-    "examples/application_examples/*.py",
-    "examples/simple_examples/*.py",
-    "examples/optimization_algorithms/**/*.py",
-    "examples/research_studies/*.py",
-    "examples/tutorials/*.py",
+    "examples",
     "noxfile.py",
     "tooling",
     "run_all_tests.py",
@@ -120,7 +115,7 @@ files = [
     "run_pre_release_checks.py",
     "run_security_checks.py",
 ]
-exclude = ["^dist/", "^\\.nox/", "^\\.pytest-tmp/"]
+exclude = ["^examples/tests/", "^dist/", "^\\.nox/", "^\\.pytest-tmp/"]
 
 [[tool.mypy.overrides]]
 # These dependencies ship no inline types or have no required type-stub package.
@@ -197,4 +192,4 @@ forbidden_modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.
 name = "Libraries do not import workspace-only tools or examples"
 type = "forbidden"
 source_modules = ["designoptpy.core", "designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
-forbidden_modules = ["tooling", "application_examples", "simple_examples", "optimization_algorithms", "tutorials", "research_studies"]
+forbidden_modules = ["tooling", "examples"]

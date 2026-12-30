@@ -150,6 +150,9 @@ wheel: it fails on processors without those instructions, and its seeded results
 Ruff checks annotations, public docstrings, and indentation with the rules in [pyproject.toml](pyproject.toml).
 [compare_trim.py](python/qualification/compare_trim.py) optionally compares box trimming with DesignOptPy.
 
+Run the [Python lessons](python/examples/README.md) separately against the installed package.
+From `designoptrs`, run `python python/qualification/run_examples.py`.
+
 For release qualification, build the source distribution from a Git checkout.
 Maturin includes the tracked workspace members because `Cargo.lock` covers all of them.
 Stage new source files before this check. From `designoptrs`, cache the dependencies and run the offline check.
@@ -187,12 +190,16 @@ foreach ($designoptStandard in @(17, 20)) {
     ctest --test-dir $designoptCmakeOutput -C Release --output-on-failure `
         1> "$designoptCmakeOutput/behavior.stdout.log" 2> "$designoptCmakeOutput/behavior.stderr.log"
     if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard behavior tests failed." }
+    Write-Host "Run C++$designoptStandard lessons."
+    cmake --build $designoptCmakeOutput --config Release --target designopt_check_examples
+    if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard lessons failed." }
 }
 ```
 
 `CMAKE_CXX_STANDARD_REQUIRED` makes configuration fail when the compiler cannot provide the requested mode.
 CMake discovers `tests/test_*.cpp` automatically and keeps plain `assert` active in every configuration.
-Run both example executables of each build as a separate package check. Local qualification uses MSVC 14.51.
+The separate lesson target discovers [example programs](cpp/examples/README.md) recursively.
+Each source file needs a unique stem. Local qualification uses MSVC 14.51.
 
 ### Test the Julia package
 
@@ -214,6 +221,8 @@ try {
     julia --startup-file=no --history-file=no --threads=2 "--project=$juliaPackageCopy" -e 'using Pkg; Pkg.test()' `
         1> (Join-Path $juliaQualificationRoot 'stdout.log') 2> (Join-Path $juliaQualificationRoot 'stderr.log')
     if ($LASTEXITCODE -ne 0) { throw "Julia package qualification failed. Read logs in $juliaQualificationRoot." }
+    julia --startup-file=no --history-file=no "--project=$juliaPackageCopy" "$juliaPackageCopy/test/run_examples.jl"
+    if ($LASTEXITCODE -ne 0) { throw "Julia lessons failed." }
 } finally {
     [Environment]::SetEnvironmentVariable('JULIA_NUM_THREADS', $juliaPreviousThreads, 'Process')
     [Environment]::SetEnvironmentVariable('DESIGNOPTRS_LIBRARY', $juliaPreviousLibrary, 'Process')

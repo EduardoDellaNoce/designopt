@@ -5,7 +5,8 @@
 
 import numpy as np
 from numpy.testing import assert_allclose
-from optimization_algorithms.tier_02_gradient_methods import (
+
+from examples.optimization_algorithms.tier_02_gradient_methods import (
     conjugate_gradient,
     modified_newton,
     quasi_newton,

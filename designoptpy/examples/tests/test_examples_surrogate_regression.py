@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from examples.simple_examples.surrogate_regression import run as surrogate_regression
+from examples.surrogate_models.surrogate_regression import run as surrogate_regression
 
 PNG_SIGNATURE = b"\x89PNG"
 

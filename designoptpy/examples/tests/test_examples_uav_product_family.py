@@ -33,6 +33,18 @@ from designoptpy.sso.family import (
 )
 from designoptpy.sso.regions import BoundingBoxRegion, RegionQuery
 from examples.application_examples import uav_product_family
+from examples.application_examples._uav_product_family_figures import draw_family_figures
+from examples.application_examples._uav_product_family_results import (
+    AssignmentGeometry,
+    ComponentFigureData,
+    FamilyGeometry,
+    GroupBounds,
+    Polytope,
+    ProductSpaceGeometry,
+    UavFigureData,
+    figure_data_mapping,
+    read_uav_figure_data,
+)
 from examples.application_examples.quadrotor_uav import (
     QUADROTOR_COMPONENTS,
     component_physical_feasibility,
@@ -61,18 +73,6 @@ from examples.application_examples.uav_product_family import (
     redraw_figures,
     run,
     unit_stream,
-)
-from examples.application_examples.uav_product_family_figures import draw_family_figures
-from examples.application_examples.uav_product_family_results import (
-    AssignmentGeometry,
-    ComponentFigureData,
-    FamilyGeometry,
-    GroupBounds,
-    Polytope,
-    ProductSpaceGeometry,
-    UavFigureData,
-    figure_data_mapping,
-    read_uav_figure_data,
 )
 from examples.application_examples.uav_seed_search import (
     repair_seed,

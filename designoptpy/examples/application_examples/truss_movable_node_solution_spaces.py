@@ -13,10 +13,10 @@ corner-removal component solution spaces for up to three requirement studies:
 - mass: the mass may not exceed that of the initial truss;
 - displacement and mass: both limits together.
 
-Model and requirements. :func:`truss_movable_node_figures.movable_node_mapping` returns the
+Model and requirements. :func:`_truss_movable_node_figures.movable_node_mapping` returns the
 displacement in the load direction (mm), the mass (kg), and the stress of each bar (MPa). The
 limits of each study come from the responses of the initial truss
-(:func:`truss_movable_node_figures.movable_node_requirement_limits`): the lower limits are 0,
+(:func:`_truss_movable_node_figures.movable_node_requirement_limits`): the lower limits are 0,
 and the upper limit is ``d0`` for displacement, ``m0`` for mass, or both. A design is good when
 its responses meet the limits of the study. A rejected geometry (a zero-length bar, a collapsed
 node, or a mechanism) has infinite responses, so it is bad. The structural solve decides
@@ -143,7 +143,7 @@ from designoptpy.truss import (
 )
 
 if TYPE_CHECKING or __package__:
-    from .truss_movable_node_figures import (
+    from ._truss_movable_node_figures import (
         STUDY_KINDS,
         STUDY_LABELS,
         MovableNodeStudyKind,
@@ -155,7 +155,7 @@ if TYPE_CHECKING or __package__:
         save_movable_node_figure,
     )
 else:
-    from truss_movable_node_figures import (
+    from _truss_movable_node_figures import (
         STUDY_KINDS,
         STUDY_LABELS,
         MovableNodeStudyKind,
@@ -286,7 +286,7 @@ class MovableNodeStudyRun(ImmutableArrayRecord):
         Design space of the study: the mass design space for ``"mass"``, else the displacement
         design space of the catalogue entry.
     performance_lower, performance_upper : FloatArray
-        Performance limits of :func:`truss_movable_node_figures.movable_node_requirement_limits`.
+        Performance limits of :func:`_truss_movable_node_figures.movable_node_requirement_limits`.
     maximum_iterations_per_phase : int
         Fixed number of iterations of each phase.
     growth_rate : float

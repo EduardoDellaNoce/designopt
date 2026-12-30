@@ -15,16 +15,15 @@ from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import BoolArray
 from designoptpy.sso import AnalyticalRegion
-from examples.simple_examples import (
+from examples.product_families import (
     product_family_box_optimization,
     product_family_clique_policies,
     product_family_component_sharing,
     product_family_restricted_assignments,
     product_family_shared_intervals,
-    surrogate_mapping_equivalence,
 )
-from examples.simple_examples.product_family_box_optimization import analytic_minimum_cost
-from examples.simple_examples.product_family_clique_policies import (
+from examples.product_families.product_family_box_optimization import analytic_minimum_cost
+from examples.product_families.product_family_clique_policies import (
     CLIQUE_POLICY_CASES,
     CliquePolicyRecord,
     compare_clique_policies,
@@ -32,10 +31,11 @@ from examples.simple_examples.product_family_clique_policies import (
     site_regions,
     write_clique_policy_csv,
 )
-from examples.simple_examples.product_family_commonality_frontier import (
+from examples.product_families.product_family_commonality_frontier import (
     run as run_commonality_frontier,
 )
-from examples.simple_examples.product_family_component_sharing import sharing_cost
+from examples.product_families.product_family_component_sharing import sharing_cost
+from examples.surrogate_models import surrogate_mapping_equivalence
 
 _CLIQUE_CASES = dict(CLIQUE_POLICY_CASES)
 

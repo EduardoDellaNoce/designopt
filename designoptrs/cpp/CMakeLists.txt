@@ -5,7 +5,7 @@ project(DesignOptRs VERSION 0.1.0 LANGUAGES CXX)
 set(DESIGNOPT_LIBRARY "" CACHE FILEPATH "DesignOptRs native link library (.lib, .so, or .dylib)")
 set(DESIGNOPT_RUNTIME_LIBRARY "" CACHE FILEPATH "Optional native DLL copied beside generator and executables")
 set(DESIGNOPT_C_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../crates/designopt-capi/include" CACHE PATH "Directory containing frozen designopt.h")
-option(DESIGNOPT_CPP_BUILD_EXAMPLES "Build the two educational examples" ON)
+option(DESIGNOPT_CPP_BUILD_EXAMPLES "Build the educational examples" ON)
 option(DESIGNOPT_CPP_BUILD_TESTS "Build separate plain-assert behavior executables" OFF)
 
 if(NOT EXISTS "${DESIGNOPT_LIBRARY}")
@@ -65,9 +65,19 @@ target_include_directories(designopt_cpp INTERFACE "${designopt_generated_includ
 add_dependencies(designopt_cpp designopt_operations)
 
 if(DESIGNOPT_CPP_BUILD_EXAMPLES)
-    foreach(example IN ITEMS box_sampling lbfgs_callbacks)
-        designopt_cpp_executable(designopt_${example} "${CMAKE_CURRENT_SOURCE_DIR}/examples/${example}.cpp")
+    file(GLOB_RECURSE designopt_lessons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.cpp")
+    if(NOT designopt_lessons)
+        message(FATAL_ERROR "No DesignOptRs C++ examples found")
+    endif()
+    add_custom_target(designopt_check_examples)
+    foreach(source IN LISTS designopt_lessons)
+        get_filename_component(example "${source}" NAME_WE)
+        designopt_cpp_executable(designopt_${example} "${source}")
         target_link_libraries(designopt_${example} PRIVATE designopt_cpp)
+        add_dependencies(designopt_check_examples designopt_${example})
+        add_custom_command(TARGET designopt_check_examples POST_BUILD
+            COMMAND "$<TARGET_FILE:designopt_${example}>"
+            COMMENT "Run ${example}" VERBATIM)
     endforeach()
 endif()
 

@@ -5,15 +5,15 @@
 
 import numpy as np
 from numpy.testing import assert_allclose
-from optimization_algorithms.tier_15_integer_and_conic import (
+
+from designoptpy.point import OptimizationStatus, OuterApproximationIteration
+from examples.optimization_algorithms.tier_15_integer_and_conic import (
     branch_and_bound,
     conic_interior_point,
     nonlinear_branch_and_bound,
     outer_approximation,
     spatial_branch_and_bound,
 )
-
-from designoptpy.point import OptimizationStatus, OuterApproximationIteration
 
 
 def test_a_feasible_integer_pair_leaves_an_open_gap_without_the_cut() -> None:
