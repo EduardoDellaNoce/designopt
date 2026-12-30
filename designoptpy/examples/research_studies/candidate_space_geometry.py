@@ -77,7 +77,7 @@ Interactive path. Import the module and inspect the regions without figures:
 
 Change ``corner_growth_rate`` to 0.5 and watch growth drop two corner cuts. Compare
 ``geometry.order_regions``: both regions exclude every rejected design but keep different good
-designs. See also the example ``simple_examples/candidate_region_growth_and_update.py``: it
+designs. See also the example ``solution_spaces/candidate_region_growth_and_update.py``: it
 fits, grows, and updates planar and hull regions inside a search loop.
 """
 

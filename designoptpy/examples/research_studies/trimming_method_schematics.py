@@ -57,7 +57,7 @@ Interactive path. Import the module and inspect the cuts, or split a box yoursel
 (3, 2)
 
 ``run(trimming_slack=0.0, results_folder=None, show_figures=False)`` moves each plane to the
-nearest accepted design. See also the example ``simple_examples/trimming_proposals.py``: it
+nearest accepted design. See also the example ``solution_spaces/trimming_proposals.py``: it
 draws the trimming proposals of one target among padding designs at one slack.
 """
 

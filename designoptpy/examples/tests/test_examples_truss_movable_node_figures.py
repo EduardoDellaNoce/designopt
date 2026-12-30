@@ -13,7 +13,7 @@ from matplotlib.patches import Rectangle
 from designoptpy.core.geometry import Box
 from designoptpy.sso import PlanarRegion
 from designoptpy.truss import MovableNodeTrussStudyName, movable_node_truss_study
-from examples.application_examples.truss_movable_node_figures import (
+from examples.application_examples._truss_movable_node_figures import (
     movable_node_view_angles,
     plot_movable_node_truss,
 )

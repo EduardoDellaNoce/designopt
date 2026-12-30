@@ -111,7 +111,7 @@ The [designoptpy-xray application](../../apps/designoptpy-xray/README.md) adds t
 ## Learn more
 
 - The [tutorials](../../examples/tutorials) teach box SSO (02), multi-fidelity evaluation (04), compensation (05), batch studies (07), requirement spaces (08), component SSO (09), and replicates (10).
-- The [simple examples](../../examples/simple_examples) include the product family lessons, starting with `product_family_design.py`.
+- Explore [solution spaces](../../examples/solution_spaces/README.md) and [product families](../../examples/product_families/README.md) on small problems.
 - The module docstrings hold the theory: `help(designoptpy.sso.box)`, `help(designoptpy.sso.regions)`, and `help(designoptpy.sso.family)`.
 - `help(designoptpy.sso.batch)` defines the batch table columns and cells. `help(designoptpy.sso.xray.parse_xray_workbook)` defines the X-Ray workbook sheets.
 - Runs write progress records to the `designoptpy.sso` logger. `CommonSsoOptions` explains the `logging_level` option.

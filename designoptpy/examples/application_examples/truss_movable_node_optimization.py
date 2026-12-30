@@ -16,8 +16,8 @@ geometries:
 The requirement limits of the combined problem are the responses of the initial truss: a good
 design is neither more flexible nor heavier than the initial truss.
 
-Score. :func:`truss_movable_node_figures.movable_node_requirement_limits` returns the limits,
-and the module docstring of ``truss_movable_node_figures`` defines the relative deficits: near
+Score. :func:`_truss_movable_node_figures.movable_node_requirement_limits` returns the limits,
+and the module docstring of ``_truss_movable_node_figures`` defines the relative deficits: near
 the initial truss, a response ``y`` with the limit ``y0`` has the deficit ``y / y0 - 1``. A
 margin is a negative deficit taken with a positive sign; a margin of 0.1 means a response 10
 percent below the initial one. A good design (both deficits at most zero) gets the score
@@ -53,7 +53,7 @@ deformation, with a printed note.
 
 The default topology ``16-coordinate-planar`` with the default sequential quadratic programming
 (SQP) solver runs each problem to its solver default of 100 iterations, a medium run (see
-``examples/README.md``, "Relative run times"). A fast first run with the small settings of
+``examples/run_times.md``). A fast first run with the small settings of
 :data:`FAST_FIRST_RUN` stops each problem after 5 iterations::
 
     from examples.application_examples.truss_movable_node_optimization import (
@@ -117,7 +117,7 @@ from designoptpy.truss import (
 )
 
 if TYPE_CHECKING or __package__:
-    from .truss_movable_node_figures import (
+    from ._truss_movable_node_figures import (
         STUDY_LABELS,
         MovableNodeStudyKind,
         draw_movable_node_figure,
@@ -128,7 +128,7 @@ if TYPE_CHECKING or __package__:
         save_movable_node_figure,
     )
 else:
-    from truss_movable_node_figures import (
+    from _truss_movable_node_figures import (
         STUDY_LABELS,
         MovableNodeStudyKind,
         draw_movable_node_figure,

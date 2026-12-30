@@ -4,16 +4,16 @@
 """Check the first search decisions and the final bowl designs."""
 
 from numpy.testing import assert_allclose
-from optimization_algorithms.line_searches import (
+
+from designoptpy.point import BrentSearchResult, GradientOptimizationResult, LineSearchResult
+from designoptpy.point.results import GradientIteration
+from examples.optimization_algorithms.line_searches import (
     armijo,
     brent,
     golden_section,
     hager_zhang,
     more_thuente,
 )
-
-from designoptpy.point import BrentSearchResult, GradientOptimizationResult, LineSearchResult
-from designoptpy.point.results import GradientIteration
 
 
 def _first_search(result: GradientOptimizationResult) -> LineSearchResult:

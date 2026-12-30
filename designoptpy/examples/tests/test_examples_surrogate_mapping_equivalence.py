@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from examples.simple_examples.surrogate_mapping_equivalence import run
+from examples.surrogate_models.surrogate_mapping_equivalence import run
 
 
 def test_mapping_returns_the_direct_predictions_and_recovers_the_affine_model() -> None:

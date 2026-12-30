@@ -1,7 +1,7 @@
 # Application examples: connect the code to physical systems
 
 [All examples](../README.md) · [Tutorials](../tutorials/README.md) ·
-[Mathematical examples](../simple_examples/README.md)
+[Solution spaces](../solution_spaces/README.md)
 
 These examples use physical design variables, such as bar dimensions, crash forces, and drone components.
 A model predicts responses, such as stress or acceleration, and requirements limit them.
@@ -30,7 +30,7 @@ print(result.area_ratio, result.good_area_fraction)  # Above 1, so the box holds
 | [truss_movable_node_optimization.py](truss_movable_node_optimization.py) | Node positions optimized for displacement, for mass, and for both margins together. |
 | [truss_movable_node_solution_spaces.py](truss_movable_node_solution_spaces.py) | Where each free node may move while the displacement or mass limit holds, one region per node. |
 
-[truss_movable_node_figures.py](truss_movable_node_figures.py) holds the model, limits, and figures that the two movable-node scripts share.
+[_truss_movable_node_figures.py](_truss_movable_node_figures.py) holds the model, limits, and figures that the two movable-node scripts share.
 
 ## Beams, springs, and distributed properties
 
@@ -68,7 +68,7 @@ so these studies measure their results against it.
 | [uav_seed_search.py](uav_seed_search.py) | A phase I repair that finds a starting design meeting every requirement of each of five products. |
 | [uav_product_family.py](uav_product_family.py) | A five-product drone family that shares component designs, against independent designs. |
 
-[uav_product_family_figures.py](uav_product_family_figures.py) draws the figures of the family study, and
-[uav_product_family_results.py](uav_product_family_results.py) saves and reads its results.
+[_uav_product_family_figures.py](_uav_product_family_figures.py) draws the figures of the family study, and
+[_uav_product_family_results.py](_uav_product_family_results.py) saves and reads its results.
 The component catalogues are snapshots in [data/quadrotor_catalogues](data/quadrotor_catalogues/README.md),
 which states their source, file format, license, and the limits of a catalogue hull.

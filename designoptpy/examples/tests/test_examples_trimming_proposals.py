@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from designoptpy.sso import CornerCut, PlanarCut
-from examples.simple_examples.trimming_proposals import (
+from examples.solution_spaces.trimming_proposals import (
     FIXED_ROWS_2D,
     FIXED_ROWS_3D,
     PROPOSAL_KINDS,

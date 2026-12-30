@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from examples.simple_examples.geometric_models import (
+from examples.solution_spaces.geometric_models import (
     dimension_scaled_sphere,
     distance_to_centers,
     run,

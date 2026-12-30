@@ -212,10 +212,10 @@ Each promotion charges the full resource requested for the new evaluation.
 ## Learn more
 
 - [`plot_wolfe_conditions(search)`](src/designoptpy/point/plotting/gradient.py) compares each retained trial with the objective and slope limits.
-- The [point-optimization lessons](../../examples/simple_examples/README.md#point-optimization-lessons) compare gradient, constrained, and population methods on problems with known minima.
-- [`inspect_optimization_decisions.py`](../../examples/simple_examples/inspect_optimization_decisions.py) prints the decisions of nine methods.
-- [`point_progress_views.py`](../../examples/simple_examples/point_progress_views.py) and [`population_progress_views.py`](../../examples/simple_examples/population_progress_views.py) replay searches in every progress view.
-- [`programming_solver_demos.py`](../../examples/simple_examples/programming_solver_demos.py) solves linear, quadratic, SLP, SQP, and MMA problems with hand-derived solutions.
+- The [comparison lessons](../../examples/optimization_algorithms/comparisons/README.md) compare gradient, constrained, and population methods on problems with known minima.
+- [`inspect_optimization_decisions.py`](../../examples/optimization_algorithms/comparisons/inspect_optimization_decisions.py) prints the decisions of nine methods.
+- [`point_progress_views.py`](../../examples/optimization_algorithms/comparisons/point_progress_views.py) and [`population_progress_views.py`](../../examples/optimization_algorithms/comparisons/population_progress_views.py) replay searches in every progress view.
+- [`programming_solver_demos.py`](../../examples/optimization_algorithms/comparisons/programming_solver_demos.py) solves linear, quadratic, SLP, SQP, and MMA problems with hand-derived solutions.
 - [`tutorial_06_point_optimization.py`](../../examples/tutorials/tutorial_06_point_optimization.py) minimizes a distance, then a performance score, with one point solver.
 - Each method module explains its theory. For example, `help(designoptpy.point.methods.quasi_newton)` shows the quasi-Newton method.
 

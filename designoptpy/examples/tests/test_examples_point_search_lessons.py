@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
-from examples.simple_examples import (
+from examples.optimization_algorithms.comparisons import (
     point_constrained_search,
     point_gradient_search,
     point_population_search,

@@ -17,7 +17,7 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
-from examples.simple_examples.point_lessons import (
+from examples.optimization_algorithms.comparisons._point_lessons import (
     INVALID_NUMERICAL_RESULT,
     PointLesson,
     PointRun,

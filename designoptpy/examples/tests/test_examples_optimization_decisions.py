@@ -10,7 +10,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from numpy.testing import assert_allclose
 
-from examples.simple_examples.inspect_optimization_decisions import run
+from examples.optimization_algorithms.comparisons.inspect_optimization_decisions import run
 
 
 def test_decision_example_reaches_known_minima_and_saves_population_and_bayesian_views(

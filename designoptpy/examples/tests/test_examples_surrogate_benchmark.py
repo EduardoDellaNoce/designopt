@@ -27,8 +27,12 @@ from designoptpy.surrogate import (
     Prediction,
     classify_designs,
 )
-from examples.simple_examples.benchmark_streams import RngStreamIdentity, rng_stream_identity
-from examples.simple_examples.benchmarking_surrogate import (
+from examples.research_studies._benchmark_streams import RngStreamIdentity, rng_stream_identity
+from examples.research_studies._benchmarking_surrogate_figures import (
+    plot_benchmarking_surrogate,
+    plot_surrogate_snapshot,
+)
+from examples.research_studies.benchmarking_surrogate import (
     SURROGATE_METHODS,
     SurrogateBenchmarkRecord,
     SurrogateMethodRecord,
@@ -38,10 +42,9 @@ from examples.simple_examples.benchmarking_surrogate import (
     load_surrogate_record,
     run_surrogate_sweep,
 )
-from examples.simple_examples.benchmarking_surrogate_figures import (
-    plot_benchmarking_surrogate,
-    plot_surrogate_snapshot,
-)
+
+# Load scikit-learn before the shared study or an individually selected SVM fit runs.
+pytestmark = pytest.mark.usefixtures("load_svm")
 
 _SMALL = SurrogateStudyOptions(
     benchmark_keys=("Booth",),

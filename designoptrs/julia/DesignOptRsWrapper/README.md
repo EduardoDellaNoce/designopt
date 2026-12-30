@@ -99,11 +99,8 @@ collide with a Julia binding, are available through `call` only.
 
 ## Learn more
 
-Each example defines a function. Include the file in an interactive session, then call that function.
-
-- [box_and_deficits.jl](examples/box_and_deficits.jl): fixed coordinates, row-aligned requirements, and signed scores.
-- [lbfgs_rosenbrock.jl](examples/lbfgs_rosenbrock.jl): an analytic gradient, a progress callback, and the retained history.
-- [gaussian_process.jl](examples/gaussian_process.jl): a two-output Gaussian process with its uncertainty and fit evidence.
+The [runnable Julia lessons](examples/README.md) cover sampling, callbacks, optimization, solution spaces, surrogate models and engineering problems.
+Include a file in an interactive session and call its function to inspect the result.
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md#test-the-julia-package) describes the test procedure.
 DesignOptRsWrapper is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

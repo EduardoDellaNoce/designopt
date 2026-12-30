@@ -29,7 +29,9 @@ From the repository root:
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-point --example bounded_quadratic
 ```
 
-The [examples](examples/README.md) hold the tutorials and engineering applications.
+Choose a lesson in [Rust](examples/README.md), [Python](python/examples/README.md),
+[Julia](julia/DesignOptRsWrapper/examples/README.md) or [C++](cpp/examples/README.md).
+Start with samples and requirements. Then search for a box or optimize a single design.
 
 ## Components
 

@@ -19,7 +19,7 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import proj3d
 
 from designoptpy.point.benchmarks import BENCHMARK_REGISTRY
-from examples.simple_examples.visualize_benchmark_functions import (
+from examples.research_studies.visualize_benchmark_functions import (
     BenchmarkStatistics,
     compute_benchmark_statistics,
     plot_benchmark,

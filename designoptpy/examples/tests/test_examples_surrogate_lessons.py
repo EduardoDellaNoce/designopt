@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the surrogate model lessons of ``simple_examples`` against known references."""
+"""Check the surrogate model lessons against known references."""
 
 from __future__ import annotations
 
@@ -12,16 +12,16 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
-from examples.simple_examples.surrogate_cross_validation_plots import TRUE_COEFFICIENTS
-from examples.simple_examples.surrogate_cross_validation_plots import (
+from examples.surrogate_models.surrogate_cross_validation_plots import TRUE_COEFFICIENTS
+from examples.surrogate_models.surrogate_cross_validation_plots import (
     run as cross_validation_lesson,
 )
-from examples.simple_examples.surrogate_formula_versus_network import run as formula_lesson
-from examples.simple_examples.surrogate_line_search_samplers import run as line_search_lesson
-from examples.simple_examples.surrogate_linear_model import run as linear_lesson
-from examples.simple_examples.surrogate_svm_classifier_views import run as svm_lesson
-from examples.simple_examples.surrogate_weighted_cross_validation import run as weighted_lesson
-from examples.simple_examples.surrogate_workbook_layouts import run as workbook_lesson
+from examples.surrogate_models.surrogate_formula_versus_network import run as formula_lesson
+from examples.surrogate_models.surrogate_line_search_samplers import run as line_search_lesson
+from examples.surrogate_models.surrogate_linear_model import run as linear_lesson
+from examples.surrogate_models.surrogate_svm_classifier_views import run as svm_lesson
+from examples.surrogate_models.surrogate_weighted_cross_validation import run as weighted_lesson
+from examples.surrogate_models.surrogate_workbook_layouts import run as workbook_lesson
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -138,6 +138,7 @@ def test_line_search_lesson_proposes_designs_on_and_inside_the_predicted_region(
         assert np.all(np.abs(iteration.selected_designs) <= 1.0)
 
 
+@pytest.mark.usefixtures("load_svm")
 def test_svm_lesson_fits_both_cases_and_saves_two_figures(tmp_path: Path) -> None:
     """Each reported accuracy is the training accuracy, and both views are saved."""
     result = svm_lesson(results_folder=tmp_path, show_figures=False)

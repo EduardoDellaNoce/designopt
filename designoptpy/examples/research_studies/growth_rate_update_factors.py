@@ -42,7 +42,7 @@ The figure does not show three clips of the optimizer, all options of
 ``[minimum_growth_factor, maximum_growth_factor]``, and the new rate to
 ``[minimum_growth_rate, maximum_growth_rate]``. With the default factor clip ``[0.2, 1.5]``,
 every factor of the figure above 1.5 is applied as 1.5, and every factor below 0.2 as 0.2.
-See also the example ``simple_examples/growth_and_measure_alternatives.py``: it runs the
+See also the example ``solution_spaces/growth_and_measure_alternatives.py``: it runs the
 policies inside complete box searches, where these clips apply.
 
 What a run prints, saves, and shows. A call of :func:`run`, and also direct execution, prints

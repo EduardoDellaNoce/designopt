@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from designoptpy.core.io import read_run_results
-from examples.simple_examples.data_to_model_to_solution_space import (
+from examples.surrogate_models.data_to_model_to_solution_space import (
     DATA_FILE,
     XRAY_FILE,
     LinearModelRecord,

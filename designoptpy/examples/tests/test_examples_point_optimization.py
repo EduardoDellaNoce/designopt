@@ -14,7 +14,7 @@ from numpy.testing import assert_allclose
 from designoptpy.point.adapters import ScipyMinimizeOptions
 from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions
 from designoptpy.point.methods.pattern_search import PatternSearchOptions
-from examples.simple_examples.point_optimization import (
+from examples.optimization_algorithms.comparisons.point_optimization import (
     ProblemFamily,
     himmelblau,
     make_problem,

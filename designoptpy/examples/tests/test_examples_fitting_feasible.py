@@ -5,7 +5,9 @@
 
 import numpy as np
 from numpy.testing import assert_allclose
-from optimization_algorithms.tier_05_fitting_and_equations import (
+
+from designoptpy.point import OptimizationStatus
+from examples.optimization_algorithms.tier_05_fitting_and_equations import (
     bounded_least_squares,
     broyden,
     dogbox,
@@ -15,13 +17,11 @@ from optimization_algorithms.tier_05_fitting_and_equations import (
     powell_hybrid,
     trust_region_reflective,
 )
-from optimization_algorithms.tier_06_feasible_directions import (
+from examples.optimization_algorithms.tier_06_feasible_directions import (
     feasible_directions,
     gradient_projection,
     spectral_projected_gradient,
 )
-
-from designoptpy.point import OptimizationStatus
 
 
 def test_linear_fits_refit_the_free_coefficient() -> None:

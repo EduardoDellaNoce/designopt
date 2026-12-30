@@ -1,13 +1,47 @@
 # DesignOptRs examples
 
-Runnable native lessons and engineering applications for DesignOptRs.
-Each binary shows one method on a small problem, usually with a known answer.
-Most binaries check their result against that reference and fail when a check fails.
-The lessons need no Python, network service, or display server. The workbooks and the quadrotor catalogue that they read
-are packaged in [data](data/README.md).
+Choose your language. Each guide links to runnable lessons with a question to investigate.
 
-Each lesson has a DesignOptPy counterpart, usually with the same name.
-Native seeds do not reproduce NumPy random streams, so random results differ in their numbers, not in their lesson.
+[Rust](#learning-path) | [Python](../python/examples/README.md) |
+[Julia](../julia/DesignOptRsWrapper/examples/README.md) | [C++](../cpp/examples/README.md)
+
+## Choose a Rust lesson
+
+| I want to | Start here | Continue with |
+| --- | --- | --- |
+| Find ranges of good designs | [One interval](../crates/designopt-sso/examples/box_interval.rs) | [Solution spaces and requirement spaces](#solution-spaces-and-requirement-spaces) |
+| Optimize a single design | [Bounded quadratic](../crates/designopt-point/examples/bounded_quadratic.rs) | [Compare methods](#point-optimization) |
+| Understand a solver decision | [Why does steepest descent zigzag?](src/bin/steepest_descent.rs) | [Optimization algorithms by tier](optimization_algorithms.md) |
+| Learn an expensive response | [Check predictions on held-out points](src/bin/surrogate_regression.rs) | [Surrogate models and data](#surrogate-models-and-data) |
+| Share components across products | [Find overlapping intervals](src/bin/product_family_shared_intervals.rs) | [Product families](#product-families) |
+| Check an engineering model | [Compare a truss with hand statics](src/bin/application_truss.rs) | [Engineering applications](#engineering-applications) |
+| Try a numerical tool | [Compare sampling methods](src/bin/sampling_methods.rs) | [Numerical tools](#numerical-tools) |
+
+The two short crate examples give their own Cargo commands.
+For the other lessons, see [Run a lesson](#run-a-lesson).
+The [data folder](data/README.md) includes the workbooks and the quadrotor catalogue.
+
+## Learning path
+
+Solution space optimization (SSO) searches for a region of designs that meet the requirements.
+Read the module documentation at the top of each source file before you change its inputs.
+It states the problem, the reference, the checks, and the limits of the lesson.
+
+| Order | Binary | What it teaches |
+| --- | --- | --- |
+| 01 | [tutorial_01_system_mapping](src/bin/tutorial_01_system_mapping.rs) | Map beam dimensions to responses and convert them to signed requirement deficits. |
+| 02 | [tutorial_02_box_solution_space](src/bin/tutorial_02_box_solution_space.rs) | Grow and trim a box solution space in a disk and in a sphere, and compare it with the analytic box. |
+| 02a | [surrogate_regression](src/bin/surrogate_regression.rs) | Fit polynomial and Gaussian-process models and validate them at held-out points. |
+| 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Learn a surrogate in two active-learning stages and validate its labels. |
+| 04 | [tutorial_04_multi_fidelity](src/bin/tutorial_04_multi_fidelity.rs) | Compare box searches with the true model, a surrogate, and both together. |
+| 05 | [tutorial_05_compensation](src/bin/tutorial_05_compensation.rs) | Compare a compensation box in the A-space with a full-design box. |
+| 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a distance, then a performance score, with one point solver, and check both. |
+| 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Run a workbook of SSO option cases as one batch and compare them. |
+| 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Compare labels and box searches under the four requirement-space rules. |
+| 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search coupled component regions and compare their product with the analytic product. |
+| 10 | [tutorial_10_independent_replicates](src/bin/tutorial_10_independent_replicates.rs) | Repeat a paired SSO batch over independent seeds and summarize the outcomes. |
+
+[Choose a topic](#lessons-by-topic) or [trace a solver decision](optimization_algorithms.md).
 
 ## Run a lesson
 
@@ -86,235 +120,6 @@ Start with `--fast-first-run`, or add `--release` after `cargo run`:
 ```powershell
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin application_crash_workbook -- --gui
 ```
-
-## Optimization algorithms
-
-Start with `cargo run -p designopt-examples --bin steepest_descent` from `designoptrs`.
-Open `progress.svg` to see the zigzag. Then check the first trial steps in `line_search.svg`.
-
-Choose a tier by the question you want to answer. Each lesson runs on its own.
-
-| How do I take a step? | How do I handle constraints or limited information? | How do I choose among competing designs? |
-| --- | --- | --- |
-| [01 First steps](#tier-01-first-steps) | [06 Bounds and feasible directions](#tier-06-bounds-and-feasible-directions) | [11 Global search](#tier-11-global-search) |
-| [02 Gradient methods](#tier-02-gradient-methods) | [07 Mathematical programs](#tier-07-mathematical-programs) | [12 Population methods](#tier-12-population-methods) |
-| [03 Searching without derivatives](#tier-03-searching-without-derivatives) | [08 Nonlinear constraints](#tier-08-nonlinear-constraints) | [13 Multiple objectives](#tier-13-multiple-objectives) |
-| [04 Controlling the step](#tier-04-controlling-the-step) | [09 Derivative-free models and meshes](#tier-09-derivative-free-models-and-meshes) | [14 Expensive evaluations](#tier-14-expensive-evaluations) |
-| [05 Fitting and solving equations](#tier-05-fitting-and-solving-equations) | [10 Stochastic updates and proximal steps](#tier-10-stochastic-updates-and-proximal-steps) | [15 Integer and conic programs](#tier-15-integer-and-conic-programs) |
-
-### Tier 01. First steps
-
-| Lesson | Question |
-| --- | --- |
-| [Steepest descent](src/bin/steepest_descent.rs) | Why does the path cross the valley repeatedly? |
-
-### Line searches
-
-After steepest descent, explore how each search selects a step along the same direction.
-Compare the first trials in `trial_order.svg` with the minimum at 0.2 in `line_search.svg`.
-
-| Search | Question |
-| --- | --- |
-| [Golden section](src/bin/golden_section.rs) | Which part of the interval can we discard? |
-| [Brent](src/bin/brent.rs) | When is a parabolic step useful? |
-| [Armijo](src/bin/armijo.rs) | Why reject a step that lowers the cost? |
-| [Moré and Thuente](src/bin/more_thuente.rs) | When does the slope permit acceptance? |
-| [Hager and Zhang](src/bin/hager_zhang.rs) | What happens when rounding hides a decrease? |
-
-### Tier 02. Gradient methods
-
-| Lesson | Question |
-| --- | --- |
-| [Conjugate gradient](src/bin/conjugate_gradient.rs) | How does the previous direction change the second move? |
-| [Modified Newton](src/bin/modified_newton.rs) | When does a local quadratic need a shift? |
-| [Quasi-Newton](src/bin/quasi_newton.rs) | What does the first curvature update learn? Review [the strong Wolfe test](src/bin/more_thuente.rs). |
-
-The four gradient methods in tiers 01 and 02 start on the same bowl. The two Newton methods also solve the Rosenbrock problem.
-Compare their full paths in `directions.svg` and the final costs in `dashboard.svg`.
-
-### Tier 03. Searching without derivatives
-
-| Lesson | Question |
-| --- | --- |
-| [Pattern search](src/bin/pattern_search.rs) | Which neighbor wins the poll? |
-| [Nelder–Mead](src/bin/nelder_mead.rs) | When is expansion better than reflection? |
-| [Powell conjugate directions](src/bin/powell_conjugate_directions.rs) | What does the extension probe tell us? Review [Brent’s method](src/bin/brent.rs). |
-| [Subplex](src/bin/subplex.rs) | How does coordinate movement select the next groups? |
-
-### Tier 04. Controlling the step
-
-| Lesson | Question |
-| --- | --- |
-| [Limited-memory BFGS](src/bin/limited_memory_bfgs.rs) | What can we learn from one stored pair? Review [Armijo backtracking](src/bin/armijo.rs). |
-| [Truncated Newton](src/bin/truncated_newton.rs) | Why stop at negative curvature? Review [Armijo backtracking](src/bin/armijo.rs). |
-| [Steihaug trust region](src/bin/trust_region.rs) | When does the solver shrink the radius? |
-| [Dogleg](src/bin/trust_region_dogleg.rs) | Where does the path to the Newton step meet the boundary? |
-| [Symmetric rank-one update](src/bin/trust_region_sr1.rs) | What can a rejected trial teach the next model? |
-| [Lanczos](src/bin/trust_region_lanczos.rs) | Which directions can the reduced model miss? |
-
-### Tier 05. Fitting and solving equations
-
-| Lesson | Question |
-| --- | --- |
-| [Nonnegative least squares](src/bin/nonnegative_least_squares.rs) | Which coefficient should enter the fit first? |
-| [Bounded least squares](src/bin/bounded_least_squares.rs) | Why does limiting one coefficient change another? |
-| [Gauss–Newton](src/bin/gauss_newton.rs) | Why shorten a step from a linearized fit? |
-| [Levenberg–Marquardt](src/bin/levenberg_marquardt.rs) | How does damping reduce an overambitious step? |
-| [Dogbox](src/bin/dogbox.rs) | What can move after a variable reaches its bound? |
-| [Reflective trust region](src/bin/trust_region_reflective.rs) | When does reflection help the fit? |
-| [Powell hybrid](src/bin/powell_hybrid.rs) | Does a stationary residual imply a root? |
-| [Broyden](src/bin/broyden.rs) | Why do two updates predict different roots? |
-
-### Tier 06. Bounds and feasible directions
-
-| Lesson | Question |
-| --- | --- |
-| [Spectral projected gradient](src/bin/spectral_projected_gradient.rs) | Why accept a temporary increase in cost? |
-| [Gradient projection](src/bin/gradient_projection.rs) | Which constraint limits the step? |
-| [Feasible directions](src/bin/feasible_directions.rs) | How can a constraint with slack influence the direction? |
-
-### Tier 07. Mathematical programs
-
-| Lesson | Question |
-| --- | --- |
-| [Simplex](src/bin/simplex.rs) | How does the dual simplex reassign hours after a bound changes? |
-| [Active set](src/bin/active_set.rs) | Which variables can still move after a step reaches a bound? |
-| [Quadratic interior point](src/bin/quadratic_interior_point.rs) | What does the corrector add to the first step? |
-| [Alternating direction method of multipliers](src/bin/admm.rs) | Why can polishing improve the answer while raising the cost? |
-
-### Tier 08. Nonlinear constraints
-
-| Lesson | Question |
-| --- | --- |
-| [Penalty](src/bin/penalty.rs) | Why can the cheapest point violate the constraint? |
-| [Log barrier](src/bin/barrier.rs) | What keeps the solution away from an active bound? |
-| [Augmented Lagrangian](src/bin/augmented_lagrangian.rs) | How can the next solve use the previous constraint violation? |
-| [Interior point](src/bin/interior_point.rs) | Why do full steps stop short of the bound? |
-| [Sequential linear programming](src/bin/sequential_linear_programming.rs) | How reliable is a linear approximation to a disk? |
-| [Method of moving asymptotes](src/bin/method_of_moving_asymptotes.rs) | Why do the asymptotes move closer after a reversal? |
-| [Conservative moving asymptotes](src/bin/conservative_mma.rs) | When does the model need a second try? |
-| [Generalized reduced gradient](src/bin/generalized_reduced_gradient.rs) | How does a Newton correction restore feasibility? |
-| [Sequential quadratic programming (SQP)](src/bin/sequential_quadratic_programming.rs) | Why does the first quadratic step stop short? |
-| [Reduced-Hessian SQP](src/bin/reduced_hessian_sqp.rs) | How do two slopes reveal curvature along a feasible line? |
-| [Trust-region SQP](src/bin/trust_region_sqp.rs) | Which part of the step reduces the violation? |
-| [Filter SQP](src/bin/filter_sqp.rs) | When can the filter reject a cheaper trial? |
-
-### Tier 09. Derivative-free models and meshes
-
-| Lesson | Question |
-| --- | --- |
-| [COBYLA](src/bin/cobyla.rs) | How do linear approximations guide a trial? |
-| [UOBYQA](src/bin/uobyqa.rs) | Why does mixed curvature require a sixth sample? |
-| [NEWUOA](src/bin/newuoa.rs) | Which curvature survives when a sample leaves the model? |
-| [BOBYQA](src/bin/bobyqa.rs) | How can a step keep moving along a bound? |
-| [LINCOA](src/bin/lincoa.rs) | Why sample outside a linear constraint? |
-| [COBYQA](src/bin/cobyqa.rs) | How does a quadratic model correct a tangent step? |
-| [Orthogonal mesh adaptive direct search](src/bin/mesh_adaptive_search.rs) | How does a finer mesh change the poll directions? |
-| [Lower triangular mesh adaptive direct search](src/bin/ltmads.rs) | Can a random basis find a valley between the axes? |
-| [Implicit filtering](src/bin/implicit_filtering.rs) | When should the sample spacing shrink? |
-
-### Tier 10. Stochastic updates and proximal steps
-
-| Lesson | Question |
-| --- | --- |
-| [Stochastic gradient](src/bin/stochastic_gradient.rs) | Why does the average training loss differ from the final loss? |
-| [Momentum](src/bin/momentum.rs) | How does a previous step carry the design past its target? |
-| [Nesterov momentum](src/bin/nesterov.rs) | Where does the method sample the next gradient? |
-| [AdaGrad](src/bin/adagrad.rs) | Why does the second update shrink? |
-| [RMSProp](src/bin/rmsprop.rs) | How can a step exceed the learning rate? |
-| [Adam](src/bin/adam.rs) | Why correct both averages for their initial zeros? |
-| [AMSGrad](src/bin/amsgrad.rs) | What happens after a large squared gradient? |
-| [Proximal gradient](src/bin/proximal_gradient.rs) | Why does one coordinate become exactly zero? |
-| [Fast iterative shrinkage-thresholding (FISTA)](src/bin/fista.rs) | How does a restart change the step after an overshoot? |
-
-### Tier 11. Global search
-
-| Lesson | Question |
-| --- | --- |
-| [Direct sampling](src/bin/sampling_optimization.rs) | How much does one batch of samples tell us? |
-| [Multistart](src/bin/multistart.rs) | Which samples launch a local search? |
-| [Simulated annealing](src/bin/simulated_annealing.rs) | How does reheating change the chance of moving uphill? |
-| [Basin hopping](src/bin/basin_hopping.rs) | Can the search accept a higher minimum and keep the lower one? |
-| [Dividing rectangles (DIRECT)](src/bin/dividing_rectangles.rs) | Which boxes deserve a closer look? |
-| [Simplicial homology](src/bin/simplicial_homology_global_optimization.rs) | How does a finer triangulation change the local starts? |
-| [StoGO](src/bin/stogo.rs) | Can one random start change which box splits next? |
-
-### Tier 12. Population methods
-
-| Lesson | Question |
-| --- | --- |
-| [Genetic algorithm](src/bin/genetic_algorithm.rs) | Why can the runner-up become the first parent? |
-| [Differential evolution](src/bin/differential_evolution.rs) | When can the difference between two designs displace a third? |
-| [Particle swarm](src/bin/particle_swarm.rs) | Why does a particle stop short of the leader? |
-| [Controlled random search](src/bin/controlled_random_search.rs) | What can a rejected reflection teach the next trial? |
-| [Ant colony](src/bin/ant_colony.rs) | How does an ant choose where to sample? |
-| [Artificial bee colony](src/bin/artificial_bee_colony.rs) | Why abandon the best food source? |
-| [Covariance matrix adaptation](src/bin/covariance_matrix_adaptation.rs) | How do covariance and restarts change the search? |
-| [Natural evolution strategy](src/bin/natural_evolution_strategy.rs) | How can the same ranks change two distributions differently? |
-| [Stochastic ranking evolution strategy](src/bin/stochastic_ranking_evolution_strategy.rs) | Why can an infeasible design become the first parent? |
-| [ESCH](src/bin/esch.rs) | Can one Cauchy mutation beat both parents? |
-
-### Tier 13. Multiple objectives
-
-| Lesson | Question |
-| --- | --- |
-| [Weighted sum](src/bin/scalarization.rs) | Which compromise does a weighted sum select? |
-| [Scalarized Pareto front](src/bin/scalarized_pareto_front.rs) | How do three scalarizations choose different points? |
-| [Goal attainment](src/bin/goal_attainment.rs) | How does a goal change the minimax solution? |
-| [Normal boundary intersection](src/bin/normal_boundary_intersection.rs) | Can an intersection produce a dominated design? |
-| [Nondominated sorting (NSGA-II)](src/bin/pareto_search.rs) | How close is the archive to the known Pareto front? |
-| [Reference directions (NSGA-III)](src/bin/pareto_survival.rs) | How do three survival rules fill the last five places? |
-| [Adaptive geometry](src/bin/adaptive_geometry.rs) | How does a new neighbor change a survival score? |
-| [Strength Pareto evolution](src/bin/strength_pareto_evolution.rs) | Why update neighbor distances after removing a design? |
-| [Hypervolume evolution](src/bin/hypervolume_evolution.rs) | Why measure just one front at a time? |
-| [Decomposition evolution](src/bin/decomposition_evolution.rs) | Can one child win two subproblems? |
-
-### Tier 14. Expensive evaluations
-
-| Lesson | Question |
-| --- | --- |
-| [Radial basis search](src/bin/radial_basis_optimization.rs) | Why pass over the lowest predicted merit? |
-| [Random forest search](src/bin/random_forest_optimization.rs) | Why can disagreement between trees favor a trial? |
-| [Tree-structured Parzen estimator](src/bin/tree_parzen_estimator.rs) | What makes a probability ratio useful for ranking trials? |
-| [Successive halving](src/bin/successive_halving.rs) | How can a small budget reverse the ranking? |
-| [Bayesian optimization](src/bin/bayesian_optimization.rs) | Is the most likely improvement also the largest expected gain? |
-| [Bayesian feasibility search](src/bin/bayesian_feasibility_search.rs) | How does predicted feasibility affect the next evaluation? |
-| [ParEGO](src/bin/parego.rs) | How can one model search for several tradeoffs? |
-| [Multi-objective Bayesian optimization](src/bin/multiobjective_bayesian_optimization.rs) | How does the measured gain compare with its prediction? |
-
-### Tier 15. Integer and conic programs
-
-| Lesson | Question |
-| --- | --- |
-| [Branch and bound](src/bin/branch_and_bound.rs) | Can a single cut prove optimality at the root? |
-| [Nonlinear branch and bound](src/bin/nonlinear_branch_and_bound.rs) | Why check another branch after finding the best integer design? |
-| [Outer approximation](src/bin/outer_approximation.rs) | How does a tangent cut change the next integer choice? |
-| [Spatial branch and bound](src/bin/spatial_branch_and_bound.rs) | Why split another box after finding a low cost? |
-| [Conic interior point](src/bin/conic_interior_point.rs) | What proves that a circle covering three points is the smallest possible? |
-
-[Compare several methods on one problem](#point-optimization).
-
-## Learning path
-
-SSO is solution space optimization: the search for a region of good designs instead of one design.
-Read the module documentation at the top of each source file before you change its inputs.
-It states the problem, the reference, the checks, and the limits of the lesson.
-
-| Order | Binary | What it teaches |
-| --- | --- | --- |
-| 01 | [tutorial_01_system_mapping](src/bin/tutorial_01_system_mapping.rs) | Map beam dimensions to responses and convert them to signed requirement deficits. |
-| 02 | [tutorial_02_box_solution_space](src/bin/tutorial_02_box_solution_space.rs) | Grow and trim a box solution space in a disk and in a sphere, and compare it with the analytic box. |
-| 02a | [surrogate_regression](src/bin/surrogate_regression.rs) | Fit polynomial and Gaussian-process models and validate them at held-out points. |
-| 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Learn a surrogate in two active-learning stages and validate its labels. |
-| 04 | [tutorial_04_multi_fidelity](src/bin/tutorial_04_multi_fidelity.rs) | Compare box searches with the true model, a surrogate, and both together. |
-| 05 | [tutorial_05_compensation](src/bin/tutorial_05_compensation.rs) | Compare a compensation box in the A-space with a full-design box. |
-| 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a distance, then a performance score, with one point solver, and check both. |
-| 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Run a workbook of SSO option cases as one batch and compare them. |
-| 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Compare labels and box searches under the four requirement-space rules. |
-| 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search coupled component regions and compare their product with the analytic product. |
-| 10 | [tutorial_10_independent_replicates](src/bin/tutorial_10_independent_replicates.rs) | Repeat a paired SSO batch over independent seeds and summarize the outcomes. |
-
-After the tutorials, continue with the topic that you need.
 
 ## Lessons by topic
 

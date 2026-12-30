@@ -16,7 +16,7 @@ negative is an A-space design for which a policy search failed although the inde
 found a witness.
 
 What a call does. :func:`run` repeats the formula study of
-``simple_examples/benchmarking_solution_compensation_spaces.py`` on one physical problem, the
+``research_studies/benchmarking_solution_compensation_spaces.py`` on one physical problem, the
 cinematic product of ``application_examples/uav_seed_search.py`` (payload 500 g, battery
 voltage 24 V). Every compensation search is bounded by one sampling box. The call runs:
 
@@ -84,7 +84,7 @@ A bounded call without files, whose result the reader can inspect::
     study.benchmark.runs[0].policies[0].evaluation_metadata.termination
 
 Run time: the default study is long, and the fast first run is short (see
-``examples/README.md``, "Relative run times"). The preparation of the default study uses 40,847
+``examples/run_times.md``). The preparation of the default study uses 40,847
 model rows (13 valid designs from 45 of 130 starts), and then the study runs five A-space
 designs. Direct execution runs the default study; ``--fast-first-run`` runs the reduced settings of
 :data:`FAST_FIRST_RUN`, ``--no-save`` writes no file, and ``--no-show`` opens no window.
@@ -114,102 +114,41 @@ from designoptpy.core.sampling import latin_hypercube_sample
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import CompensationEvaluator, CompensationScoring
 
-# This study reuses modules of two other example folders. Three import contexts must work:
-# the type checker, a package import (examples.research_studies.uav_compensation_benchmark),
-# and direct execution of this file.
 if TYPE_CHECKING:
-    # mypy resolves the example folders as top-level packages (mypy_path "examples").
-    from application_examples.quadrotor_uav import (
-        QUADROTOR_COMPONENTS,
-        ComponentName,
-        component_hull_facets,
-    )
-    from application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
     from matplotlib.figure import Figure
-    from simple_examples.benchmark_streams import RngStreamIdentity, rng_stream_identity
-    from simple_examples.benchmarking_solution_compensation_spaces import (
-        DEFAULT_TOLERANCE,
-        OLD_OBJECTIVE_LIMIT,
-        POLICY_NAMES,
-        PREPARATION_STARTS_PER_VARIABLE,
-        REUSE_TOLERANCE,
-        WITNESS_BATCH_SIZE,
-        CompensationBenchmarkResult,
-        CompensationRunResult,
-        LimitedSolve,
-        LimitedSolveOutput,
-        PolicyName,
-        PolicyRunResult,
-        PreparationResult,
-        StudySolver,
-        plot_policy_evaluations,
-        print_compensation_summary,
-        search_compensation_witnesses,
-        slsqp_solver,
-        summarize_policy_run,
-    )
-elif __package__:
-    from ..application_examples.quadrotor_uav import (
-        QUADROTOR_COMPONENTS,
-        ComponentName,
-        component_hull_facets,
-    )
-    from ..application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
-    from ..simple_examples.benchmark_streams import RngStreamIdentity, rng_stream_identity
-    from ..simple_examples.benchmarking_solution_compensation_spaces import (
-        DEFAULT_TOLERANCE,
-        OLD_OBJECTIVE_LIMIT,
-        POLICY_NAMES,
-        PREPARATION_STARTS_PER_VARIABLE,
-        REUSE_TOLERANCE,
-        WITNESS_BATCH_SIZE,
-        CompensationBenchmarkResult,
-        CompensationRunResult,
-        LimitedSolve,
-        LimitedSolveOutput,
-        PolicyName,
-        PolicyRunResult,
-        PreparationResult,
-        StudySolver,
-        plot_policy_evaluations,
-        print_compensation_summary,
-        search_compensation_witnesses,
-        slsqp_solver,
-        summarize_policy_run,
-    )
-else:
-    # Direct execution puts only this folder on sys.path. Add the folder that holds the
-    # examples package, then import the sibling folders by their package names. Only a process
-    # that runs this file as a script changes sys.path.
+
+if not __package__:
+    # Direct execution adds this study's folder only. Include the root of the examples package.
     sys.path.insert(1, str(Path(__file__).resolve().parents[2]))
-    from examples.application_examples.quadrotor_uav import (
-        QUADROTOR_COMPONENTS,
-        ComponentName,
-        component_hull_facets,
-    )
-    from examples.application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
-    from examples.simple_examples.benchmark_streams import RngStreamIdentity, rng_stream_identity
-    from examples.simple_examples.benchmarking_solution_compensation_spaces import (
-        DEFAULT_TOLERANCE,
-        OLD_OBJECTIVE_LIMIT,
-        POLICY_NAMES,
-        PREPARATION_STARTS_PER_VARIABLE,
-        REUSE_TOLERANCE,
-        WITNESS_BATCH_SIZE,
-        CompensationBenchmarkResult,
-        CompensationRunResult,
-        LimitedSolve,
-        LimitedSolveOutput,
-        PolicyName,
-        PolicyRunResult,
-        PreparationResult,
-        StudySolver,
-        plot_policy_evaluations,
-        print_compensation_summary,
-        search_compensation_witnesses,
-        slsqp_solver,
-        summarize_policy_run,
-    )
+
+from examples.application_examples.quadrotor_uav import (
+    QUADROTOR_COMPONENTS,
+    ComponentName,
+    component_hull_facets,
+)
+from examples.application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
+from examples.research_studies._benchmark_streams import RngStreamIdentity, rng_stream_identity
+from examples.research_studies.benchmarking_solution_compensation_spaces import (
+    DEFAULT_TOLERANCE,
+    OLD_OBJECTIVE_LIMIT,
+    POLICY_NAMES,
+    PREPARATION_STARTS_PER_VARIABLE,
+    REUSE_TOLERANCE,
+    WITNESS_BATCH_SIZE,
+    CompensationBenchmarkResult,
+    CompensationRunResult,
+    LimitedSolve,
+    LimitedSolveOutput,
+    PolicyName,
+    PolicyRunResult,
+    PreparationResult,
+    StudySolver,
+    plot_policy_evaluations,
+    print_compensation_summary,
+    search_compensation_witnesses,
+    slsqp_solver,
+    summarize_policy_run,
+)
 
 #: Row of the cinematic product in uav_problem().
 CINEMATIC_VARIANT: Final[int] = 1

@@ -5,9 +5,6 @@
 
 from __future__ import annotations
 
-import os
-import random
-from importlib import import_module
 from pathlib import Path
 from typing import cast
 
@@ -17,11 +14,11 @@ import pytest
 from designoptpy.core.io import read_run_results
 from designoptpy.sso import CandidateRegion, ConvexHullRegion
 from designoptpy.surrogate import classify_designs
-from examples.simple_examples.hollow_sphere_component_solution_spaces import (
+from examples.solution_spaces.hollow_sphere_component_solution_spaces import (
     run as component_study,
 )
-from examples.simple_examples.hollow_sphere_projection import run as projection_study
-from examples.simple_examples.hollow_sphere_surrogate_comparison import run as surrogate_study
+from examples.solution_spaces.hollow_sphere_projection import run as projection_study
+from examples.solution_spaces.hollow_sphere_surrogate_comparison import run as surrogate_study
 
 
 def test_hollow_sphere_component_study_starts_in_a_thick_shell_and_saves_its_record(
@@ -112,19 +109,9 @@ def test_hollow_sphere_projection_evaluates_each_pair_with_and_without_figures(
         assert good + outside + inside == pair["samples"] == 4
 
 
+@pytest.mark.usefixtures("load_svm")
 def test_hollow_sphere_surrogate_records_follow_the_shell_and_the_predictions() -> None:
     """True labels follow the shell, and error masks and fractions follow the predictions."""
-    # On first import, scikit-learn sets OpenMP defaults and Rich draws a style identifier.
-    # Isolate only the import so the state guard still checks the entire study.
-    missing = [key for key in ("KMP_DUPLICATE_LIB_OK", "KMP_INIT_AT_FORK") if key not in os.environ]
-    stream = random.getstate()
-    try:
-        import_module("sklearn.svm")
-    finally:
-        random.setstate(stream)
-        for key in missing:
-            os.environ.pop(key, None)
-
     study = surrogate_study(
         top_down_iterations=1,
         max_evaluations=16,

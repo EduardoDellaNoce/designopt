@@ -13,6 +13,11 @@ import pytest
 from designoptpy.core import coerce_evaluation
 from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
+from examples.research_studies.benchmarking_solution_compensation_spaces import (
+    DEFAULT_TOLERANCE,
+    POLICY_NAMES,
+    REUSE_TOLERANCE,
+)
 from examples.research_studies.uav_compensation_benchmark import (
     A_SPACE_MASK,
     FAST_FIRST_RUN,
@@ -20,11 +25,6 @@ from examples.research_studies.uav_compensation_benchmark import (
     SAMPLING_BOX_UPPER,
     run,
     uav_policy_evaluators,
-)
-from examples.simple_examples.benchmarking_solution_compensation_spaces import (
-    DEFAULT_TOLERANCE,
-    POLICY_NAMES,
-    REUSE_TOLERANCE,
 )
 
 _LOWER = np.array(SAMPLING_BOX_LOWER)

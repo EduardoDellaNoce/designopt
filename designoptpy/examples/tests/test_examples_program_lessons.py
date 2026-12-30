@@ -5,13 +5,15 @@
 
 import numpy as np
 from numpy.testing import assert_allclose
-from optimization_algorithms.tier_07_mathematical_programs import (
+
+from designoptpy.point import SqpIteration
+from examples.optimization_algorithms.tier_07_mathematical_programs import (
     active_set,
     admm,
     quadratic_interior_point,
     simplex,
 )
-from optimization_algorithms.tier_08_nonlinear_constraints import (
+from examples.optimization_algorithms.tier_08_nonlinear_constraints import (
     augmented_lagrangian,
     barrier,
     conservative_mma,
@@ -25,8 +27,6 @@ from optimization_algorithms.tier_08_nonlinear_constraints import (
     sequential_quadratic_programming,
     trust_region_sqp,
 )
-
-from designoptpy.point import SqpIteration
 
 
 def test_programs_continue_past_the_first_blocking_bound() -> None:

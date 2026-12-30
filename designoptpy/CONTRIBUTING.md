@@ -78,8 +78,10 @@ its figures. A test therefore opts out explicitly:
 - Pass `results_folder=None`, or a temporary folder such as `tmp_path` when the test checks the run record.
 - Pass `show_figures=False` where the function has that option.
 
-The standalone script test runs each script in a temporary folder with `--no-show` and `--fast-first-run`
-when the script supports them.
+The standalone test discovers scripts recursively under `examples`, outside `tests`.
+Start each support module name with `_` so the test skips it.
+The test runs each script in a temporary folder and checks that it reports a run folder.
+It passes `--no-show`, `--no-gif` and `--fast-first-run` where supported.
 Two guards catch a missed opt-out: the root `conftest.py` sets `MPLBACKEND=Agg`, and `examples/tests/conftest.py`
 sets the offscreen Qt platform. A component whose tests create pyplot figures has a `tests/conftest.py`
 that closes them. The component source archive contains that file, so a standalone test run closes them too.

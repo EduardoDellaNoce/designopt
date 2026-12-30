@@ -92,11 +92,11 @@ Editable figure files (`load_figure`) are pickles. Loading a pickle can run code
 
 ## Examples
 
-- [performance_score_contour.py](../../examples/simple_examples/performance_score_contour.py): deficits, labels, and scores on a grid of two measures.
-- [sampling_methods.py](../../examples/simple_examples/sampling_methods.py): the samplers side by side.
-- [bounding_box_samples.py](../../examples/simple_examples/bounding_box_samples.py), [ellipse_classification.py](../../examples/simple_examples/ellipse_classification.py), and [convex_hull_membership.py](../../examples/simple_examples/convex_hull_membership.py): the geometry classes.
-- [surrogate_mapping_equivalence.py](../../examples/simple_examples/surrogate_mapping_equivalence.py): a fitted surrogate as a mapping.
-- [runge_kutta_oscillator.py](../../examples/simple_examples/runge_kutta_oscillator.py) and [signal_filtering.py](../../examples/simple_examples/signal_filtering.py): integration and filters.
-- [color_gallery.py](../../examples/simple_examples/color_gallery.py): every palette and colormap.
+- [performance_score_contour.py](../../examples/numerical_tools/performance_score_contour.py): deficits, labels, and scores on a grid of two measures.
+- [sampling_methods.py](../../examples/numerical_tools/sampling_methods.py): the samplers side by side.
+- [bounding_box_samples.py](../../examples/numerical_tools/bounding_box_samples.py), [ellipse_classification.py](../../examples/numerical_tools/ellipse_classification.py), and [convex_hull_membership.py](../../examples/numerical_tools/convex_hull_membership.py): the geometry classes.
+- [surrogate_mapping_equivalence.py](../../examples/surrogate_models/surrogate_mapping_equivalence.py): a fitted surrogate as a mapping.
+- [runge_kutta_oscillator.py](../../examples/numerical_tools/runge_kutta_oscillator.py) and [signal_filtering.py](../../examples/numerical_tools/signal_filtering.py): integration and filters.
+- [color_gallery.py](../../examples/numerical_tools/color_gallery.py): every palette and colormap.
 
 The [examples index](../../examples/README.md) lists the other lessons.

@@ -9,7 +9,10 @@ from pathlib import Path
 
 from numpy.testing import assert_allclose
 
-from examples.simple_examples import point_progress_views, population_progress_views
+from examples.optimization_algorithms.comparisons import (
+    point_progress_views,
+    population_progress_views,
+)
 
 
 def test_point_progress_lesson_saves_one_figure_per_view(tmp_path: Path) -> None:
