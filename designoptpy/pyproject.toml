@@ -13,6 +13,7 @@ license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
     "designoptpy-core[all]>=0.1.0,<0.2",
+    "designoptpy-mdo>=0.1.0,<0.2",
     "designoptpy-point[all]>=0.1.0,<0.2",
     "designoptpy-surrogate>=0.1.0,<0.2",
     "designoptpy-sso>=0.1.0,<0.2",
@@ -60,6 +61,7 @@ members = ["packages/*", "apps/*", "examples"]
 [tool.uv.sources]
 designoptpy = { workspace = true }
 designoptpy-core = { workspace = true }
+designoptpy-mdo = { workspace = true }
 designoptpy-point = { workspace = true }
 designoptpy-surrogate = { workspace = true }
 designoptpy-sso = { workspace = true }
@@ -94,6 +96,7 @@ warn_unreachable = true
 explicit_package_bases = true
 mypy_path = [
     "packages/designoptpy-core/src",
+    "packages/designoptpy-mdo/src",
     "packages/designoptpy-point/src",
     "packages/designoptpy-surrogate/src",
     "packages/designoptpy-sso/src",
@@ -102,6 +105,7 @@ mypy_path = [
 ]
 files = [
     "packages/designoptpy-core/src",
+    "packages/designoptpy-mdo/src",
     "packages/designoptpy-point/src",
     "packages/designoptpy-surrogate/src",
     "packages/designoptpy-sso/src",
@@ -166,24 +170,22 @@ root_packages = ["designoptpy"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "Core has no upward DesignOptPy dependencies"
+name = "Dependencies point down and packages in the same layer are independent"
+type = "layers"
+layers = [
+    "designoptpy.mdo | designoptpy.xray",
+    "designoptpy.point | designoptpy.surrogate | designoptpy.sso | designoptpy.truss",
+    "designoptpy.core",
+]
+
+[[tool.importlinter.contracts]]
+name = "MDO uses only point and core"
 type = "forbidden"
-source_modules = ["designoptpy.core"]
-forbidden_modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
+source_modules = ["designoptpy.mdo"]
+forbidden_modules = ["designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
 
 [[tool.importlinter.contracts]]
-name = "Upper libraries are independent"
-type = "independence"
-modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
-
-[[tool.importlinter.contracts]]
-name = "No library imports the X-Ray app"
-type = "forbidden"
-source_modules = ["designoptpy.core", "designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
-forbidden_modules = ["designoptpy.xray"]
-
-[[tool.importlinter.contracts]]
-name = "X-Ray app depends only on SSO"
+name = "X-Ray app uses only SSO and core"
 type = "forbidden"
 source_modules = ["designoptpy.xray"]
 forbidden_modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.truss"]
@@ -191,5 +193,5 @@ forbidden_modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.
 [[tool.importlinter.contracts]]
 name = "Libraries do not import workspace-only tools or examples"
 type = "forbidden"
-source_modules = ["designoptpy.core", "designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
+source_modules = ["designoptpy.core", "designoptpy.mdo", "designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
 forbidden_modules = ["tooling", "examples"]

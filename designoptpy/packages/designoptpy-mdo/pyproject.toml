@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "designoptpy-mdo"
+version = "0.1.0"
+description = "DesignOptPy multidisciplinary design optimization"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
+dependencies = [
+    "designoptpy-core>=0.1.0,<0.2",
+    "designoptpy-point>=0.1.0,<0.2",
+    "numpy>=1.26,<3",
+    "scipy>=1.12,<2",
+    "matplotlib>=3.11,<4",
+]
+
+[project.optional-dependencies]
+xdsm = ["pyxdsm>=2.3.2,<3"]
+
+[tool.hatch.build]
+ignore-vcs = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/designoptpy"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/designoptpy", "/tests", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE", "/pyproject.toml"]
+exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]

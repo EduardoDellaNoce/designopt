@@ -7,6 +7,7 @@ members = [
     "designoptpy",
     "designoptpy-core",
     "designoptpy-examples",
+    "designoptpy-mdo",
     "designoptpy-point",
     "designoptpy-sso",
     "designoptpy-surrogate",
@@ -416,6 +417,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "designoptpy-core", extra = ["all"] },
+    { name = "designoptpy-mdo" },
     { name = "designoptpy-point", extra = ["all"] },
     { name = "designoptpy-sso" },
     { name = "designoptpy-surrogate" },
@@ -446,6 +448,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "designoptpy-core", extras = ["all"], editable = "packages/designoptpy-core" },
+    { name = "designoptpy-mdo", editable = "packages/designoptpy-mdo" },
     { name = "designoptpy-point", extras = ["all"], editable = "packages/designoptpy-point" },
     { name = "designoptpy-sso", editable = "packages/designoptpy-sso" },
     { name = "designoptpy-surrogate", editable = "packages/designoptpy-surrogate" },
@@ -527,6 +530,34 @@ requires-dist = [
     { name = "designoptpy", editable = "." },
     { name = "designoptpy-xray", editable = "apps/designoptpy-xray" },
 ]
+
+[[package]]
+name = "designoptpy-mdo"
+version = "0.1.0"
+source = { editable = "packages/designoptpy-mdo" }
+dependencies = [
+    { name = "designoptpy-core" },
+    { name = "designoptpy-point" },
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "scipy" },
+]
+
+[package.optional-dependencies]
+xdsm = [
+    { name = "pyxdsm" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "designoptpy-core", editable = "packages/designoptpy-core" },
+    { name = "designoptpy-point", editable = "packages/designoptpy-point" },
+    { name = "matplotlib", specifier = ">=3.11,<4" },
+    { name = "numpy", specifier = ">=1.26,<3" },
+    { name = "pyxdsm", marker = "extra == 'xdsm'", specifier = ">=2.3.2,<3" },
+    { name = "scipy", specifier = ">=1.12,<2" },
+]
+provides-extras = ["xdsm"]
 
 [[package]]
 name = "designoptpy-point"
@@ -1617,6 +1648,17 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/0c/57/250bd238b966cece44328235eb85290045d059265fdaf7527a3a958123db/python_discovery-1.6.1.tar.gz", hash = "sha256:cf87d3627dfb4412437fdd5b13eae402607722998d21567993aedbc59b23c15e", size = 84338, upload-time = "2026-09-18T01:31:53.971Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/16/7d/e9ffbadfbf89c93848412d04594135c4ae8c1d37d9e053b9c3ed718fabc4/python_discovery-1.6.1-py3-none-any.whl", hash = "sha256:d43fcdef879fe795352bd13ccf8d185ba5a9f86f36cfcd00529f596e737442b3", size = 38664, upload-time = "2026-09-18T01:31:52.448Z" },
+]
+
+[[package]]
+name = "pyxdsm"
+version = "2.3.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f1/d5/0f5e5bbecc3416af6eb5b99cbae39589a3138a2004e93269bb7b707e1191/pyxdsm-2.3.2-py3-none-any.whl", hash = "sha256:fc8a93bddac3070e2e02a60a437ea09053b4283e0047c02aca1184fdb8616f22", size = 15422, upload-time = "2026-03-19T15:30:24.895Z" },
 ]
 
 [[package]]

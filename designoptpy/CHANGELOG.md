@@ -4,6 +4,38 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Reduced analyses reject direct response functions that cannot verify bounded private states.
+
+- The Sellar study gives each method a larger row budget and uses separate local and system solver settings.
+- Collaborative optimization can tighten its consistency tolerance in stages.
+- Quasiseparable decomposition now enforces fixed local response equations in the system problem.
+- Enhanced collaborative optimization can include peer response equations in local models.
+- Bi-level integrated system synthesis can check first-order stationarity at active local bounds.
+- Penalty decomposition scales search steps with penalty curvature and guards against unresolved finite differences.
+- Both penalty methods can give each discipline a local copy of its incoming targets.
+- Collaborative and quasiseparable optimization recheck the system endpoint after a failed solver leaves a derivative probe last.
+
+- Added `designoptpy-mdo` for coupled analysis, MDF and IDF optimization, with recorded runs, plots and lessons.
+- Added state equations and local equation solves for simultaneous analysis and design and all-at-once optimization.
+- Added distributed optimization with shared work limits, local decisions and independent system checks.
+- Added direct, adjoint and optimal solution sensitivities and replaceable surrogate fitters.
+- Added connection, equation and coordination plots and lessons.
+- Added separate ownership assignments, architecture compatibility checks and saved comparison studies.
+- Added accelerated feedback iterations and optional parallel evaluation of independent disciplines.
+- Added dense and sparse Jacobians, objective gradients and per-function counts of actual derivative probes.
+- Added per-subproblem solver choices, multilevel target cascading and surrogate validation policies.
+- Added typed coordination decisions, execution and hierarchy replays, method plots and benchmark lessons.
+- MDF now checks feedback at the requested optimization tolerance before reporting success.
+- Reduced formulations check local equation residuals against the run tolerance.
+- Distributed methods check the responses used for cost when they change a coupling input.
+- Added per-component design scales for monolithic and distributed optimization.
+- Retained first and best feasible observations even when a run stops without a returned design.
+- Added separate coordination iteration and system evaluation limits and custom subproblem drivers.
+- Added constraint Jacobians to Point and analytical derivatives to the monolithic formulations.
+- Added optional MDF warm starts and cold retries and parallel IDF evaluations.
+- Validated study settings before execution and added warnings for fixed local response targets.
+- Saved solver controls, analysis attempts and case definitions. Monolithic archives now use version 3. Coordination and study archives use version 2.
+- Added work-based progress replays, mixed-unit and solver lessons and extended design structure matrices with optional pyXDSM export.
 - Reorganized mathematical examples by topic. The [examples index](examples/README.md) links to the new script and import locations.
 - Bayesian progress plots use a shared exponent when acquisition scores need long tick labels.
 - Comparison histories show very small normalized measures in scaled units to keep logarithmic axes readable.

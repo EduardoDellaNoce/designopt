@@ -22,7 +22,7 @@ Each component has its own `pyproject.toml`, `src/designoptpy/<component>/`, `te
 Its wheel owns exactly one import subtree. Workspace tooling and examples stay outside the component archives.
 
 ```text
-                 +-- point
+                 +-- point -- mdo
                  +-- surrogate
 core ------------+-- sso -- xray app
                  +-- truss
@@ -32,6 +32,7 @@ designoptpy umbrella installs every component above
 
 A dependency sits left of its consumer. Core owns the shared protocols and foundations.
 Point, surrogate, SSO, and truss may depend on core but not on one another.
+Multidisciplinary design optimization (MDO) uses point for its optimization problems and core for shared data.
 No library imports the X-Ray application, and the application uses only SSO and core.
 Import Linter checks these rules (contracts in `pyproject.toml`), so no dependency cycle between distributions can enter.
 
