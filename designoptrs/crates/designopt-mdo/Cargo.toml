@@ -1,0 +1,23 @@
+[package]
+name = "designopt-mdo"
+description = "Multidisciplinary design optimization with shared engineering models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+designopt-core.workspace = true
+designopt-point.workspace = true
+ndarray.workspace = true
+nalgebra.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[dev-dependencies]
+designopt-plotting = { path = "../designopt-plotting", version = "0.1.0" }
+
+[lints]
+workspace = true

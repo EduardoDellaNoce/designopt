@@ -11,13 +11,15 @@ Choose your language. Each guide links to runnable lessons with a question to in
 | --- | --- | --- |
 | Find ranges of good designs | [One interval](../crates/designopt-sso/examples/box_interval.rs) | [Solution spaces and requirement spaces](#solution-spaces-and-requirement-spaces) |
 | Optimize a single design | [Bounded quadratic](../crates/designopt-point/examples/bounded_quadratic.rs) | [Compare methods](#point-optimization) |
+| Compare optimization architectures | [Sellar study](../crates/designopt-mdo/examples/sellar_study.rs) | [Local solvers and work budgets](../crates/designopt-mdo/README.md#coordinate-local-optimizers) |
+| Compare ways to enforce feedback | [Coupled disciplines](../crates/designopt-mdo/examples/feedback.rs) | [Run the feedback lesson](../crates/designopt-mdo/README.md) |
 | Understand a solver decision | [Why does steepest descent zigzag?](src/bin/steepest_descent.rs) | [Optimization algorithms by tier](optimization_algorithms.md) |
 | Learn an expensive response | [Check predictions on held-out points](src/bin/surrogate_regression.rs) | [Surrogate models and data](#surrogate-models-and-data) |
 | Share components across products | [Find overlapping intervals](src/bin/product_family_shared_intervals.rs) | [Product families](#product-families) |
 | Check an engineering model | [Compare a truss with hand statics](src/bin/application_truss.rs) | [Engineering applications](#engineering-applications) |
 | Try a numerical tool | [Compare sampling methods](src/bin/sampling_methods.rs) | [Numerical tools](#numerical-tools) |
 
-The two short crate examples give their own Cargo commands.
+The short crate examples or their guides give the Cargo commands.
 For the other lessons, see [Run a lesson](#run-a-lesson).
 The [data folder](data/README.md) includes the workbooks and the quadrotor catalogue.
 

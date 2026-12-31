@@ -568,6 +568,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "designopt-mdo"
+version = "0.1.0"
+dependencies = [
+ "designopt-core",
+ "designopt-plotting",
+ "designopt-point",
+ "nalgebra",
+ "ndarray",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "designopt-plotting"
 version = "0.1.0"
 dependencies = [

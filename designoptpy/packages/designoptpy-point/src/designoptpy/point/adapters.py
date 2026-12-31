@@ -61,6 +61,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
+from numpy.typing import ArrayLike
 from scipy.optimize import Bounds as ScipyBounds
 from scipy.optimize import NonlinearConstraint, OptimizeResult, minimize
 from scipy.optimize import differential_evolution as scipy_de
@@ -185,9 +186,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         without the check. Tradeoff: faster, but a stall can then pass as convergence.
     reuse_constraint_residuals : bool, default=True
         True answers a constraint request at a recently evaluated design from its
-        stored residuals. A ``combined`` callback then runs once per design instead of once per
-        residual group. Set False for a model whose residuals can change between calls at the
-        same design: every request then runs its callbacks again.
+        stored residuals. The adapter also reuses both matrices of a combined Jacobian
+        at the last design. Set False if repeated calls can return different results.
     derivative_policy : DerivativePolicy, default=DerivativePolicy()
         Finite-difference steps, step mode, ``typical_x``, and ``evaluation_batch_size`` of the
         stationarity check. With ``evaluation_batch_size=None``, each gradient and Jacobian of
@@ -237,6 +237,60 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy.")
         ImmutableArrayRecord.__post_init__(self)
+
+    def check_support(
+        self,
+        *,
+        bounded: bool = False,
+        constrained: bool = False,
+        equalities: bool = False,
+        gradient_supplied: bool = False,
+    ) -> None:
+        """Check known requirements before evaluating a model.
+
+        Parameters
+        ----------
+        bounded : bool
+            At least one variable has a finite bound.
+        constrained : bool
+            The problem has constraints in addition to its bounds.
+        equalities : bool
+            At least one constraint is a known equality. The adapter checks
+            the actual groups when it receives the first residuals.
+        gradient_supplied : bool
+            A surrounding formulation supplies the gradient when it builds the problem.
+
+        Raises
+        ------
+        ValueError
+            The method cannot handle a requirement or lacks a required derivative.
+        """
+        method = self.method
+        if bounded and method not in {
+            "Nelder-Mead",
+            "Powell",
+            "L-BFGS-B",
+            "TNC",
+            "SLSQP",
+            "trust-constr",
+            "COBYLA",
+            "COBYQA",
+        }:
+            raise ValueError(f"method {method} does not support bounds.")
+        if (constrained or equalities) and method not in {
+            "SLSQP",
+            "trust-constr",
+            "COBYLA",
+            "COBYQA",
+        }:
+            raise ValueError(f"method {method} does not support constraints.")
+        if equalities and method == "COBYLA":
+            raise ValueError("method COBYLA does not support equality constraints.")
+        if method in {"Newton-CG", "dogleg", "trust-ncg", "trust-exact", "trust-krylov"}:
+            if self.gradient is None and not gradient_supplied:
+                raise ValueError(f"method {method} requires a gradient.")
+            if method != "Newton-CG" and self.hessian is None:
+                raise ValueError(f"method {method} requires a Hessian.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -329,7 +383,10 @@ def scipy_minimize(
     ----------
     problem : OptimizationProblem
         One continuous initial design. Its bounds and constraints must suit the method (see
-        ``ScipyMinimizeOptions.method``).
+        ``ScipyMinimizeOptions.method``). SLSQP and trust-constr use each Jacobian supplied
+        through :class:`~designoptpy.point.NonlinearConstraints`. SciPy estimates missing
+        groups numerically. The stationarity check uses analytic constraint derivatives
+        when all nonlinear groups supply them. Otherwise it estimates both groups together.
     options : ScipyMinimizeOptions | None
         None uses ``ScipyMinimizeOptions()``: SLSQP with the SciPy default controls.
 
@@ -345,7 +402,7 @@ def scipy_minimize(
         with a value, or the start design. Only an iterate with ``fun`` or a retained record
         has a value, so with ``history_limit=0`` TNC iterates do not count. A denial before
         SciPy starts gives the start design with a NaN objective and ``feasible=None``. The
-        derivative counts are the analytic calls when a derivative is supplied, otherwise
+        objective derivative counts are the analytic calls when a derivative is supplied, otherwise
         SciPy's ``njev`` and ``nhev`` (None when SciPy reports none); the finite-difference
         gradients of the stationarity check add to ``njev``.
 
@@ -365,24 +422,7 @@ def scipy_minimize(
     method = controls.method
     problem.require_continuous("scipy_minimize")
     bounded = np.any(np.isfinite(problem.bounds.lower)) or np.any(np.isfinite(problem.bounds.upper))
-    if bounded and method.casefold() not in {
-        "nelder-mead",
-        "powell",
-        "l-bfgs-b",
-        "tnc",
-        "slsqp",
-        "trust-constr",
-        "cobyla",
-        "cobyqa",
-    }:
-        raise ValueError(f"method {method} does not support bounds.")
-    if problem.has_constraints and method.casefold() not in {
-        "slsqp",
-        "trust-constr",
-        "cobyla",
-        "cobyqa",
-    }:
-        raise ValueError(f"method {method} does not support constraints.")
+    controls.check_support(bounded=bool(bounded), constrained=problem.has_constraints)
     if problem.initial_design.shape[0] != 1:
         raise ValueError("SciPy local minimization requires one initial point.")
     initial = problem.initial_design[0].copy()
@@ -396,9 +436,11 @@ def scipy_minimize(
         return _budget_stop_result(
             problem, error, None, initial, initial_objective_value, 0, [], EvaluationCounts()
         )
+    if method.casefold() in {"slsqp", "trust-constr"}:
+        residuals.enable_jacobians()
     scipy_constraints = _scipy_constraints(residuals)
-    if method.casefold() == "cobyla" and "equality" in scipy_constraints:
-        raise ValueError("method COBYLA does not support equality constraints.")
+    if "equality" in scipy_constraints:
+        controls.check_support(equalities=True)
     derivative_calls = {"gradient": 0, "hessian": 0}
 
     def derivative(
@@ -503,6 +545,7 @@ def scipy_minimize(
             EvaluationCounts(
                 gradient=derivative_calls["gradient"] if controls.gradient is not None else None,
                 hessian=derivative_calls["hessian"] if controls.hessian is not None else None,
+                constraint_jacobians=residuals.jacobian_calls,
             ),
         )
     status = _scipy_status(method, result, controls.scipy_options, problem.bounds.dimension)
@@ -545,6 +588,7 @@ def scipy_minimize(
             hessian=derivative_calls["hessian"]
             if controls.hessian is not None
             else _backend_count(result, "nhev"),
+            constraint_jacobians=residuals.jacobian_calls,
         ),
         initial_point=initial,
         initial_objective_value=initial_objective_value,
@@ -808,8 +852,87 @@ class _ConstraintResidualMemo:
             for group in ("inequality", "equality")
         }
         self.entries: dict[bytes, dict[str, FloatArray]] = {}
+        self.jacobians: dict[str, DerivativeFunction] = {}
+        self.jacobian_calls = 0
         key = as_points(initial, dimension=problem.bounds.dimension).tobytes()
         self._remember([key], {"inequality": start.inequality, "equality": start.equality})
+
+    def enable_jacobians(self) -> None:
+        """Build each available group Jacobian in the same row order as the residuals.
+
+        A group starts with its linear coefficient rows. A combined callback supplies both
+        nonlinear matrices, even when SciPy requests only one. Save the pair for the next
+        request at the same design when reuse is enabled.
+        """
+        source = self.problem.constraints
+        if source is None or (
+            source.combined_jacobian is None
+            and source.inequality_jacobian is None
+            and source.equality_jacobian is None
+        ):
+            return
+        dimension = self.problem.bounds.dimension
+        linear = self.problem.linear_constraints
+        coefficients = {
+            "inequality": np.empty((0, dimension))
+            if linear is None
+            else np.asarray(linear.inequality_matrix),
+            "equality": np.empty((0, dimension))
+            if linear is None
+            else np.asarray(linear.equality_matrix),
+        }
+
+        def assemble(group: str, raw: ArrayLike) -> FloatArray:
+            """Check the nonlinear rows before adding constant linear rows."""
+            matrix = as_float_array(raw, name=f"{group}_jacobian")
+            expected = (self.widths[group] - len(coefficients[group]), dimension)
+            if matrix.shape != expected:
+                raise ValueError(f"{group}_jacobian must return shape {expected}.")
+            if not np.all(np.isfinite(matrix)):
+                raise ValueError(f"{group}_jacobian must contain only finite values.")
+            return np.vstack((coefficients[group], matrix))
+
+        combined = source.combined_jacobian
+        last_key: bytes | None = None
+        pair: dict[str, FloatArray] = {}
+
+        def evaluate(point: FloatArray, group: str) -> FloatArray:
+            """Count only callbacks that run and protect stored matrices from SciPy writes."""
+            nonlocal last_key
+            if combined is not None:
+                key = point.tobytes()
+                if self.capacity == 0 or last_key != key:
+                    self.jacobian_calls += 1
+                    inequality, equality = combined(point.copy())
+                    pair["inequality"] = assemble("inequality", inequality)
+                    pair["equality"] = assemble("equality", equality)
+                    last_key = key
+                return pair[group].copy()
+            callback = (
+                source.inequality_jacobian if group == "inequality" else source.equality_jacobian
+            )
+            if callback is None:
+                return coefficients[group].copy()
+            self.jacobian_calls += 1
+            return assemble(group, callback(point.copy()))
+
+        if (
+            combined is not None
+            or source.inequality_jacobian is not None
+            or source.inequality is None
+        ):
+            self.jacobians["inequality"] = lambda point: evaluate(point, "inequality")
+        if combined is not None or source.equality_jacobian is not None or source.equality is None:
+            self.jacobians["equality"] = lambda point: evaluate(point, "equality")
+
+    def stationarity_jacobians(self, point: FloatArray) -> tuple[FloatArray, FloatArray] | None:
+        """Supply both Jacobians when available, else keep the joint numerical sweep."""
+        if any(width and group not in self.jacobians for group, width in self.widths.items()):
+            return None
+        empty = np.empty((0, point.size))
+        inequality = self.jacobians["inequality"](point) if self.widths["inequality"] else empty
+        equality = self.jacobians["equality"](point) if self.widths["equality"] else empty
+        return inequality, equality
 
     def group(self, points: FloatArray, group: Literal["inequality", "equality"]) -> FloatArray:
         """Return the residuals of one group at design rows, from the memo where it holds them.
@@ -957,11 +1080,17 @@ def _scipy_constraints(
     entries: dict[Literal["inequality", "equality"], NonlinearConstraint] = {}
     if residuals.widths["inequality"]:
         entries["inequality"] = NonlinearConstraint(
-            lambda point: scipy_group(point, "inequality"), -np.inf, 0.0
+            lambda point: scipy_group(point, "inequality"),
+            -np.inf,
+            0.0,
+            jac=residuals.jacobians.get("inequality", "2-point"),
         )
     if residuals.widths["equality"]:
         entries["equality"] = NonlinearConstraint(
-            lambda point: scipy_group(point, "equality"), 0.0, 0.0
+            lambda point: scipy_group(point, "equality"),
+            0.0,
+            0.0,
+            jac=residuals.jacobians.get("equality", "2-point"),
         )
     return entries
 
@@ -1412,6 +1541,7 @@ def _verify_scipy_stationarity(
             policy=policy,
             options=stationarity,
             objective_rows=rows,
+            known_jacobians=residuals.stationarity_jacobians(point),
         )
         stationary = evidence.stationary
         measure = float("nan") if evidence.measure is None else evidence.measure

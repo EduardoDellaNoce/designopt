@@ -14,9 +14,8 @@ the ``src`` folder of its workspace project. The static quality checks run it be
 ``lint-imports``. An editable installation, which imports directly from the working source
 tree, satisfies the check.
 
-The declared contracts allow only edges toward ``designoptpy.core`` and the X-Ray edges to
-SSO and core. Thus a dependency cycle between distributions cannot pass them, and no
-separate cycle check is necessary.
+The contracts enforce the dependency layers in CONTRIBUTING.md. Packages in the same
+layer are independent, and each package can import only packages below it.
 """
 
 from __future__ import annotations

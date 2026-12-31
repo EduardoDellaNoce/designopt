@@ -343,6 +343,10 @@ class EvaluationCounts(ImmutableArrayRecord):
     hessian_vector_products : int
         Completed matrix-free products. A zero direction costs no evaluation. Products with
         a stored Hessian do not count. Gradient probes also contribute to ``gradient``.
+    constraint_jacobians : int
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Calls to the analytic Jacobians of ``NonlinearConstraints``. A combined call counts
+        once. These calls cost no residual rows. Finite-difference probes count in ``constraints``.
     """
 
     objective: int = 0
@@ -353,6 +357,7 @@ class EvaluationCounts(ImmutableArrayRecord):
     objective_batches: int | None = None
     constraint_batches: int | None = None
     hessian_vector_products: int = 0
+    constraint_jacobians: int = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

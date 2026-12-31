@@ -1,0 +1,485 @@
+{
+  "description": "designoptpy.mdo.analyze for a=x+b/5 and b=x+a/2. Compare final rows and errors to absolute 1e-10 for differences in dense linear solves, work and convergence exactly.",
+  "cases": [
+    {
+      "method": "gauss-seidel",
+      "max_sweeps": 1,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.0,
+          6.5
+        ]
+      ],
+      "converged": [
+        true,
+        false
+      ],
+      "scaled_error": [
+        0.0,
+        0.2999999999999998
+      ],
+      "sweeps": [
+        1,
+        1
+      ],
+      "calls": {
+        "first": 2,
+        "second": 1
+      },
+      "rows": {
+        "first": 4,
+        "second": 2
+      }
+    },
+    {
+      "method": "gauss-seidel",
+      "max_sweeps": 100,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.333333333300001,
+          6.66666666665
+        ]
+      ],
+      "converged": [
+        true,
+        true
+      ],
+      "scaled_error": [
+        0.0,
+        2.999911430379143e-11
+      ],
+      "sweeps": [
+        1,
+        11
+      ],
+      "calls": {
+        "first": 12,
+        "second": 11
+      },
+      "rows": {
+        "first": 14,
+        "second": 12
+      }
+    },
+    {
+      "method": "jacobi",
+      "max_sweeps": 1,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.0,
+          6.0
+        ]
+      ],
+      "converged": [
+        true,
+        false
+      ],
+      "scaled_error": [
+        0.0,
+        0.5
+      ],
+      "sweeps": [
+        1,
+        1
+      ],
+      "calls": {
+        "first": 2,
+        "second": 2
+      },
+      "rows": {
+        "first": 4,
+        "second": 4
+      }
+    },
+    {
+      "method": "jacobi",
+      "max_sweeps": 100,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.333333333300001,
+          6.6666666666
+        ]
+      ],
+      "converged": [
+        true,
+        true
+      ],
+      "scaled_error": [
+        0.0,
+        5.000000413701855e-11
+      ],
+      "sweeps": [
+        1,
+        21
+      ],
+      "calls": {
+        "first": 22,
+        "second": 22
+      },
+      "rows": {
+        "first": 24,
+        "second": 24
+      }
+    },
+    {
+      "method": "anderson",
+      "max_sweeps": 1,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.0,
+          6.0
+        ]
+      ],
+      "converged": [
+        true,
+        false
+      ],
+      "scaled_error": [
+        0.0,
+        0.5
+      ],
+      "sweeps": [
+        1,
+        1
+      ],
+      "calls": {
+        "first": 2,
+        "second": 2
+      },
+      "rows": {
+        "first": 4,
+        "second": 4
+      }
+    },
+    {
+      "method": "anderson",
+      "max_sweeps": 100,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.333333333333333,
+          6.666666666666667
+        ]
+      ],
+      "converged": [
+        true,
+        true
+      ],
+      "scaled_error": [
+        0.0,
+        8.881784197001252e-16
+      ],
+      "sweeps": [
+        1,
+        3
+      ],
+      "calls": {
+        "first": 4,
+        "second": 4
+      },
+      "rows": {
+        "first": 6,
+        "second": 6
+      }
+    },
+    {
+      "method": "broyden",
+      "max_sweeps": 1,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.0,
+          6.0
+        ]
+      ],
+      "converged": [
+        true,
+        false
+      ],
+      "scaled_error": [
+        0.0,
+        0.5
+      ],
+      "sweeps": [
+        1,
+        1
+      ],
+      "calls": {
+        "first": 2,
+        "second": 2
+      },
+      "rows": {
+        "first": 4,
+        "second": 4
+      }
+    },
+    {
+      "method": "broyden",
+      "max_sweeps": 100,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.333333333333333,
+          6.666666666666667
+        ]
+      ],
+      "converged": [
+        true,
+        true
+      ],
+      "scaled_error": [
+        0.0,
+        8.881784197001252e-16
+      ],
+      "sweeps": [
+        1,
+        4
+      ],
+      "calls": {
+        "first": 5,
+        "second": 5
+      },
+      "rows": {
+        "first": 7,
+        "second": 7
+      }
+    },
+    {
+      "method": "newton",
+      "max_sweeps": 1,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.333333333432019,
+          6.66666666686404
+        ]
+      ],
+      "converged": [
+        true,
+        false
+      ],
+      "scaled_error": [
+        0.0,
+        1.4803003267616077e-10
+      ],
+      "sweeps": [
+        1,
+        1
+      ],
+      "calls": {
+        "first": 4,
+        "second": 4
+      },
+      "rows": {
+        "first": 6,
+        "second": 6
+      }
+    },
+    {
+      "method": "newton",
+      "max_sweeps": 100,
+      "designs": [
+        [
+          3.0
+        ],
+        [
+          4.0
+        ]
+      ],
+      "initial_couplings": [
+        4.0,
+        5.0
+      ],
+      "values": [
+        [
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          4.0,
+          5.333333333333334,
+          6.666666666666667
+        ]
+      ],
+      "converged": [
+        true,
+        true
+      ],
+      "scaled_error": [
+        0.0,
+        0.0
+      ],
+      "sweeps": [
+        1,
+        2
+      ],
+      "calls": {
+        "first": 7,
+        "second": 7
+      },
+      "rows": {
+        "first": 9,
+        "second": 9
+      }
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+The JSON files in reference-vectors/ record deterministic inputs and
+outputs from the DesignOptPy multidisciplinary design optimization package.
+The tests compare these values without a Python runtime.
+
+- feedback.json comes from designoptpy.mdo.analyze on the two linear
+  disciplines in examples/multidisciplinary_optimization/_feedback.py.
+  matches_python_feedback_vectors in tests/analysis.rs checks feedback
+  values, scaled errors, decisions, sweeps and work.
+- sellar.json comes from designoptpy.mdo.formulate, its evaluate and
+  gradient methods, and the combined constraint Jacobian on the analytical
+  Sellar lesson. sellar_trials_match_designoptpy in tests/sellar.rs checks
+  physical observations and residuals. The test
+  sellar_derivatives_match_the_python_reference_vectors in
+  tests/derivatives.rs checks the objective and constraint derivatives.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+See LICENSE-MIT and LICENSE-APACHE in the crate root.

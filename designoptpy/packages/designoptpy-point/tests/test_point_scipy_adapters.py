@@ -27,10 +27,12 @@ from designoptpy.point.methods.constrained import StationarityOptions
 from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
+    LinearConstraints,
     NonlinearConstraints,
     OptimizationProblem,
 )
 from designoptpy.point.results import OptimizationResult, OptimizationStatus
+from designoptpy.point.workflow_logging import ConstraintLogger
 
 
 def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
@@ -133,6 +135,83 @@ def test_scipy_work_limits_report_budget_statuses(
     assert not result.success
     assert result.status is status
     assert result.budget_exhausted
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_scipy_constraint_jacobians_cover_linear_and_nonlinear_rows(combined: bool) -> None:
+    """Analytic derivatives avoid residual probes during the solve and stationarity check."""
+    calls: list[str] = []
+
+    def inequality(point: FloatArray) -> FloatArray:
+        """Return the normal of x >= 0.75."""
+        assert point.shape == (2,)
+        calls.append("inequality")
+        return np.array([[-1.0, 0.0]])
+
+    def equality(point: FloatArray) -> FloatArray:
+        """Return the normal of y = x squared."""
+        calls.append("equality")
+        return np.array([[-2.0 * point[0], 1.0]])
+
+    source = (
+        NonlinearConstraints(
+            combined=lambda x: (0.75 - x[:, 0], x[:, 1] - x[:, 0] ** 2),
+            combined_jacobian=lambda x: (inequality(x), equality(x)),
+        )
+        if combined
+        else NonlinearConstraints(
+            inequality=lambda x: 0.75 - x[:, 0],
+            equality=lambda x: x[:, 1] - x[:, 0] ** 2,
+            inequality_jacobian=inequality,
+            equality_jacobian=equality,
+        )
+    )
+    logger = ConstraintLogger(source)
+    problem = replace(
+        _shifted_bowl([[1.0, 1.0]]),
+        constraints=logger.logged_constraints,
+        linear_constraints=LinearConstraints(2, np.array([[0.0, 1.0]]), np.array([1.5])),
+    )
+    options = ScipyMinimizeOptions(gradient=lambda x: 2 * (x - [0.25, -0.5]))
+    result = scipy_minimize(problem, options=options)
+    assert result.success
+    assert_allclose(result.point, [0.75, 0.75**2], atol=1e-7)
+    assert calls.count("inequality") and calls.count("equality")
+    assert result.counts.constraint_jacobians == (len(calls) // 2 if combined else len(calls))
+    assert result.counts.constraints == logger.history.number_of_evaluations
+    assert result.counts.constraints <= source.callback_count * result.counts.objective
+
+
+def test_scipy_jacobian_calls_survive_an_evaluation_budget_stop() -> None:
+    """A denied residual row must preserve the count of completed analytic calls."""
+    calls: list[FloatArray] = []
+
+    def jacobian(point: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Differentiate the disk constraint and supply an empty equality block."""
+        calls.append(point)
+        return 2 * point[None, :], np.empty((0, 2))
+
+    source = NonlinearConstraints(
+        combined=lambda x: (np.sum(x**2, axis=1) - 1, np.empty((len(x), 0))),
+        combined_jacobian=jacobian,
+    )
+    problem = replace(
+        _shifted_bowl(), constraints=source, evaluation_budget=EvaluationBudget(total=5)
+    )
+    result = scipy_minimize(problem, options=ScipyMinimizeOptions(method="trust-constr"))
+    assert result.budget_exhausted
+    assert result.counts.constraint_jacobians == len(calls) > 0
+    assert result.counts.objective + result.counts.constraints == 5
+
+
+@pytest.mark.parametrize("invalid", [np.zeros(2), np.array([[1.0, np.inf]]), np.array([[1j, 0]])])
+def test_scipy_constraint_jacobian_requires_a_finite_real_matrix(invalid: ArrayLike) -> None:
+    """Reject invalid Jacobians before SciPy can cast or broadcast a derivative."""
+    source = NonlinearConstraints(
+        inequality=lambda x: x[:, 0], inequality_jacobian=lambda x: invalid
+    )
+    with pytest.raises(ValueError, match="inequality_jacobian"):
+        scipy_minimize(replace(_shifted_bowl(), constraints=source))
 
 
 def test_scipy_constraint_groups_run_only_their_own_callback() -> None:

@@ -5,6 +5,8 @@ DesignOptPy is the Python implementation of DesignOpt, a library for engineering
 - **Point optimization you can see into.** Each solver can record its iterations, decisions, evaluation counts,
   and timings. Plot functions show each stage of the algorithm. SciPy gives an answer; DesignOptPy also shows
   how the algorithm reached it.
+- **Multidisciplinary design optimization (MDO).** Connect models that use each other's outputs.
+  Compare how different architectures make the models agree.
 - **Solution spaces.** A point optimum usually sits on a requirement boundary, so a small deviation makes it bad.
   A solution space gives each variable a range of good values. This range gives design freedom, and it lets teams
   work on separate variables in parallel.
@@ -13,7 +15,7 @@ DesignOptPy is the Python implementation of DesignOpt, a library for engineering
 
 The [repository README](https://github.com/EduardoDellaNoce/designopt#readme) explains these ideas with figures.
 DesignOptPy is the reference implementation. [DesignOptRs](https://github.com/EduardoDellaNoce/designopt/tree/main/designoptrs)
-implements the same methods in Rust, for native speed. It is usable from Python (`pip install designoptrs`), Rust, Julia, and C++.
+implements confirmed methods in Rust, for native speed. It is usable from Python (`pip install designoptrs`), Rust, Julia, and C++.
 
 ## Install
 
@@ -75,6 +77,7 @@ The box comes from finite samples. `estimate_solution_space_purity` checks it wi
 | Distribution | Import | Content |
 | --- | --- | --- |
 | [`designoptpy-core`](packages/designoptpy-core/README.md) | `designoptpy.core` | Evaluation, sampling, geometry, numerics, plotting, and file input and output |
+| [`designoptpy-mdo`](packages/designoptpy-mdo/README.md) | `designoptpy.mdo` | Multidisciplinary design optimization with coupled models |
 | [`designoptpy-point`](packages/designoptpy-point/README.md) | `designoptpy.point` | Point optimization |
 | [`designoptpy-sso`](packages/designoptpy-sso/README.md) | `designoptpy.sso` | Solution spaces, product families, and the X-Ray engine |
 | [`designoptpy-surrogate`](packages/designoptpy-surrogate/README.md) | `designoptpy.surrogate` | Surrogate models and active learning for expensive models |
