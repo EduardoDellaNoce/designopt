@@ -37,7 +37,6 @@ backgrounds are the landscapes of :mod:`designoptpy.point.plotting.base`.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -428,9 +427,7 @@ def _stage_slider(
     Returns
     -------
     AnimationOptions
-        The options to pass on. At one column, a slider with the default rectangle starts at
-        0.16 of the figure width and ends at 0.9, so the label ``"frame"`` stays inside the
-        figure. A caller rectangle is kept.
+        The options to pass on.
 
     Notes
     -----
@@ -451,10 +448,6 @@ def _stage_slider(
     slider = options.slider
     if not slider.enabled or frame_count <= 1:
         return options
-    default = SliderOptions()
-    if not full and (slider.left, slider.width) == (default.left, default.width):
-        slider = replace(slider, left=0.16, width=0.74)
-        options = replace(options, slider=slider)
     if full and limited:
         return options
     band = slider.bottom + slider.height + 0.04

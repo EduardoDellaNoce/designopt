@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Interactive figures with a slider open paused on the first frame. Play, pause, or step one frame in either direction.
+
 - Planar sampling keeps the computed bounds when a solver rounds an optimal point just outside the unit box.
 - The behavior test runner uses up to four workers for full runs. Use `--workers 1` to run tests in sequence.
 - Release checks run security early and reuse verified wheels across isolated Python and dependency checks.

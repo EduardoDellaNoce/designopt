@@ -20,7 +20,7 @@ use std::path::PathBuf;
 ///
 /// Inputs: an existing folder `parent`, one portable folder `name`, at least one frame, and the
 /// playback options: `frames_per_second` (finite, positive), `initial_frame` (a written frame;
-/// None shows the last one), `selected_frames` (nonempty, without repeats; None writes every
+/// None shows the first one), `selected_frames` (nonempty, without repeats; None writes every
 /// frame), `slider_label`, and `title`. An existing `parent/name` is replaced only after every
 /// frame is written. Output: `{"folder", "frames", "files", "initial_position", "plotted",
 /// "skipped"}`; the counts sum the counts of the written frames. Errors: `ValueError` for invalid

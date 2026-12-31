@@ -706,7 +706,9 @@ def test_animation_and_multiple_pairs_use_a_row_per_variable_pair() -> None:
     assert controller.frame_count == len(result.history)
     artists = controller.set_frame(0)
     assert len(artists) > 0
-    assert all(axis.collections for axis in controller.figure.axes if axis.axison)
+    assert all(
+        axis.collections for axis in controller.figure.axes if axis.get_subplotspec() is not None
+    )
     assert controller.current_frame == 0
     names = ("length", "width", "height")
     rows = []

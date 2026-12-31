@@ -17,7 +17,9 @@ import numpy as np
 import pytest
 from matplotlib.animation import PillowWriter
 from matplotlib.artist import Artist
+from matplotlib.backend_bases import MouseButton, MouseEvent, TimerBase
 from matplotlib.figure import Figure
+from matplotlib.widgets import Button
 from numpy.testing import assert_allclose
 from PIL import Image
 
@@ -115,14 +117,14 @@ def test_animation_drawing_and_saving_preserve_selected_frame(tmp_path: Path) ->
         figure, 3, update, animation_options=AnimationOptions(frames_per_second=2.0, dpi=40)
     )
     figure.canvas.draw()
-    assert controller.current_frame == 2
-    np.testing.assert_allclose(line.get_xdata(), [2.0], atol=1e-12)
-    controller.set_frame(0)
-    controller.save(tmp_path / "frames.gif")
     assert controller.current_frame == 0
-    assert controller.slider is not None
-    assert controller.slider.val == pytest.approx(0.0, abs=1e-12)
     np.testing.assert_allclose(line.get_xdata(), [0.0], atol=1e-12)
+    controller.set_frame(2)
+    controller.save(tmp_path / "frames.gif")
+    assert controller.current_frame == 2
+    assert controller.slider is not None
+    assert controller.slider.val == pytest.approx(2.0, abs=1e-12)
+    np.testing.assert_allclose(line.get_xdata(), [2.0], atol=1e-12)
 
 
 def test_animation_controller_scrubs_and_exports_individual_frames() -> None:
@@ -181,7 +183,9 @@ def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
             3,
             update,
             animation_options=AnimationOptions(
-                slider=SliderOptions(left=0.2, bottom=0.02, width=0.6, height=0.05),
+                slider=SliderOptions(
+                    left=0.2, bottom=0.08, width=0.6, height=0.05, initial_frame=-1
+                ),
                 individual_frames_path=folder,
                 selected_frames=(0, 2),
                 frame_filename="iteration_{frame:02d}.png",
@@ -190,13 +194,15 @@ def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
             ),
             figure_size_inches=(6.0, 4.0),
         )
-        # The slider starts at the final frame by default.
         assert controller.current_frame == 2
         assert controller.export_frames == (0, 2)
         assert controller.slider is not None
-        np.testing.assert_allclose(
-            controller.slider.ax.get_position().bounds, [0.2, 0.02, 0.6, 0.05]
-        )
+        assert controller.previous_button is not None
+        assert controller.previous_button.ax.get_position().x0 == pytest.approx(0.2)
+        track = controller.slider.ax.get_position()
+        assert 0.2 < track.x0 < track.x1 < 0.8
+        assert track.y0 == pytest.approx(0.08)
+        assert track.height == pytest.approx(0.05)
         assert controller.slider.val == pytest.approx(2.0, abs=1e-12)
         assert sorted(path.name for path in Path(folder).glob("*.png")) == [
             "iteration_00.png",
@@ -204,6 +210,67 @@ def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
         ]
         np.testing.assert_allclose(figure.get_size_inches(), [6.0, 4.0])
         assert "<script" in controller.animation.to_jshtml()
+
+
+def _click(button: Button) -> None:
+    """Click the center of a Matplotlib button."""
+    canvas = button.ax.figure.canvas
+    x, y = button.ax.transAxes.transform((0.5, 0.5))
+    for name in ("motion_notify_event", "button_press_event", "button_release_event"):
+        canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, button=MouseButton.LEFT))
+
+
+def test_frame_controls_pause_step_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first draw and later redraws keep playback paused until the user presses Play."""
+    figure, _ = plt.subplots(layout="constrained")
+    timer = TimerBase()
+    running = False
+
+    def start() -> None:
+        nonlocal running
+        running = True
+
+    def stop() -> None:
+        nonlocal running
+        running = False
+
+    def tick() -> None:
+        assert running
+        for callback, arguments, keywords in timer.callbacks:
+            callback(*arguments, **keywords)
+
+    monkeypatch.setattr(timer, "start", start)
+    monkeypatch.setattr(timer, "stop", stop)
+    monkeypatch.setattr(figure.canvas, "new_timer", lambda **kwargs: timer)
+    with plot_create_gif_video_slider(figure, 4, lambda frame: ()) as player:
+        previous, play, following = player.previous_button, player.play_button, player.next_button
+        assert previous is not None and play is not None and following is not None
+        assert player.slider is not None
+        figure.canvas.draw()
+        assert not running and player.current_frame == 0
+        _click(previous)
+        assert player.current_frame == 0
+        _click(play)
+        tick()
+        _click(play)
+        assert not running and player.current_frame == 1
+        _click(following)
+        assert not running and player.current_frame == 2
+        _click(play)
+        _click(previous)
+        assert not running and player.current_frame == 1
+        _click(play)
+        player.slider.set_val(2)
+        assert not running and player.current_frame == 2
+        _click(play)
+        tick()
+        assert not running and player.current_frame == 3 and player.slider.val == 3
+        _click(following)
+        assert player.current_frame == 3
+        _click(play)
+        assert player.current_frame == 0
+        tick()
+        assert player.current_frame == 1
 
 
 def test_pause_between_frames_paces_only_interactive_steps(
@@ -238,7 +305,9 @@ def test_pause_between_frames_paces_only_interactive_steps(
     assert controller.animation.event_source is not None
     # The Agg canvas timer never fires by itself. Calling its callbacks is one timer
     # tick, as a running timer does.
-    for expected_frame in range(3):
+    assert controller.play_button is not None
+    _click(controller.play_button)
+    for expected_frame in (1, 2):
         for callback, arguments, keywords in controller.animation.event_source.callbacks:
             callback(*arguments, **keywords)
         assert controller.current_frame == expected_frame

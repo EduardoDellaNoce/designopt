@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Gallery sliders open paused on the first written frame. Use the new buttons to step backward or forward.
+
 - Package checks link one representative unpublished lesson per configuration. Use `--exhaustive` to link them all.
 - Package checks now compile the extracted archives of publishable crates without path dependencies.
 
