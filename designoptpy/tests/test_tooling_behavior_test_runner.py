@@ -89,13 +89,6 @@ def test_selected_folder_skips_generated_run_output(
     assert "test_generated" not in result.stdout
 
 
-@pytest.mark.parametrize(("source", "expected"), [("assert True", 0), ("assert False", 1)])
-def test_runner_returns_the_pytest_status(tmp_path: Path, source: str, expected: int) -> None:
-    """The runner returns the pytest status of the suite, including a failure."""
-    suite = _suite(tmp_path / "suite", {"test_case.py": f"def test_case():\n    {source}\n"})
-    assert run_all_tests.main([str(suite), *_outputs(tmp_path)]) == expected
-
-
 @pytest.mark.parametrize(("strict", "expected"), [(False, 5), (True, 0)])
 def test_strict_run_ignores_ambient_test_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strict: bool, expected: int
@@ -119,12 +112,33 @@ def test_runner_records_each_test_file(tmp_path: Path) -> None:
         },
     )
     reports = tmp_path / "reports"
-    assert run_all_tests.main([str(suite), *_outputs(reports)]) == 0
+    assert (
+        run_all_tests.main([str(suite), "--workers", "2", "--fail-on-skips", *_outputs(reports)])
+        == 0
+    )
     rows = json.loads((reports / "timing.json").read_text(encoding="utf-8"))["files"]
     assert {Path(row["file"]).name: row["tests"] for row in rows} == {
         "test_alpha.py": 2,
         "test_beta.py": 1,
     }
+
+
+def test_strict_workers_detect_a_missing_test_body(tmp_path: Path) -> None:
+    """A passing worker cannot mask a selected test that produced no call report."""
+    suite = _suite(
+        tmp_path / "suite",
+        {
+            "test_ok.py": "def test_ok(): pass\n",
+            "test_missing.py": "def test_missing(): pass\n",
+        },
+    )
+    with (suite / "conftest.py").open("a", encoding="utf-8") as config:
+        config.write(
+            "def pytest_runtest_protocol(item):\n    if item.name == 'test_missing': return True\n"
+        )
+    arguments = [str(suite), "--workers", "2", "--fail-on-skips", *_outputs(tmp_path)]
+    assert run_all_tests.main(arguments) == 1
+    assert (tmp_path / "junit.xml").read_text(encoding="utf-8").count("<testcase ") == 1
 
 
 def test_strict_run_writes_the_requested_sampling_profile(tmp_path: Path) -> None:
@@ -245,7 +259,7 @@ def test_rerun_failed_repeats_strict_skips_and_nothing_after_a_passing_run(
             )
         },
     )
-    strict = [str(suite), "--fail-on-skips"]
+    strict = [str(suite), "--fail-on-skips", "--workers", "2"]
     assert run_all_tests.main([*strict, *_outputs(tmp_path / "strict")]) == 1
     assert run_all_tests.main(["--rerun-failed", *_outputs(tmp_path / "rerun")]) == 1
     report = (tmp_path / "rerun" / "junit.xml").read_text(encoding="utf-8")

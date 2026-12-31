@@ -200,10 +200,10 @@ def test_failed_stage_stops_the_run_and_keeps_its_log(tmp_path: Path) -> None:
     assert (tmp_path / stages["lock"]["log_file"]).read_text(encoding="utf-8") == "lock output\n"
 
 
-def test_rerun_failed_starts_at_the_failed_stage_with_the_options_of_that_run(
+def test_rerun_failed_keeps_the_environment_root_of_that_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``--rerun-failed`` skips the stages that passed and keeps the environment root."""
+    """A retry uses the execution parent that the failed run selected."""
     parent = Path(
         os.environ.get("DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
     ).resolve()
@@ -231,6 +231,57 @@ def test_rerun_failed_starts_at_the_failed_stage_with_the_options_of_that_run(
     assert stages["metadata"]["status"] == "skipped"
     assert stages["lock"]["status"] == "passed"
     assert observed and all(folder.is_relative_to(scratch) for folder in observed)
+
+
+def test_failed_dependency_boundary_retries_only_that_environment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failing dependency session blocks the release and permits only a diagnostic retry."""
+    failed = tmp_path / "failed"
+
+    def execute(
+        name: str, command: tuple[str, ...], environment: dict[str, str], *, log_file: Path
+    ) -> checks.StageResult:
+        """Check the initial plan and simulate wheel reuse before a dependency failure."""
+        if log_file.stem == "metadata":
+            plan = _report(failed)["stages"]
+            ids = [stage["stage_id"] for stage in plan]
+            assert ids.index("security") < ids.index("artifacts") < ids.index("slow-tests")
+            assert all(stage["status"] == "not_run" for stage in plan)
+        if log_file.stem == "dependencies-minimum":
+            assert command[command.index("-s") + 1 :] == ("dependencies-minimum",)
+            if log_file.parent.parent == failed:
+                assert Path(environment["DESIGNOPTPY_ARTIFACT_DIR"]).is_dir()
+                Path(environment["DESIGNOPTPY_WHEEL_REUSE_MARKER"]).touch()
+                return _executor({"dependencies-minimum": 3})(
+                    name, command, environment, log_file=log_file
+                )
+            assert "DESIGNOPTPY_ARTIFACT_DIR" not in environment
+        return _executor()(name, command, environment, log_file=log_file)
+
+    arguments = ["--artifact-root", str(failed), "--release-support"]
+    assert checks.main(arguments, stage_executor=execute) == 3
+    report = _report(failed)
+    assert report["passed"] is report["support_qualified"] is False
+    stages = {stage["stage_id"]: stage for stage in report["stages"]}
+    assert stages["dependencies-minimum"]["status"] == "failed"
+    assert stages["dependencies-minimum"]["reused_wheels"] is True
+    assert stages["dependencies-latest"]["status"] == "not_run"
+    assert stages["slow-tests"]["status"] == "not_run"
+    output = capsys.readouterr().out
+    assert "Failed stages: dependencies-minimum" in output
+    assert "Omitted stages: dependencies-latest" in output
+    assert "Stages that reused candidate wheels: dependencies-minimum" in output
+
+    retry = tmp_path / "retry"
+    arguments = ["--artifact-root", str(retry), "--rerun-failed"]
+    assert checks.main(arguments, stage_executor=execute) == 0
+    report = _report(retry)
+    assert report["diagnostic_succeeded"] is True
+    assert report["passed"] is report["support_qualified"] is False
+    ran = [stage for stage in report["stages"] if stage["status"] != "skipped"]
+    assert [stage["stage_id"] for stage in ran] == ["dependencies-minimum"]
+    assert ran[0]["reused_wheels"] is False
 
 
 def test_passing_run_deletes_the_record_of_an_earlier_failed_run(
@@ -439,12 +490,36 @@ def test_package_verdict_requires_every_required_stage_and_a_complete_archive_se
     )
 
 
+def test_support_verdict_requires_each_environment_once() -> None:
+    """Missing or duplicate support stages cannot qualify a complete archive set."""
+    stages = [
+        checks.StageResult(stage.name, stage.command, 0.0, 0, stage_id=stage.stage_id)
+        for stage in checks.stage_commands(Path("controlled"), release_support=True)
+    ]
+
+    def qualified(results: list[checks.StageResult]) -> bool:
+        """Check a release-support verdict with matching archive names."""
+        return checks.are_package_checks_passed(
+            checks.RELEASE_QUALIFICATION_MODE,
+            results,
+            ["first-1.0-py3-none-any.whl", "first-1.0.tar.gz"],
+            projects=("first",),
+            release_support=True,
+        )
+
+    assert qualified(stages)
+    runtime = next(stage for stage in stages if stage.stage_id.startswith("matrix-"))
+    assert not qualified([stage for stage in stages if stage != runtime])
+    assert not qualified([*stages, runtime])
+
+
 def test_qualification_environment_removes_ambient_redirectors(tmp_path: Path) -> None:
     """The qualification environment removes ambient Python, pytest, and uv redirects."""
     redirected = tmp_path / "redirected"
     environment = checks.qualification_environment(
         tmp_path / "evidence",
         {
+            "DESIGNOPTPY_WHEEL_REUSE_MARKER": str(redirected / "reuse"),
             "PYTHONHOME": str(redirected / "python-home"),
             "PYTHONPATH": str(redirected / "imports"),
             "PYTEST_ADDOPTS": "-k selected",

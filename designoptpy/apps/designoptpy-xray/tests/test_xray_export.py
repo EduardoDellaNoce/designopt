@@ -59,31 +59,6 @@ def _finish(controller: XRayController) -> None:
     assert controller.active_job is None
 
 
-def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
-    """A save writes all files, and the archive holds the current samples and deficits."""
-    controller = editing_controller(tmp_path)
-    runtime = controller.runtime
-    try:
-        controller.set_qoi_active(0, False)
-        folder = controller.save(tmp_path)
-        assert (folder / "projections.png").is_file()
-        assert (folder / "data.npz").is_file()
-        assert (folder / "results.csv").is_file()
-        assert (folder / "plot_axis_x-x_y-y.png").is_file()
-        with np.load(folder / "data.npz") as archive:
-            for index, projection in enumerate(runtime.projections):
-                assert_allclose(
-                    archive[f"projection_{index}_samples"], projection.samples, atol=1e-12
-                )
-                assert_allclose(
-                    archive[f"projection_{index}_performance_deficit"],
-                    projection.performance_deficit,
-                    atol=1e-12,
-                )
-    finally:
-        controller.close()
-
-
 def test_projection_key_lists_the_good_class_with_zero_marks() -> None:
     """An export key names the good class with the count 0 when every sample is bad."""
     domain = constant_measure_domain()
@@ -296,20 +271,14 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
             assert archive["projection_0_samples"].shape[0] == drawn_rows == 8
         blocked = tmp_path / "blocked"
         blocked.write_bytes(b"not a folder")
+        prior_entries = set(tmp_path.iterdir())
         assert controller.save_safely(blocked) is None
-        assert controller.last_error is not None
+        assert isinstance(controller.last_error, OSError)
+        assert set(tmp_path.iterdir()) == prior_entries
+        assert blocked.read_bytes() == b"not a folder"
         assert controller.select_nearest((0, 1), 5.0, 0.0) is not None
-    finally:
-        controller.close()
-
-
-def test_default_export_resolution_keeps_the_shorter_side_in_range(tmp_path: Path) -> None:
-    """Without an export resolution, the combined export has a shorter side of 600-1000 pixels."""
-    controller = editing_controller(tmp_path)
-    try:
-        folder = controller.save(tmp_path / "export")
-        with Image.open(folder / "projections.png") as image:
-            assert 600 <= min(image.size) <= 1000
+        controller.set_solution_box(0, 3.0, 7.0)
+        assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3.0, 7.0])
     finally:
         controller.close()
 
@@ -399,94 +368,11 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
         controller.close()
 
 
-def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> None:
-    """Variable names cannot create paths or overwrite another axis image."""
-
-    variables = (
-        DesignVariable("a", 0, 1, 0.2, 0.8),
-        DesignVariable("gain/input", 0, 1, 0.2, 0.8),
-        DesignVariable("gain\\input", 0, 1, 0.2, 0.8),
-        DesignVariable("gain_input_x-0_y-2", 0, 1, 0.2, 0.8),
-    )
-    domain = XRayDomain(
-        RadialDeficits(),
-        variables,
-        (QuantityOfInterest("q", upper=0.5),),
-        number_samples_per_plot=8,
-        desired_pairs=((0, 3), (0, 1), (0, 2), (1, 2), (1, 3), (2, 3)),
-    )
-    runtime = XRaySession(domain, save_directory=tmp_path)
-    controller = create_xray_gui(
-        domain,
-        runtime,
-        show=False,
-        rng=np.random.default_rng(4),
-        # File name safety does not depend on resolution, and small images save quickly.
-        render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20),
-    )
-    try:
-        folder = controller.save(tmp_path)
-        filenames = {path.name for path in folder.glob("plot_axis_x-*_y-*.png")}
-        assert len(filenames) == len(controller.axes)
-        assert len({name.casefold() for name in filenames}) == len(controller.axes)
-        assert all((folder / name).resolve().is_relative_to(folder.resolve()) for name in filenames)
-        for name in filenames:
-            with Image.open(folder / name) as image:
-                assert image.width > 0 and image.height > 0
-                pixels = np.asarray(image.convert("RGB")).reshape(-1, 3)
-                assert np.any(np.ptp(pixels, axis=0) > 0)
-    finally:
-        controller.close()
-
-
-def test_save_names_axis_images_with_portable_filename_components(tmp_path: Path) -> None:
-    """Reserved path characters become underscores, and an empty name becomes variable."""
-    domain = XRayDomain(
-        RadialDeficits(),
-        (
-            DesignVariable(' force<>:"/\\|?* ', 0, 1, 0.2, 0.8),
-            DesignVariable("...", 0, 1, 0.2, 0.8),
-        ),
-        (QuantityOfInterest("q", upper=0.5),),
-        number_samples_per_plot=2,
-    )
-    controller = create_xray_gui(
-        domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=40)
-    )
-    try:
-        folder = controller.save(tmp_path)
-        # The outer spaces are stripped and the nine reserved characters become underscores.
-        # Stripping the periods of "..." leaves nothing, so that name becomes "variable".
-        assert {path.name for path in folder.glob("plot_axis_*.png")} == {
-            "plot_axis_x-force" + "_" * 9 + "_y-variable.png"
-        }
-    finally:
-        controller.close()
-
-
-def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
-    """A failed save reports its error, changes no file, and leaves controls usable."""
-    controller = editing_controller(tmp_path)
-    blocked_directory = tmp_path / "blocked"
-    # A regular file blocks the requested output parent.
-    blocked_directory.write_bytes(b"existing output parent")
-    prior_entries = set(tmp_path.iterdir())
-    prior_bytes = blocked_directory.read_bytes()
-    try:
-        assert controller.save_safely(blocked_directory) is None
-        assert isinstance(controller.last_error, OSError)
-        assert set(tmp_path.iterdir()) == prior_entries
-        assert blocked_directory.read_bytes() == prior_bytes
-        controller.set_solution_box(0, 3.0, 7.0)
-        assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3.0, 7.0])
-    finally:
-        controller.close()
-
-
 def test_save_button_writes_unchanged_evidence_in_the_background(tmp_path: Path) -> None:
-    """The Save button writes the evidence of the click on the worker after later edits."""
+    """A background export matches a direct save of the projections at the click."""
     controller = editing_controller(tmp_path / "button")
     try:
+        controller.set_qoi_active(0, False)
         controller.window.buttons["save"].click()
         handle = controller.active_job
         assert handle is not None and handle.kind is XRayJobKind.EXPORT
@@ -500,12 +386,25 @@ def test_save_button_writes_unchanged_evidence_in_the_background(tmp_path: Path)
         assert controller.window.buttons["update"].isEnabled()
         controller.domain.configure(number_samples_per_plot=12)
         reference = controller.save(tmp_path / "direct")
+        with Image.open(reference / "projections.png") as image:
+            assert 600 <= min(image.size) <= 1000
+        assert (reference / "results.csv").is_file()
+        assert (reference / "plot_axis_x-x_y-y.png").is_file()
         names = sorted(path.name for path in folder.iterdir())
         assert names == sorted(path.name for path in reference.iterdir())
         for name in names:
             if name != "data.npz":
                 assert (folder / name).read_bytes() == (reference / name).read_bytes()
         with np.load(folder / "data.npz") as archive, np.load(reference / "data.npz") as direct:
+            for index, projection in enumerate(controller.runtime.projections):
+                assert_allclose(
+                    direct[f"projection_{index}_samples"], projection.samples, atol=1e-12
+                )
+                assert_allclose(
+                    direct[f"projection_{index}_performance_deficit"],
+                    projection.performance_deficit,
+                    atol=1e-12,
+                )
             assert sorted(archive.files) == sorted(direct.files)
             for key in archive.files:
                 # Only the session record differs, because it records the domain revision.

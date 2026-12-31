@@ -36,7 +36,10 @@ def test_stiff_penalty_resolves_physical_steps_at_large_offsets() -> None:
     assert not unresolved.success and unresolved.status == "unresolved_derivative"
 
 
-@pytest.mark.parametrize("method", [mdo.IPD(copy_inputs=True), mdo.EPD(copy_inputs=True)])
+# Keep the first local mismatch and reach agreement in two penalty updates.
+@pytest.mark.parametrize(
+    "method", [mdo.IPD(copy_inputs=True, growth=1e4), mdo.EPD(copy_inputs=True, decay=1e-3)]
+)
 def test_incoming_copy_can_satisfy_a_local_limit_before_agreement(
     method: mdo.IPD | mdo.EPD,
 ) -> None:

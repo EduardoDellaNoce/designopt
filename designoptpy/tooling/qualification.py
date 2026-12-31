@@ -5,13 +5,11 @@
 
 ``run_pre_release_checks.py`` calls :func:`main`. The run first copies the current source
 into a private candidate folder, so that every stage checks the same bytes even when the
-working tree changes during the run. It then runs each stage on that candidate in a fixed
-order: release metadata, the dependency lock, filesystem link support, source licenses,
-the base installation, the built archives, and the slow end-to-end tests.
-``--release-support`` adds security, the selected Python runtimes, and the
-dependency-range edges. Most stages run Nox sessions; a Nox session runs named commands in
-an isolated Python environment. The first stage that runs and does not pass stops the
-run.
+working tree changes during the run. The runner prints the stage plan before it starts.
+``--release-support`` adds security before installation and checks each Python runtime and
+dependency boundary in a separate Nox session. Each session has an isolated Python
+environment. The first failure stops the run. ``--rerun-failed`` checks only the failed stage
+on a fresh snapshot. No result or archive carries over to another run.
 
 Each stage runs one command in its own process tree (see :mod:`tooling.process_tree`).
 A stage has no time limit: it runs until its command ends or the run is cancelled. A reader
@@ -54,7 +52,11 @@ from typing import IO, Protocol
 
 from packaging.version import InvalidVersion, Version
 
-from tooling.distributions import discover_distributions, matching_artifact_pairs
+from tooling.distributions import (
+    discover_distributions,
+    matching_artifact_pairs,
+    verify_candidate_archives,
+)
 from tooling.process_tree import owned_process
 from tooling.runtimes import declared_python_support, selected_python_versions
 
@@ -85,6 +87,7 @@ UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "PYTHONHOME",
         "DESIGNOPTPY_CANDIDATE_WORKSPACE",
+        "DESIGNOPTPY_WHEEL_REUSE_MARKER",
         "PYTHONPATH",
         "PYTEST_ADDOPTS",
         "PYTEST_PLUGINS",
@@ -138,7 +141,7 @@ class StageResult:
 
         - ``passed``: the command exited with status 0, and the log is complete.
         - ``failed``: the command exited with another status, or it could not start.
-        - ``skipped``: ``--skip-stage`` named the stage.
+        - ``skipped``: the diagnostic selection omitted the stage.
         - ``not_run``: the run stopped before the stage started.
         - ``cancelled``: ``KeyboardInterrupt`` interrupted the stage.
         - ``infrastructure_failed``: the stage tooling failed. Examples are a process cleanup
@@ -151,6 +154,8 @@ class StageResult:
         Final log lines of a stage that did not pass.
     started_at, finished_at : str or None, default=None
         Timestamps with a time-zone offset. None means that the event did not occur.
+    reused_wheels : bool, default=False
+        True when the stage reused wheels from this snapshot. The stage still ran.
     """
 
     name: str
@@ -165,6 +170,7 @@ class StageResult:
     log_tail: tuple[str, ...] = ()
     started_at: str | None = None
     finished_at: str | None = None
+    reused_wheels: bool = False
 
     def __post_init__(self) -> None:
         """Derive an omitted status from the exit status and the error."""
@@ -244,6 +250,8 @@ class GateRun:
         Start time of the run, with its time-zone offset.
     mode : str
         ``"release"`` or ``"diagnostic"`` (a run that skipped at least one stage).
+    release_support : bool
+        Whether the plan requires the support stages.
     stages : tuple of StageResult
         Stage outcomes in run order.
     projects : tuple of str
@@ -261,6 +269,7 @@ class GateRun:
 
     started_at: str
     mode: str
+    release_support: bool
     stages: tuple[StageResult, ...]
     projects: tuple[str, ...]
     stop: tuple[int, str] | None
@@ -341,7 +350,8 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also check security, Python runtimes, and dependency ranges.",
     )
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
         "--skip-stage",
         action="append",
         default=[],
@@ -351,13 +361,12 @@ def _parser() -> argparse.ArgumentParser:
             "the report diagnostic rather than a passed package check."
         ),
     )
-    parser.add_argument(
+    selection.add_argument(
         "--rerun-failed",
         action="store_true",
         help=(
-            "Run again from the stage that failed last, without the stages that passed before "
-            "it, with the --release-support and --environment-root of that run. The run is "
-            "diagnostic."
+            "Run only the failed stage on a fresh snapshot. This diagnostic uses the "
+            "--release-support and --environment-root settings of the failed run."
         ),
     )
     parser.add_argument(
@@ -857,15 +866,15 @@ def _tool_versions() -> dict[str, str | None]:
     return result
 
 
-def _nox_command(nox_environment_root: Path, *sessions: str) -> tuple[str, ...]:
-    """Return the command that runs Nox sessions with this run's private environment folder.
+def _nox_command(nox_environment_root: Path, session: str) -> tuple[str, ...]:
+    """Return the command that runs one Nox session in a private environment.
 
     Parameters
     ----------
     nox_environment_root : pathlib.Path
         Folder in which Nox creates its isolated environments.
-    *sessions : str
-        Nox session names, in run order.
+    session : str
+        Nox session name.
 
     Returns
     -------
@@ -873,7 +882,7 @@ def _nox_command(nox_environment_root: Path, *sessions: str) -> tuple[str, ...]:
         Command arguments for the current interpreter.
     """
 
-    return (sys.executable, "-m", "nox", "--envdir", str(nox_environment_root), "-s", *sessions)
+    return (sys.executable, "-m", "nox", "--envdir", str(nox_environment_root), "-s", session)
 
 
 def stage_status(result: StageResult) -> str:
@@ -926,6 +935,7 @@ def are_package_checks_passed(
     archives: Sequence[str],
     *,
     projects: Iterable[str],
+    release_support: bool = False,
 ) -> bool:
     """Return whether every required stage passed and the archives form a complete set.
 
@@ -939,11 +949,13 @@ def are_package_checks_passed(
         File names in the ``distributions`` folder of the run.
     projects : iterable of str
         Distribution names of the candidate.
+    release_support : bool, default=False
+        Require all support stages in addition to the package stages.
 
     Returns
     -------
     bool
-        True only when every identifier of ``REQUIRED_STAGE_IDS`` occurs once among the
+        True only when every planned stage identifier occurs once among the
         required stages, every required stage passed with exit status 0 and no error, and the
         archives are exactly one wheel and one source archive of the same version per project
         (see
@@ -952,9 +964,10 @@ def are_package_checks_passed(
 
     required_stages = tuple(stage for stage in stages if stage.required)
     selected_ids = [stage.stage_id for stage in required_stages]
+    required_ids = REQUIRED_STAGE_IDS + (SUPPORT_STAGE_IDS if release_support else ())
     if (
         mode != RELEASE_QUALIFICATION_MODE
-        or not set(REQUIRED_STAGE_IDS).issubset(selected_ids)
+        or set(required_ids) != set(selected_ids)
         or len(selected_ids) != len(set(selected_ids))
     ):
         return False
@@ -1003,7 +1016,7 @@ def stage_commands(
 
     nox_root = artifact_root / ".nox" if environment_root is None else environment_root
     pre_release = str(python_root / "run_pre_release_checks.py")
-    base = (
+    prerequisites: tuple[StageDefinition, ...] = (
         StageDefinition(
             "metadata",
             "Release metadata consistency",
@@ -1024,6 +1037,16 @@ def stage_commands(
             "Publication source licensing and metadata",
             (sys.executable, "-m", "tooling.repository_policy", "--publication"),
         ),
+    )
+    if release_support:
+        prerequisites += (
+            StageDefinition(
+                "security",
+                "Source and dependency security",
+                _nox_command(nox_root, "security"),
+            ),
+        )
+    packages = (
         StageDefinition(
             "base-install",
             "Base library optional-dependency boundary",
@@ -1034,36 +1057,29 @@ def stage_commands(
             "Wheel and sdist installed behavior",
             _nox_command(nox_root, "package"),
         ),
-        StageDefinition(
-            "slow-tests",
-            "Slow end-to-end behavior tests",
-            _nox_command(nox_root, "slow"),
-        ),
     )
-    if not release_support:
-        return base
-    matrix_sessions = tuple(
-        f"matrix-{runtime}"
-        for runtime in selected_python_versions(declared_python_support(python_root))
+    environments: list[StageDefinition] = []
+    if release_support:
+        for boundary in ("minimum", "latest"):
+            session = f"dependencies-{boundary}"
+            environments.append(
+                StageDefinition(
+                    session,
+                    f"{boundary.capitalize()} compatible dependencies",
+                    _nox_command(nox_root, session),
+                )
+            )
+        for runtime in selected_python_versions(declared_python_support(python_root)):
+            session = f"matrix-{runtime}"
+            environments.append(
+                StageDefinition(
+                    session, f"Python {runtime} support", _nox_command(nox_root, session)
+                )
+            )
+    slow = StageDefinition(
+        "slow-tests", "Slow end-to-end behavior tests", _nox_command(nox_root, "slow")
     )
-    return (
-        *base,
-        StageDefinition(
-            "security",
-            "Source and dependency security",
-            _nox_command(nox_root, "security"),
-        ),
-        StageDefinition(
-            "python-matrix",
-            "Declared Python runtime support",
-            _nox_command(nox_root, *matrix_sessions),
-        ),
-        StageDefinition(
-            "dependency-range",
-            "Minimum and latest compatible dependencies",
-            _nox_command(nox_root, "dependencies-minimum", "dependencies-latest"),
-        ),
-    )
+    return (*prerequisites, *packages, *environments, slow)
 
 
 # Stage definitions determine the verdict. Constructing them starts no process, and the
@@ -1086,6 +1102,7 @@ def write_report(
     mode: str,
     stages: Sequence[StageResult],
     projects: Sequence[str],
+    release_support: bool = False,
     terminal_failure: Mapping[str, str] | None = None,
 ) -> dict[str, ReportValue]:
     """Write the run report and return its content.
@@ -1104,6 +1121,8 @@ def write_report(
         Stage outcomes in run order.
     projects : sequence of str
         Distribution names of the candidate. They define the complete archive set.
+    release_support : bool, default=False
+        Whether the plan requires the support stages.
     terminal_failure : mapping of str to str or None, default=None
         Exception type and message of a failure after the stages ended, such as a failed
         removal of the private execution folder. A report with a terminal failure cannot
@@ -1113,8 +1132,8 @@ def write_report(
     -------
     dict of str to ReportValue
         The written report. ``passed`` and ``package_checks_passed`` hold the package verdict
-        (see :func:`are_package_checks_passed`). ``support_qualified`` also requires that
-        every support stage passed. ``diagnostic_succeeded`` is true for a finished run
+        (see :func:`are_package_checks_passed`). ``support_qualified`` also requires a
+        release-support plan. ``diagnostic_succeeded`` is true for a finished run
         without a terminal failure in which at least one stage passed and every stage passed
         or was skipped. ``archives`` lists the files in ``distributions``; it is empty in a
         progress report. ``environment`` records the Python version, the platform, and the
@@ -1128,18 +1147,16 @@ def write_report(
     )
     completed = finished_at is not None and terminal_failure is None
     package_checks_passed = completed and are_package_checks_passed(
-        mode, stages, archives, projects=projects
-    )
-    support_qualified = package_checks_passed and set(SUPPORT_STAGE_IDS).issubset(
-        stage.stage_id for stage in stages if stage.status == "passed"
+        mode, stages, archives, projects=projects, release_support=release_support
     )
     payload: dict[str, ReportValue] = {
         "mode": mode,
+        "release_support": release_support,
         "started_at": started_at,
         "finished_at": finished_at,
         "passed": package_checks_passed,
         "package_checks_passed": package_checks_passed,
-        "support_qualified": support_qualified,
+        "support_qualified": package_checks_passed and release_support,
         "diagnostic_succeeded": completed
         and any(stage.status == "passed" for stage in stages)
         and all(stage.status in {"passed", "skipped"} for stage in stages),
@@ -1243,6 +1260,7 @@ def main(
                 mode=run.mode,
                 stages=run.stages,
                 projects=run.projects,
+                release_support=run.release_support,
                 terminal_failure={"type": type(error).__name__, "error": str(error)},
             )
             if run.interruption is not None:
@@ -1281,7 +1299,18 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
         mode=run.mode,
         stages=run.stages,
         projects=run.projects,
+        release_support=run.release_support,
     )
+    failed = [
+        stage.stage_id
+        for stage in run.stages
+        if stage.status in {"failed", "cancelled", "infrastructure_failed"}
+    ]
+    omitted = [stage.stage_id for stage in run.stages if stage.status in {"skipped", "not_run"}]
+    reused = [stage.stage_id for stage in run.stages if stage.reused_wheels]
+    print(f"Failed stages: {', '.join(failed) or 'none'}")
+    print(f"Omitted stages: {', '.join(omitted) or 'none'}")
+    print(f"Stages that reused candidate wheels: {', '.join(reused) or 'none'}", flush=True)
     if run.interruption is not None:
         raise run.interruption
     if run.stop is not None:
@@ -1295,8 +1324,8 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
         return 0
     if not final["package_checks_passed"]:
         print(
-            "\nEvery stage passed, but distributions/ does not hold exactly one wheel and one "
-            f"sdist of each distribution. Report: {report_file}",
+            "\nThe required stages or the wheel and source archive pairs are incomplete. "
+            f"Report: {report_file}",
             file=sys.stderr,
             flush=True,
         )
@@ -1305,25 +1334,21 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
     return 0
 
 
-def record_failed_run(options: argparse.Namespace, passed: Iterable[str]) -> None:
-    """Record the options that ``--rerun-failed`` needs to run again from a failed stage.
-
-    The record keeps ``--release-support``, ``--environment-root``, and the earlier skips, and
-    adds the stages that passed before the failed stage. A later failed run replaces it, and
-    :func:`_finish_run` deletes it when no stage failed.
+def record_failed_run(options: argparse.Namespace, failed_stage: str) -> None:
+    """Keep the failed stage selection for a diagnostic retry.
 
     Parameters
     ----------
     options : argparse.Namespace
         Parsed options of the run that failed.
-    passed : iterable of str
-        Printed names of the stages that passed or were skipped before the failed stage.
+    failed_stage : str
+        Identifier of the failed stage.
     """
     root = options.environment_root
     record = {
         "release_support": bool(options.release_support),
         "environment_root": None if root is None else str(root),
-        "skip_stage": list(dict.fromkeys((*options.skip_stage, *passed))),
+        "failed_stage": failed_stage,
     }
     LAST_FAILED_RUN_FILE.parent.mkdir(parents=True, exist_ok=True)
     LAST_FAILED_RUN_FILE.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -1332,12 +1357,12 @@ def record_failed_run(options: argparse.Namespace, passed: Iterable[str]) -> Non
 def _apply_failed_run(options: argparse.Namespace) -> None:
     """Apply the record of :func:`record_failed_run` to the options of a ``--rerun-failed`` run.
 
-    An explicit ``--environment-root`` of this run wins; skips of both runs add up.
+    An explicit ``--environment-root`` of this run wins.
 
     Raises
     ------
     SystemExit
-        If no failed run has been recorded.
+        If the record is missing.
     """
     try:
         record = json.loads(LAST_FAILED_RUN_FILE.read_text(encoding="utf-8"))
@@ -1346,7 +1371,7 @@ def _apply_failed_run(options: argparse.Namespace) -> None:
     options.release_support = options.release_support or bool(record["release_support"])
     if options.environment_root is None and record["environment_root"] is not None:
         options.environment_root = Path(record["environment_root"])
-    options.skip_stage = list(dict.fromkeys((*record["skip_stage"], *options.skip_stage)))
+    options.failed_stage = record.get("failed_stage")
 
 
 def _execute_gate(
@@ -1366,7 +1391,7 @@ def _execute_gate(
     Parameters
     ----------
     options : argparse.Namespace
-        Parsed options; the function reads ``release_support`` and ``skip_stage``.
+        Parsed options for release support, skipped stages and diagnostic retries.
     artifact_root : pathlib.Path
         Existing artifact folder for the reports, the stage logs, and the archives.
     environment_root : pathlib.Path
@@ -1402,7 +1427,11 @@ def _execute_gate(
         release_support=options.release_support,
         python_root=candidate_root,
     )
-    mode = DIAGNOSTIC_MODE if skipped else RELEASE_QUALIFICATION_MODE
+    if options.rerun_failed:
+        if options.failed_stage not in {stage.stage_id for stage in definitions}:
+            _parser().error("the failed stage is unavailable in this plan. Run a fresh check.")
+        skipped = {stage.name for stage in definitions if stage.stage_id != options.failed_stage}
+    mode = DIAGNOSTIC_MODE if skipped or options.rerun_failed else RELEASE_QUALIFICATION_MODE
     stages = [
         StageResult(
             name=definition.name,
@@ -1411,7 +1440,7 @@ def _execute_gate(
             return_code=None,
             stage_id=definition.stage_id,
             required=definition.required,
-            status="not_run",
+            status="skipped" if definition.name in skipped else "not_run",
         )
         for definition in definitions
     ]
@@ -1419,17 +1448,20 @@ def _execute_gate(
 
     def outcome(stop: tuple[int, str] | None, interruption: BaseException | None = None) -> GateRun:
         """Return the current stage outcomes as the record for the final report."""
-        return GateRun(started_at, mode, tuple(stages), projects, stop, interruption)
+        return GateRun(
+            started_at, mode, options.release_support, tuple(stages), projects, stop, interruption
+        )
 
-    def report(*, finished: bool) -> None:
-        """Write the report with the current stage outcomes; ``finished`` adds the finish time."""
+    def report_progress() -> None:
+        """Record the plan and all available stage outcomes before the next stage."""
         write_report(
             report_file,
             started_at=started_at,
-            finished_at=_timestamp() if finished else None,
+            finished_at=None,
             mode=mode,
             stages=stages,
             projects=projects,
+            release_support=options.release_support,
         )
 
     print("=== DesignOptPy local pre-release checks ===", flush=True)
@@ -1437,21 +1469,28 @@ def _execute_gate(
     print(f"Started: {started_at}", flush=True)
     if unknown:
         return outcome((2, f"Unknown --skip-stage name(s): {', '.join(sorted(unknown))}."))
+    print(f"Planned stages ({mode}):")
+    for stage in stages:
+        action = "omit" if stage.status == "skipped" else "run"
+        print(f"  {action} {stage.stage_id} - {stage.name}", flush=True)
+    report_progress()
+    archive_stage: int | None = None
     for index, definition in enumerate(definitions):
         if definition.name in skipped:
-            print(f"\n--- {definition.name} (skipped) ---", flush=True)
-            now = _timestamp()
-            stages[index] = replace(
-                stages[index], status="skipped", started_at=now, finished_at=now
-            )
-            report(finished=False)
             continue
+        marker = environment_root / f"{definition.stage_id}.reused"
+        stage_environment = environment.copy()
+        if definition.stage_id.startswith(("dependencies-", "matrix-")):
+            stage_environment["DESIGNOPTPY_WHEEL_REUSE_MARKER"] = str(marker)
+            if archive_stage is None:
+                # A diagnostic without a package build must create its own wheels.
+                stage_environment.pop("DESIGNOPTPY_ARTIFACT_DIR")
         stage_started = time.perf_counter()
         try:
             result = execute(
                 definition.name,
                 definition.command,
-                environment,
+                stage_environment,
                 log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
             )
         except BaseException as exception:
@@ -1460,28 +1499,40 @@ def _execute_gate(
                 duration_seconds=round(time.perf_counter() - stage_started, 3),
                 finished_at=_timestamp(),
                 error=f"{type(exception).__name__}: {exception}",
+                reused_wheels=marker.is_file(),
                 status="cancelled"
                 if isinstance(exception, KeyboardInterrupt)
                 else "infrastructure_failed",
             )
             # Progress report: it keeps the interrupted stage if the folder removal stalls.
-            report(finished=False)
+            report_progress()
             return outcome(None, exception)
         stages[index] = replace(
             result,
             stage_id=definition.stage_id,
             required=definition.required,
             status=stage_status(result),
+            reused_wheels=marker.is_file(),
         )
         if stages[index].status != "passed":
-            record_failed_run(options, (stage.name for stage in stages[:index]))
+            record_failed_run(options, definition.stage_id)
             message = (
                 f"Pre-release checks failed at '{definition.name}'.\n"
-                "Run again from this stage without the stages that passed (a diagnostic run):\n"
+                "Run only this stage again on a fresh snapshot (a diagnostic run):\n"
                 "uv run python run_pre_release_checks.py --rerun-failed"
             )
             return outcome((result.return_code or 1, message))
-        report(finished=False)
+        if definition.stage_id == "artifacts":
+            archive_stage = index
+        report_progress()
+    if stage_executor is None and archive_stage is not None:
+        try:
+            verify_candidate_archives(candidate_root, artifact_root / "distributions")
+        except (OSError, ValueError) as error:
+            stage = stages[archive_stage]
+            stages[archive_stage] = replace(stage, status="failed", error=str(error))
+            record_failed_run(options, stage.stage_id)
+            return outcome((1, f"Candidate archive verification failed: {error}"))
     return outcome(None)
 
 

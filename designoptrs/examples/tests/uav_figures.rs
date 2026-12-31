@@ -5,25 +5,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use designopt_core::{DesignBox, DesignOptError};
-use designopt_examples::applications::{
-    QuadrotorCatalogues, QuadrotorComponent, bundled_quadrotor_catalogues,
-};
+use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_examples::uav_figures::{
     FamilyKind, FigureCount, FigureSelection, UavFigureInputs, UavFigureOptions,
     catalogue_hull_vertices, cheapest_per_design_count, write_family_figures,
 };
 use designopt_examples::uav_product_family::{
-    CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
-    SolutionSpaceStep, UavStudyOptions, box_family_design, compensation_study, component_columns,
+    UavStudyOptions, box_family_design, compensation_study, component_columns,
     component_family_design, independent_designs, metaheuristic_study, qualify_seeds,
     solution_spaces, study_stream,
 };
 use designopt_examples::uav_results::UavFigureData;
-use designopt_examples::uav_seed_search::{UavProblem, uav_problem};
+use designopt_examples::uav_seed_search::uav_problem;
 use designopt_plotting::NamedPlot;
-use designopt_sso::family::FamilyOptimizationResult;
 use ndarray::{Array1, Array2, Axis};
 
 #[path = "fixtures/uav_catalogues.rs"]
@@ -116,25 +113,23 @@ fn catalogue_hull_vertices_match_the_reference_vector() {
     }
 }
 
-/// The results of one small study run, as the binary passes them to the figures.
+/// Keep the expected labels and names independent of the figure data conversion.
 struct Study {
-    problem: UavProblem,
-    catalogues: QuadrotorCatalogues,
-    spaces: SolutionSpaceStep,
-    box_families: Vec<FamilyOptimizationResult>,
-    component_families: Vec<ComponentFamilySearch>,
-    compensation: CompensationStudy,
-    metaheuristic: Vec<ComponentMetaheuristic>,
-    independent: IndependentDesigns,
+    data: UavFigureData,
+    products: usize,
+    failed_motor_runs: usize,
+    assignments: Vec<String>,
 }
+
+// Test threads can share the immutable figure data. The live region caches stay on the creating thread.
+static STUDY: LazyLock<Study> = LazyLock::new(Study::run);
 
 impl Study {
     /// Run steps 1 to 4, 6, and 7 with tiny budgets on the synthetic box catalogues.
     fn run() -> Self {
-        // The results hold region caches that test threads cannot share, so each test runs this.
         let problem = uav_problem().unwrap();
         let catalogues = bound_box_catalogues(&problem);
-        let options = UavStudyOptions {
+        let mut options = UavStudyOptions {
             use_compensation: true,
             maximum_iterations: 1,
             number_samples: 10,
@@ -152,6 +147,9 @@ impl Study {
             ..UavStudyOptions::fast_first_run()
         };
         let seeds = qualify_seeds(&problem, &catalogues, &options.seed_repair).unwrap();
+        // The stored seeds already qualify. Limit repairs of the extra random starts.
+        options.seed_repair.solver.common.max_iterations = 4;
+
         let spaces = solution_spaces(
             &problem,
             &catalogues,
@@ -203,48 +201,57 @@ impl Study {
         let starts = [("seed".to_string(), all_rows(&seeds.seeds))];
         let independent =
             independent_designs(&problem, &catalogues, &starts, &options, &mut |_| {}).unwrap();
+        let data = UavFigureData::from_study(&UavFigureInputs {
+            problem: &problem,
+            catalogues: &catalogues,
+            spaces: &spaces,
+            box_families: &box_families,
+            component_families: &component_families,
+            compensation: Some(&compensation),
+            metaheuristic: Some(&metaheuristic),
+            independent: &independent,
+        })
+        .unwrap();
+        let mut assignments = Vec::new();
+        for (index, folder) in component_folders().iter().enumerate() {
+            let families = [
+                (FamilyKind::Box, &box_families[index]),
+                (FamilyKind::Component, &component_families[index].family),
+                (FamilyKind::Compensation, compensation.families()[index]),
+            ];
+            for (kind, result) in families {
+                for (position, candidate) in result.candidates.iter().flatten().enumerate() {
+                    // A candidate without bounds had no cost search and gets no figure.
+                    if candidate.bounds.is_some() {
+                        assignments.push(format!(
+                            "{folder}/{}/assignment-{}",
+                            kind.as_str(),
+                            position + 1
+                        ));
+                    }
+                }
+            }
+        }
+        assignments.sort_unstable();
+        let motor = &metaheuristic[0];
         Self {
-            problem,
-            catalogues,
-            spaces,
-            box_families,
-            component_families,
-            compensation,
-            metaheuristic,
-            independent,
-        }
-    }
-
-    /// Return the figure inputs of the study.
-    fn inputs(&self) -> UavFigureInputs<'_> {
-        UavFigureInputs {
-            problem: &self.problem,
-            catalogues: &self.catalogues,
-            spaces: &self.spaces,
-            box_families: &self.box_families,
-            component_families: &self.component_families,
-            compensation: Some(&self.compensation),
-            metaheuristic: Some(&self.metaheuristic),
-            independent: &self.independent,
+            data,
+            products: problem.variant_names.len(),
+            failed_motor_runs: motor.runs.len() - motor.statistics.finite_runs,
+            assignments,
         }
     }
 }
 
-/// Draw the figures of `inputs` with `selection` and default settings; return the received figures and count.
-fn draw(inputs: &UavFigureInputs<'_>, selection: FigureSelection) -> (Vec<NamedPlot>, FigureCount) {
-    draw_with(inputs, selection, &UavFigureOptions::default())
-}
-
-/// Draw the figures of `inputs` from the study figure data, as the binary does; return the figures and count.
-fn draw_with(
-    inputs: &UavFigureInputs<'_>,
+/// Draw the selected figures and collect their reported counts.
+fn draw(
+    data: &UavFigureData,
     selection: FigureSelection,
     options: &UavFigureOptions,
 ) -> (Vec<NamedPlot>, FigureCount) {
     let mut figures = Vec::new();
-    let data = UavFigureData::from_study(inputs).unwrap();
     let count = write_family_figures(
-        &data,
+        data,
         &selection,
         options,
         &mut |figure| {
@@ -272,45 +279,16 @@ fn component_folders() -> Vec<String> {
         .collect()
 }
 
-/// The figure data of a study round-trip through their JSON form and draw the same named figures again.
-#[test]
-fn study_figure_data_round_trips_and_draws_the_same_figures() {
-    let study = Study::run();
-    let data = UavFigureData::from_study(&study.inputs()).unwrap();
-    let value = data.to_json();
-    let read = UavFigureData::from_json(&value).unwrap();
-    assert_eq!(read.to_json(), value);
-    let selection = FigureSelection {
-        assignment_figures: true,
-        search_metric_figures: true,
-    };
-    let draw_data = |record: &UavFigureData| -> Vec<(String, String)> {
-        let mut figures = Vec::new();
-        write_family_figures(
-            record,
-            &selection,
-            &UavFigureOptions::default(),
-            &mut |figure| {
-                figures.push((figure.name, figure.plot.svg));
-                Ok(())
-            },
-            &mut |_| {},
-        )
-        .unwrap();
-        figures
-    };
-    let live = draw_data(&data);
-    assert!(!live.is_empty());
-    assert_eq!(draw_data(&read), live);
-}
-
 /// Every component gets exactly its summary figures, with their titles, and no case figure without its switch.
 #[test]
 fn summary_figures_cover_every_component() {
-    let study = Study::run();
-    let (figures, count) = draw(&study.inputs(), FigureSelection::default());
+    let (figures, count) = draw(
+        &STUDY.data,
+        FigureSelection::default(),
+        &UavFigureOptions::default(),
+    );
     let names: Vec<&str> = figures.iter().map(|figure| figure.name.as_str()).collect();
-    let products = study.problem.variant_names.len();
+    let products = STUDY.products;
     let expected: Vec<String> = component_folders()
         .iter()
         .flat_map(|folder| {
@@ -350,8 +328,7 @@ fn summary_figures_cover_every_component() {
             .svg
             .contains(">motor: e = -0.01, complexity cost 3.5e+06</text>")
     );
-    let motor = &study.metaheuristic[0];
-    let failed = motor.runs.len() - motor.statistics.finite_runs;
+    let failed = STUDY.failed_motor_runs;
     let runs = &figure(
         &figures,
         "component-1-motor/metaheuristic-run-distributions",
@@ -363,6 +340,7 @@ fn summary_figures_cover_every_component() {
     )));
     // The grid root and its three histogram panels.
     assert_eq!(runs.matches("<svg ").count(), 4);
+    assert!(runs.contains("Median"));
     assert_eq!(
         count,
         FigureCount {
@@ -388,60 +366,41 @@ fn cheapest_per_design_count_keeps_the_smallest_finite_cost_of_each_count() {
     assert!(cheapest_per_design_count(&[]).is_empty());
 }
 
-/// The case switches add the searched-assignment figures and the convergence and work-count figures.
+/// The assignment, convergence and work-count figures survive a JSON round trip with identical names and graphics.
 #[test]
-fn case_figures_add_assignment_convergence_and_work_count_figures() {
-    let study = Study::run();
-    let inputs = study.inputs();
-    let (figures, count) = draw(
-        &inputs,
-        FigureSelection {
-            assignment_figures: true,
-            search_metric_figures: true,
-        },
-    );
-    let mut expected = Vec::new();
-    for (index, folder) in component_folders().iter().enumerate() {
-        let families = [
-            (FamilyKind::Box, &study.box_families[index]),
-            (
-                FamilyKind::Component,
-                &study.component_families[index].family,
-            ),
-            (
-                FamilyKind::Compensation,
-                study.compensation.families()[index],
-            ),
-        ];
-        for (kind, result) in families {
-            for (position, candidate) in result.candidates.iter().flatten().enumerate() {
-                // A candidate without bounds had no cost search and gets no figure.
-                if candidate.bounds.is_some() {
-                    expected.push(format!(
-                        "{folder}/{}/assignment-{}",
-                        kind.as_str(),
-                        position + 1
-                    ));
-                }
-            }
-        }
+fn case_figures_cover_the_study_and_round_trip_through_json() {
+    let selection = FigureSelection {
+        assignment_figures: true,
+        search_metric_figures: true,
+    };
+    let options = UavFigureOptions::default();
+    let (figures, count) = draw(&STUDY.data, selection, &options);
+    let value = STUDY.data.to_json();
+    let read = UavFigureData::from_json(&value).unwrap();
+    assert_eq!(read.to_json(), value);
+    let (redrawn, read_count) = draw(&read, selection, &options);
+    assert_eq!(read_count, count);
+    assert_eq!(redrawn.len(), figures.len());
+    for (before, after) in figures.iter().zip(redrawn) {
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.plot.svg, after.plot.svg, "{}", before.name);
     }
+
     let names: Vec<&str> = figures.iter().map(|figure| figure.name.as_str()).collect();
     let mut cases: Vec<&str> = names
         .iter()
         .copied()
         .filter(|name| name.contains("/assignment-"))
         .collect();
-    assert!(!expected.is_empty());
+    assert!(!STUDY.assignments.is_empty());
     cases.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(cases, expected);
+    assert_eq!(cases, STUDY.assignments);
     let products: Vec<&str> = names
         .iter()
         .copied()
         .filter(|name| name.starts_with("product-"))
         .collect();
-    for product in 1..=study.problem.variant_names.len() {
+    for product in 1..=STUDY.products {
         // `sso_metric_views` draws `TotalMeasure` for every history with an iteration.
         for view in [
             "box/TotalMeasure",
@@ -510,27 +469,15 @@ fn text_size(svg: &str, text: &str) -> f64 {
 /// The display toggles reach their figures: the runtime panel, the median lines, and the cost-figure title.
 #[test]
 fn figure_options_select_panels_and_titles() {
-    let study = Study::run();
-    let inputs = study.inputs();
     let runs = "component-1-motor/metaheuristic-run-distributions";
     let cost = "component-1-motor/cost-vs-number-of-designs";
-    let (figures, _) = draw(&inputs, FigureSelection::default());
-    // The grid root and three panels. The run times are always finite, so a `Median` line exists.
-    assert_eq!(figure(&figures, runs).plot.svg.matches("<svg ").count(), 4);
-    assert!(figure(&figures, runs).plot.svg.contains("Median"));
-    assert!(
-        figure(&figures, cost)
-            .plot
-            .svg
-            .contains(">motor: e = -0.01, complexity cost 3.5e+06</text>")
-    );
     let toggled = UavFigureOptions {
         metaheuristic_median: false,
         metaheuristic_runtime: false,
         cost_parameters_in_title: false,
         ..Default::default()
     };
-    let (figures, _) = draw_with(&inputs, FigureSelection::default(), &toggled);
+    let (figures, _) = draw(&STUDY.data, FigureSelection::default(), &toggled);
     assert_eq!(figure(&figures, runs).plot.svg.matches("<svg ").count(), 3);
     assert!(
         figures
@@ -570,13 +517,12 @@ fn figure_size_below_the_panel_limits_is_rejected() {
 /// The base figure size sets the cost figure, keeps the proportions of the other figures, and scales the text.
 #[test]
 fn figure_size_scales_the_figures_and_their_text() {
-    let study = Study::run();
     let options = UavFigureOptions {
         // Twice the default 640 x 396, so the 12-point title (16.67 pixels) doubles.
         figure_size: Some([1280, 792]),
         ..Default::default()
     };
-    let (figures, _) = draw_with(&study.inputs(), FigureSelection::default(), &options);
+    let (figures, _) = draw(&STUDY.data, FigureSelection::default(), &options);
     let cost = &figure(&figures, "component-1-motor/cost-vs-number-of-designs")
         .plot
         .svg;

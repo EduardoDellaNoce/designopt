@@ -9,18 +9,18 @@ Also check status-text wrapping, projection titles, and class-share cells.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
 import pytest
 from matplotlib.colors import to_rgba
+from PIL import Image
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication, QWidget
 from xray_domains import (
+    RadialDeficits,
     constant_measure_domain,
-    mixed_unit_domain,
     zero_measure_domain,
 )
 
@@ -173,8 +173,21 @@ def _process_events_until(condition: Callable[[], bool]) -> None:
 def test_single_projection_view_draws_one_tile_and_saves_every_projection(
     tmp_path: Path,
 ) -> None:
-    """The single-projection view draws one tile, and a save from it keeps every projection."""
-    domain = replace(mixed_unit_domain(), desired_pairs=((0, 1), (0, 2), (1, 2)))
+    """Saving one visible tile writes every projection to a distinct portable filename."""
+    # "..." becomes "variable". The next name collides on case-insensitive file systems.
+    # The first pair already occupies the fallback name for the last pair.
+    domain = XRayDomain(
+        RadialDeficits(),
+        (
+            DesignVariable(' force<>:"/\\|?* ', -1, 1, -0.5, 0.5),
+            DesignVariable("...", 100, 200, 120, 180),
+            DesignVariable("Variable", 0, 1, 0.2, 0.8),
+            DesignVariable("Variable_x-0_y-2", 0, 1, 0.2, 0.8),
+        ),
+        (QuantityOfInterest("q", upper=0.5),),
+        desired_pairs=((0, 3), (0, 1), (0, 2)),
+        number_samples_per_plot=8,
+    )
     controller = create_xray_gui(
         domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20)
     )
@@ -196,8 +209,16 @@ def test_single_projection_view_draws_one_tile_and_saves_every_projection(
         )
         # Every projection keeps its axes, so a save writes one image per projection.
         folder = controller.save(tmp_path)
-        assert len(list(folder.glob("plot_axis_*.png"))) == 3
         assert [item.get_visible() for item in axes] == [0, 1, 0]
+        files = list(folder.glob("plot_axis_x-*_y-*.png"))
+        assert len(files) == len({path.name.casefold() for path in files}) == 3
+        # The nine reserved characters become underscores. The outer spaces are stripped.
+        assert "plot_axis_x-force" + "_" * 9 + "_y-variable.png" in {path.name for path in files}
+        for path in files:
+            assert path.resolve().is_relative_to(folder.resolve())
+            with Image.open(path) as image:
+                pixels = np.asarray(image.convert("RGB")).reshape(-1, 3)
+                assert np.any(np.ptp(pixels, axis=0) > 0)
     finally:
         controller.close()
 

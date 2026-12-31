@@ -72,9 +72,17 @@ def test_stored_crash_session_filters_rows_and_never_repeats_the_model(
     assert result.session.optimization is not None
 
 
-def test_recorded_stored_crash_run_keeps_all_source_rows(tmp_path: Path) -> None:
-    """The run folder keeps the complete source campaign beside the projection exports."""
-    result = example.run(number_rows=200, results_folder=tmp_path, show_figures=False)
+def test_recorded_stored_crash_run_keeps_the_window_and_all_source_rows(tmp_path: Path) -> None:
+    """A kept window stays hidden. Its export includes the whole campaign and projections."""
+    result = example.run(
+        number_rows=200, results_folder=tmp_path, show_figures=False, keep_figures=True
+    )
+    try:
+        assert result.controller is not None
+        assert not result.controller.window.isVisible()
+    finally:
+        if result.controller is not None:
+            result.controller.close()
     (run_folder,) = (tmp_path / "xray_stored_data").iterdir()
     with np.load(run_folder / "stored_samples.npz") as archive:
         np.testing.assert_array_equal(archive["design_samples"], result.sample_data.design_samples)
@@ -90,6 +98,7 @@ def test_recorded_stored_crash_run_keeps_all_source_rows(tmp_path: Path) -> None
     assert result.saved_directory is not None
     assert result.saved_directory.parent == run_folder
     assert (result.saved_directory / "data.npz").is_file()
+    assert (result.saved_directory / "projections.png").is_file()
 
 
 def test_monitor_option_replaces_the_workbook_monitor() -> None:
@@ -98,20 +107,3 @@ def test_monitor_option_replaces_the_workbook_monitor() -> None:
     assert workbook_domain.monitor == 2
     result = example.run(number_rows=200, rng=1, monitor=1, results_folder=None, show_figures=False)
     assert result.domain.monitor == 1
-
-
-def test_kept_window_stays_open_after_a_recorded_run(tmp_path: Path) -> None:
-    """A kept, unshown window outlives the call, and the run folder still holds its export."""
-    result = example.run(
-        number_rows=200, results_folder=tmp_path, show_figures=False, keep_figures=True
-    )
-    try:
-        assert result.controller is not None
-        assert not result.controller.window.isVisible()
-        (run_folder,) = (tmp_path / "xray_stored_data").iterdir()
-        assert result.saved_directory is not None
-        assert result.saved_directory.parent == run_folder
-        assert (result.saved_directory / "projections.png").is_file()
-    finally:
-        if result.controller is not None:
-            result.controller.close()

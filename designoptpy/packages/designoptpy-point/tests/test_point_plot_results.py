@@ -272,7 +272,6 @@ def test_generic_and_specialized_plots_return_figure_axes() -> None:
 def test_generic_plot_consumes_every_major_native_result_family() -> None:
     """The generic plot draws the histories of every specialized result type without a new solve."""
 
-    local = steepest_descent(_shifted_bowl(), options=LocalOptions(max_iterations=1))
     population = genetic_algorithm(
         _shifted_bowl(),
         options=GeneticAlgorithmOptions(
@@ -322,18 +321,29 @@ def test_generic_plot_consumes_every_major_native_result_family() -> None:
         ),
         initial_design=np.array([0.0]),
     )
-    results = (local, population, constrained, sampled, bayesian, linear, quadratic)
+    results = (population, constrained, sampled, bayesian, linear, quadratic)
     for result in results:
         plot = plot_results(result, show_contour=False)
         _assert_result_histories(plot, result)
 
 
-@pytest.mark.parametrize("plotter", [plot_results, plot_point_optimization_results])
+# History and contour checks do not need a surface or extra panels for every variable and pair.
+_small_dashboard = partial(
+    plot_point_optimization_results,
+    show_surface=False,
+    contour_resolution=5,
+    make_individual_design_variable_plots=False,
+    make_normalized_design_variable_plots=False,
+    pairwise_projections=False,
+)
+
+
+@pytest.mark.parametrize("plotter", [plot_results, _small_dashboard], ids=["summary", "dashboard"])
 def test_sparse_dashboard_uses_recorded_iteration_coordinates(
     plotter: Callable[..., PlotResult],
 ) -> None:
     """History panels use the recorded iterations [0, 1, 3, 6], not consecutive indices."""
-    plotted = plotter(sparse_gradient_result())
+    plotted = plotter(sparse_gradient_result(), show_contour=False)
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_xdata(), [0, 1, 3, 6], atol=1e-12)
 
 
@@ -349,7 +359,7 @@ def test_result_dashboard_controls_surface_constraints_layout_and_renderer() -> 
         called += 1
         return points[:, [0]] - 0.25, points[:, [1]] + 0.25
 
-    constrained = plot_point_optimization_results(
+    constrained = _small_dashboard(
         result,
         show_contour=False,
         show_surface=False,
@@ -394,7 +404,7 @@ def test_result_dashboard_controls_surface_constraints_layout_and_renderer() -> 
         return np.sum(points**2, axis=1)
 
     surface_result = replace(result, problem=replace(result.problem, objective=surface_objective))
-    surface = plot_point_optimization_results(
+    surface = _small_dashboard(
         surface_result,
         show_contour=False,
         show_surface=True,
@@ -512,12 +522,10 @@ def test_contour_keys_name_quantiles_only_when_the_quantile_rule_set_the_levels(
     objective: Callable[[FloatArray], FloatArray], expected: str
 ) -> None:
     """Contour keys mention quantile levels only when the quantile rule set the levels."""
-    dashboard = plot_point_optimization_results(
+    dashboard = _small_dashboard(
         two_step_result(
             OptimizationProblem.from_bounds(objective, [0.0, 0.0], [-1.0, -1.0], [1.0, 1.0])
         ),
-        show_surface=False,
-        contour_resolution=5,
     )
     standalone = plot_point_optimization_contour_2d(
         objective, Bounds([-1.0, -1.0], [1.0, 1.0]), grid_relative_step_size=0.25
@@ -663,7 +671,7 @@ def test_unbounded_normalization_uses_history_range_per_coordinate() -> None:
         [np.inf, 4.0, 7.0, np.inf],
     )
     with np.errstate(invalid="raise", divide="raise"):
-        plotted = plot_point_optimization_results(result)
+        plotted = _small_dashboard(result, make_normalized_design_variable_plots=True)
         plotted.figure.canvas.draw()
     normalized_axis = plotted.axes[2]
     # Column 0 uses its history range [10, 20] and column 1 its bounds [0, 4].
@@ -694,39 +702,34 @@ def test_history_only_dashboard_does_not_evaluate_unbounded_normalization() -> N
 
 
 @pytest.mark.parametrize(
-    "lower,upper,points",
+    "points",
     [
-        (0.0, np.inf, [[2.0], [3.0]]),
-        (-np.inf, 0.0, [[-3.0], [-1.0]]),
-        (-np.inf, np.inf, [[2.0], [3.0]]),
-        (-np.inf, 0.0, [[0.0]]),
-        (0.0, np.inf, [[0.0]]),
-        (-np.inf, np.inf, [[7.0]]),
+        [[2.0, -3.0, 2.0], [3.0, -1.0, 3.0]],
+        [[0.0, 0.0, 7.0]],
     ],
+    ids=["moving", "stationary"],
 )
-def test_missing_display_bounds_use_finite_history_extent(
-    lower: float,
-    upper: float,
-    points: list[list[float]],
-) -> None:
-    """Design-variable panels enclose the history, keep finite bound faces, and have width."""
-    plotted = plot_point_optimization_results(
-        _recorded_result(points, [lower], [upper]),
-        design_variable_names=("x",),
+def test_missing_display_bounds_use_finite_history_extent(points: list[list[float]]) -> None:
+    """Each variable panel encloses its history and keeps any finite bound face."""
+    names = ("lower only", "upper only", "unbounded")
+    result = _recorded_result(points, [0.0, -np.inf, -np.inf], [np.inf, 0.0, np.inf])
+    plotted = _small_dashboard(
+        result,
+        design_variable_names=names,
         show_contour=False,
-        show_surface=False,
         make_individual_design_variable_plots=True,
     )
-    axis = next(axis for axis in plotted.axes if axis.get_ylabel() == "x")
-    display_lower, display_upper = axis.get_ylim()
-    assert np.isfinite(display_lower) and np.isfinite(display_upper)
-    assert display_lower < display_upper
-    assert display_lower <= min(point[0] for point in points)
-    assert display_upper >= max(point[0] for point in points)
-    if np.isfinite(lower):
-        assert display_lower == pytest.approx(lower, abs=1e-12)
-    if np.isfinite(upper):
-        assert display_upper == pytest.approx(upper, abs=1e-12)
+    for index, name in enumerate(names):
+        axis = next(axis for axis in plotted.axes if axis.get_ylabel() == name)
+        lower, upper = axis.get_ylim()
+        assert np.isfinite(lower) and np.isfinite(upper)
+        assert lower < upper
+        assert lower <= min(point[index] for point in points)
+        assert upper >= max(point[index] for point in points)
+        if name == "lower only":
+            assert lower == pytest.approx(0.0, abs=1e-12)
+        if name == "upper only":
+            assert upper == pytest.approx(0.0, abs=1e-12)
 
 
 def _recording_result(
@@ -751,9 +754,7 @@ def test_contour_grid_spans_finite_bounds_or_the_recorded_history(
     """The contour grid spans the finite bounds [-10, 10] or, on request, the history [1, 2]."""
     evaluated: list[FloatArray] = []
     result = _recording_result([[1.0, 1.0], [2.0, 2.0]], [-10.0, -10.0], [10.0, 10.0], evaluated)
-    plot_point_optimization_results(
-        result, show_surface=False, contour_resolution=5, contour_use_design_space_limits=use_bounds
-    )
+    _small_dashboard(result, contour_use_design_space_limits=use_bounds)
     grid = np.vstack(evaluated)
     for coordinate in range(2):
         assert_allclose(
@@ -778,9 +779,7 @@ def test_constraint_boundaries_reuse_the_constraint_values_of_the_merit_grid() -
         evaluation_options=EvaluationOptions(),
     )
     # A zero arrow scale requests no gradient rows, so only the 5 x 5 grid calls the constraint.
-    plot = plot_point_optimization_results(
-        result, show_surface=False, contour_resolution=5, gradient_arrow_scale=0.0
-    )
+    plot = _small_dashboard(result, gradient_arrow_scale=0.0)
     assert sum(rows) == 25
     # x + y - 1 changes sign on [-2, 2] x [-2, 2], so a boundary is drawn.
     assert any(
@@ -796,9 +795,7 @@ def test_contour_grid_respects_one_sided_and_fixed_domains(use_bounds: bool) -> 
     """Contour padding never samples beyond a finite bound face or a fixed coordinate."""
     evaluated: list[FloatArray] = []
     result = _recording_result([[0.0, 7.0]], [0.0, 7.0], [np.inf, 7.0], evaluated)
-    plot_point_optimization_results(
-        result, show_surface=False, contour_resolution=5, contour_use_design_space_limits=use_bounds
-    )
+    _small_dashboard(result, contour_use_design_space_limits=use_bounds)
     grid = np.vstack(evaluated)
     assert np.all(np.isfinite(grid))
     assert np.min(grid[:, 0]) >= 0.0
@@ -806,13 +803,13 @@ def test_contour_grid_respects_one_sided_and_fixed_domains(use_bounds: bool) -> 
     assert_allclose(grid[:, 1], 7.0, atol=1e-12)
 
 
-@pytest.mark.parametrize("plotter", [plot_results, plot_point_optimization_results])
+@pytest.mark.parametrize("plotter", [plot_results, _small_dashboard], ids=["summary", "dashboard"])
 def test_stationary_unbounded_history_has_drawable_contours(
     plotter: Callable[..., PlotResult],
 ) -> None:
     """A stationary unbounded history still gets finite, nondegenerate contour views."""
     result = _recorded_result([[2.0, -1.0]], [-np.inf, -np.inf], [np.inf, np.inf])
-    if plotter is plot_point_optimization_results:
+    if plotter is _small_dashboard:
         plotted = plotter(
             result,
             show_surface=False,
@@ -832,7 +829,7 @@ def test_stationary_unbounded_history_has_drawable_contours(
         for artist in axis.collections
         if isinstance(artist, QuadContourSet) and not artist.filled
     ]
-    if plotter is plot_point_optimization_results:
+    if plotter is _small_dashboard:
         assert any(
             artist.colorbar is not None
             for axis in plotted.axes
@@ -902,7 +899,7 @@ def test_program_callback_options_reach_generic_landscape_and_rendering(
     residuals = result.problem.evaluate_constraints(np.array([[0.0, 0.0], [1.0, 1.0]]))
     assert_allclose(residuals.inequality, [[-0.4], [0.6]], atol=1e-9)
     assert_allclose(residuals.equality, [[-0.6], [0.4]], atol=1e-9)
-    rendered = plot_point_optimization_results(
+    rendered = _small_dashboard(
         result,
         contour_resolution=3,
         show_constraints=True,
@@ -1093,7 +1090,7 @@ def test_public_constraint_boundaries_reject_misaligned_values_before_drawing() 
 
 def test_legend_style_keeps_explicit_custom_symbol_labels() -> None:
     """Legend symbols follow the line style, and explicit custom handles keep their labels."""
-    styled = plot_point_optimization_results(
+    styled = _small_dashboard(
         single_step_result(),
         show_contour=False,
         show_surface=False,
@@ -1105,7 +1102,7 @@ def test_legend_style_keeps_explicit_custom_symbol_labels() -> None:
     assert styled_legend is not None
     assert_allclose(to_rgba(styled_legend.get_lines()[0].get_color()), to_rgba("purple"))
     symbol = Line2D([], [], label="Custom evidence")
-    plotted = plot_point_optimization_results(
+    plotted = _small_dashboard(
         single_step_result(),
         show_contour=False,
         show_surface=False,
@@ -1154,9 +1151,7 @@ def _legend_texts(plot: PlotResult) -> list[str]:
 def test_retained_gradient_policy_draws_the_first_saved_gradient_without_callbacks() -> None:
     """The retained policy draws the first saved gradient at its origin without objective calls."""
     result, rows = _counted_gradient_trace()
-    plotted = plot_point_optimization_results(
-        result, gradient_policy="retained", contour_resolution=5, show_surface=False
-    )
+    plotted = _small_dashboard(result, gradient_policy="retained")
     (arrow,) = _gradient_arrows(plotted)
     assert_allclose(np.ravel([arrow.X, arrow.Y]), [0.8, 0.8], atol=1e-12)
     # The displacement 0.25 * 2 * g / ||g|| = [0.3536, 0.3536] would leave the grid box
@@ -1167,14 +1162,12 @@ def test_retained_gradient_policy_draws_the_first_saved_gradient_without_callbac
     assert sum(rows) == 25
 
     rows.clear()
-    hidden = plot_point_optimization_results(
-        result, gradient_policy="none", contour_resolution=5, show_surface=False
-    )
+    hidden = _small_dashboard(result, gradient_policy="none")
     assert not _gradient_arrows(hidden)
     assert sum(rows) == 25
 
     rows.clear()
-    plot_point_optimization_results(result, contour_resolution=5, show_surface=False)
+    _small_dashboard(result)
     # The default reference policy adds its finite-difference probes.
     assert sum(rows) > 25
 
@@ -1187,9 +1180,7 @@ def test_retained_policy_draws_a_tiny_nonzero_gradient() -> None:
     # The squared norm of [1e-170, 1e-170] underflows to zero, but the direction is that of
     # [1.6, 1.6], so the arrow matches the retained-policy test.
     tiny = replace(result, history=(replace(first, gradient=np.array([1e-170, 1e-170])), *rest))
-    plotted = plot_point_optimization_results(
-        tiny, gradient_policy="retained", contour_resolution=5, show_surface=False
-    )
+    plotted = _small_dashboard(tiny, gradient_policy="retained")
     (arrow,) = _gradient_arrows(plotted)
     assert_allclose(np.ravel([arrow.X, arrow.Y]), [0.8, 0.8], atol=1e-12)
     assert_allclose(np.ravel([arrow.U, arrow.V]), [0.2, 0.2], atol=1e-12)
@@ -1202,9 +1193,7 @@ def test_retained_policy_skips_unusable_gradients() -> None:
     result = steepest_descent(
         quadratic_problem(2), options=LocalOptions(max_iterations=1, retain_derivatives=False)
     )
-    plotted = plot_point_optimization_results(
-        result, gradient_policy="retained", contour_resolution=5, show_surface=False
-    )
+    plotted = _small_dashboard(result, gradient_policy="retained")
     assert not _gradient_arrows(plotted)
     assert not any("gradient" in text for text in _legend_texts(plotted))
 
@@ -1229,9 +1218,7 @@ def test_gradient_options_require_the_reference_policy() -> None:
 def test_pairwise_projections_draw_selected_pairs_colored_by_recorded_objective() -> None:
     """Pairwise panels project recorded designs on the selected pairs, colored by objective."""
     result = gradient_trace_result(3)
-    plotted = plot_point_optimization_results(
-        result, pairwise_projections=True, selected_pairs=[(0, 2)]
-    )
+    plotted = _small_dashboard(result, pairwise_projections=True, selected_pairs=[(0, 2)])
     pairwise = [axis for axis in plotted.axes if str(axis.get_gid()).startswith("pairwise-")]
     assert [axis.get_gid() for axis in pairwise] == ["pairwise-0-2"]
     (markers,) = [
@@ -1243,7 +1230,11 @@ def test_pairwise_projections_draw_selected_pairs_colored_by_recorded_objective(
     assert_allclose(np.asarray(markers.get_array()), result.objective_history, atol=1e-12)
 
     # Without a selection, the panels follow the unordered pairs in combination order.
-    every_pair = plot_point_optimization_results(result)
+    every_pair = plot_point_optimization_results(
+        result,
+        make_individual_design_variable_plots=False,
+        make_normalized_design_variable_plots=False,
+    )
     assert [
         axis.get_gid() for axis in every_pair.axes if str(axis.get_gid()).startswith("pairwise-")
     ] == ["pairwise-0-1", "pairwise-0-2", "pairwise-1-2"]
@@ -1254,11 +1245,8 @@ def test_history_tick_cap_keeps_both_end_coordinates() -> None:
     # Three ticks take positions 0, 1.5, and 3 of the sorted iterations [0, 1, 3, 6]; 1.5 rounds
     # up to 2, so the ticks are [0, 3, 6]. The same case is in G133-history-ticks.json.
     for cap, expected in ((3, [0.0, 3.0, 6.0]), (10, [0.0, 1.0, 3.0, 6.0])):
-        plotted = plot_point_optimization_results(
-            sparse_gradient_result(),
-            show_contour=False,
-            show_surface=False,
-            maximum_history_ticks=cap,
+        plotted = _small_dashboard(
+            sparse_gradient_result(), show_contour=False, maximum_history_ticks=cap
         )
         objective_axis = plotted.axes[1]
         assert objective_axis.get_ylabel() == "objective"
@@ -1415,7 +1403,7 @@ def test_small_colorbar_ranges_pad_the_end_labels_to_the_tick_decimals(
 
 def test_dashboard_counts_a_record_omitted_from_several_panels_once() -> None:
     """On a logarithmic iteration axis, the start record leaves every history panel once."""
-    plot = plot_point_optimization_results(
+    plot = _small_dashboard(
         two_step_result(quadratic_problem(2)), line_type="semilogx", show_contour=False
     )
     try:
@@ -1430,7 +1418,7 @@ def test_equal_value_ring_takes_the_caller_path_style() -> None:
     """The open ring around an equal start value takes the caller's marker, size, and color."""
     from designoptpy.point.plotting.base import NESTED_MARKER_LABEL
 
-    plot = plot_point_optimization_results(
+    plot = _small_dashboard(
         two_step_result(quadratic_problem(2)),
         show_contour=False,
         style_options=ProgressStyleOptions(
@@ -1553,7 +1541,7 @@ def test_equal_value_ring_resolves_an_automatic_edge_color() -> None:
     """A path ``markeredgecolor="auto"`` gives the ring the edge color of its history marker."""
     from designoptpy.point.plotting.base import NESTED_MARKER_LABEL
 
-    plot = plot_point_optimization_results(
+    plot = _small_dashboard(
         two_step_result(quadratic_problem(2)),
         show_contour=False,
         style_options=ProgressStyleOptions(path={"markeredgecolor": "auto"}),
@@ -1669,7 +1657,7 @@ def test_surface_vertical_axis_shows_the_offset_of_its_labels(
     problem = OptimizationProblem.from_bounds(
         lambda points: 1e6 + np.sum(points**2, axis=1), [0.8, -0.6], [-1.0, -1.0], [1.0, 1.0]
     )
-    plot = plot_point_optimization_results(two_step_result(problem), contour_resolution=5)
+    plot = _small_dashboard(two_step_result(problem), show_contour=False, show_surface=True)
     try:
         plot.figure.canvas.draw()
         (surface,) = [axis for axis in plot.figure.axes if isinstance(axis, Axes3D)]

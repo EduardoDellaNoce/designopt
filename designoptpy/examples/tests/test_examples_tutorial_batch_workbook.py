@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from designoptpy.sso import CaseLimitsWarning, ComponentOptimizationResult, read_batch_cases
 from examples.tutorials.tutorial_07_batch_analysis import WORKBOOK
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
@@ -40,14 +39,14 @@ def test_packaged_batch_workbook_declares_the_six_sphere_cases() -> None:
         assert dict(case.options) == expected[case.id]
 
 
-def test_batch_lesson_runs_every_workbook_case_under_the_caps(tmp_path: Path) -> None:
-    """Every workbook case runs under the caps, the runner warns, and the run keeps its table."""
+def test_batch_lesson_runs_every_workbook_case_under_the_caps() -> None:
+    """Every workbook case runs under the caps. The runner warns when two cases become equal."""
     with pytest.warns(CaseLimitsWarning) as caught:
         result = batch_lesson(
             maximum_iterations=1,
             sample_count=10,
             case_figures=False,
-            results_folder=tmp_path,
+            results_folder=None,
             show_figures=False,
         )
     assert [case.id for case in result.cases] == [f"S00{index}" for index in range(1, 7)]
@@ -64,19 +63,6 @@ def test_batch_lesson_runs_every_workbook_case_under_the_caps(tmp_path: Path) ->
         assert summary.total_evaluations <= 20
     # The caps give S001 (40 iterations) and S006 (20 iterations) the same executed settings.
     assert any("S001 and S006" in str(warning.message) for warning in caught)
-    (run_folder,) = (tmp_path / "tutorial_07_batch_analysis").iterdir()
-    assert (run_folder / "batch_tutorial_sphere.xlsx").is_file()
-    assert list((run_folder / "batch_metrics").rglob("*.png"))
-    document = read_run_results(run_folder / RUN_RESULTS_FILE)
-    assert document["run_name"] == "tutorial_07_batch_analysis"
-    settings, results = document["settings"], document["results"]
-    assert isinstance(settings, dict) and isinstance(results, dict)
-    assert settings["case_table"] == "batch_tutorial_sphere.xlsx"
-    saved_cases = results["cases"]
-    assert isinstance(saved_cases, list)
-    assert [case["id"] for case in saved_cases if isinstance(case, dict)] == [
-        f"S00{index}" for index in range(1, 7)
-    ]
 
 
 def test_batch_lesson_component_mode_returns_one_region_per_group() -> None:

@@ -342,9 +342,9 @@ def test_paired_limit_failure_preserves_prior_interval() -> None:
         controller.close()
 
 
-@pytest.mark.parametrize(
-    ("method", "index", "args"),
-    [
+def test_public_record_setters_reject_invalid_indices_without_changing_state() -> None:
+    """Each rejected record index leaves the records and the ready view unchanged."""
+    cases: tuple[tuple[str, int | float, tuple[float | bool, ...]], ...] = (
         # One setter shows the four index rules; -1 would otherwise read as the last record.
         ("set_parameter", -1, (0.9,)),
         ("set_parameter", 99, (0.9,)),
@@ -355,30 +355,26 @@ def test_paired_limit_failure_preserves_prior_interval() -> None:
         ("set_design_space", 99, (-1, 2)),
         ("set_qoi_limits", 99, (-1, 2)),
         ("set_qoi_active", 99, (False,)),
-    ],
-)
-def test_public_record_setters_reject_invalid_indices_without_changing_state(
-    method: str, index: int | float, args: tuple[float | bool, ...]
-) -> None:
-    """Record setters reject invalid indices and change no record."""
+    )
     controller = create_xray_gui(
         parameter_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
     )
     try:
         revision = controller.domain.revision
-        with pytest.raises((TypeError, ValueError)):
-            getattr(controller, method)(index, *args)
-        np.testing.assert_allclose(
-            controller.domain.solution_box.as_array(), [[0, 0], [1, 1]], atol=1e-12
-        )
-        np.testing.assert_allclose(
-            controller.domain.design_space.as_array(), [[0, 0], [1, 1]], atol=1e-12
-        )
-        assert controller.domain.parameters[0].value == pytest.approx(0.25)
-        assert controller.domain.quantities_of_interest[0].upper == pytest.approx(0.5)
-        assert controller.domain.quantities_of_interest[0].active
-        assert controller.domain.revision == revision
-        assert controller.ready
+        for method, index, args in cases:
+            with pytest.raises((TypeError, ValueError)):
+                getattr(controller, method)(index, *args)
+            np.testing.assert_allclose(
+                controller.domain.solution_box.as_array(), [[0, 0], [1, 1]], atol=1e-12
+            )
+            np.testing.assert_allclose(
+                controller.domain.design_space.as_array(), [[0, 0], [1, 1]], atol=1e-12
+            )
+            assert controller.domain.parameters[0].value == pytest.approx(0.25)
+            assert controller.domain.quantities_of_interest[0].upper == pytest.approx(0.5)
+            assert controller.domain.quantities_of_interest[0].active
+            assert controller.domain.revision == revision
+            assert controller.ready
     finally:
         controller.close()
 
@@ -864,8 +860,8 @@ def test_matrix_view_evaluates_missing_pairs_and_returns_to_the_earlier_projecti
         controller.close()
 
 
-def test_initial_matrix_view_evaluates_the_matrix_pairs_at_start(tmp_path: Path) -> None:
-    """The initial_view option starts in the matrix view with one evaluation."""
+def test_initial_matrix_view_places_each_pair_in_the_correct_triangle(tmp_path: Path) -> None:
+    """The initial matrix aligns variables and shows shares above and samples below the diagonal."""
     controller = _three_variable_controller(tmp_path, initial_view="matrix")
     try:
         result = controller.runtime.projection_result
@@ -874,14 +870,7 @@ def test_initial_matrix_view_evaluates_the_matrix_pairs_at_start(tmp_path: Path)
         assert list(controller.axes) == _MATRIX_PAIRS
         assert controller.window.plot_size_box.currentData() == "matrix"
         assert controller.ready
-    finally:
-        controller.close()
 
-
-def test_matrix_view_aligns_each_variable_in_one_row_and_one_column(tmp_path: Path) -> None:
-    """The matrix view gives each variable one row and one column."""
-    controller = _three_variable_controller(tmp_path, initial_view="matrix")
-    try:
         lefts: dict[int, set[float]] = {}
         bottoms: dict[int, set[float]] = {}
         # Pair (j, i) lies in row i and column j.
@@ -889,6 +878,14 @@ def test_matrix_view_aligns_each_variable_in_one_row_and_one_column(tmp_path: Pa
             position = axes.get_position()
             lefts.setdefault(column, set()).add(round(position.x0, 6))
             bottoms.setdefault(row, set()).add(round(position.y0, 6))
+            shares = [item for item in axes.patches if item.get_label() == "_share"]
+            markers = [
+                item for item in axes.collections if item.get_visible() and len(item.get_offsets())
+            ]
+            if column > row:
+                assert shares and not markers
+            else:
+                assert markers and not shares
         assert all(len(values) == 1 for values in (*lefts.values(), *bottoms.values()))
         assert len({next(iter(values)) for values in lefts.values()}) == 3
         assert len({next(iter(values)) for values in bottoms.values()}) == 3
@@ -1002,25 +999,5 @@ def test_matrix_diagonal_shows_the_good_share_along_its_variable() -> None:
         assert below.any() and above.any()
         assert_allclose(np.asarray(shares)[below], 1.0)
         assert_allclose(np.asarray(shares)[above], 0.0)
-    finally:
-        controller.close()
-
-
-def test_matrix_upper_triangle_shows_shares_and_lower_triangle_shows_samples(
-    tmp_path: Path,
-) -> None:
-    """The matrix shows samples below the diagonal and class shares above it."""
-    controller = _three_variable_controller(tmp_path, initial_view="matrix")
-    try:
-        for (column, row), axes in controller.axes.items():
-            shares = [item for item in axes.patches if item.get_label() == "_share"]
-            markers = [
-                item for item in axes.collections if item.get_visible() and len(item.get_offsets())
-            ]
-            # Pair (j, i) lies in row i and column j, so j > i is above the diagonal.
-            if column > row:
-                assert shares and not markers
-            else:
-                assert markers and not shares
     finally:
         controller.close()

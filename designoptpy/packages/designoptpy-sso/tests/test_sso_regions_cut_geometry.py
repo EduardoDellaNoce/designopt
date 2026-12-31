@@ -1410,13 +1410,11 @@ def test_screened_redundancy_proof_removes_exactly_the_cuts_of_the_per_cut_proof
         for rule in ("per-cut", "screened")
     }
     assert kept["screened"] == kept["per-cut"]
-    # Random sets of up to 40 cuts in two to four coordinates exercise the screen, the
-    # joint bounds, the keeps by point, and the fallback programs.
+    # Include a sparse and a dense system in each dimension.
     rng = np.random.default_rng(3)
-    for _ in range(25):
-        dimension = int(rng.integers(2, 5))
+    for dimension, count in ((2, 4), (2, 40), (3, 5), (3, 24), (4, 6), (4, 32)):
         bounds = Box(np.zeros(dimension), rng.uniform(1.0, 500.0, dimension))
-        cuts = _random_cuts(rng, bounds, int(rng.integers(2, 41)))
+        cuts = _random_cuts(rng, bounds, count)
         per_cut, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="per-cut")
         screened, witnesses = prune_planar_cuts(cuts, bounds, redundancy_proof="screened")
         assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]

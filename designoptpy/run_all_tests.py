@@ -9,6 +9,10 @@ private temporary folders. The test output streams while the tests run. A select
 is searched without its generated ``results``, ``reports``, and ``artifacts`` folders, in
 any letter case (``norecursedirs`` in ``pyproject.toml``).
 
+The full suite runs files on up to four workers. Each file stays on one worker to share its
+fixtures. The slow suite distributes individual scripts. Paths, other marker selections and
+reruns default to one process. Coverage and sampling profiles require one process.
+
 ``--method-examples`` selects the executable docstring examples of the point methods.
 This separate run uses pytest's doctest collector to compare each example with its
 expected output. Ordinary test runs keep their usual selection.
@@ -68,6 +72,11 @@ def _parser() -> argparse.ArgumentParser:
         "test_paths",
         nargs="*",
         help="Optional designoptpy-relative test files, directories, or pytest node identifiers.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        help="Number of pytest processes. Use 1 for a serial run.",
     )
     parser.add_argument(
         "--junit-file",
@@ -227,6 +236,30 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     return environment
 
 
+def worker_arguments(workers: int | None = None, *, slow: bool = False) -> tuple[str, ...]:
+    """Limit concurrent copies of the numerical libraries.
+
+    Parameters
+    ----------
+    workers : int or None
+        Positive process count. None selects up to four available processors.
+    slow : bool
+        Distribute individual tests. Most slow cases are independent scripts in one file.
+
+    Returns
+    -------
+    tuple of str
+        Pytest arguments. One process needs no parallel plugin.
+    """
+    if workers is None:
+        processors = os.process_cpu_count() if hasattr(os, "process_cpu_count") else os.cpu_count()
+        workers = min(4, processors or 1)
+    if workers == 1:
+        return ()
+    distribution = "load" if slow else "loadfile"
+    return ("-n", str(workers), f"--dist={distribution}", "--max-worker-restart=0")
+
+
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return the pytest command for the parsed runner options.
 
@@ -253,6 +286,7 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         "-m",
         "pytest",
         "-q",
+        *worker_arguments(options.workers, slow=options.markers == "slow"),
         "-p",
         "tooling.pytest_timing",
         f"--designoptpy-timing-file={options.timing_file}",
@@ -355,6 +389,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
 
     options = _parser().parse_args(argv)
+    if options.workers is not None and options.workers < 1:
+        _parser().error("--workers must be positive")
+    if _coverage_requested(options) or options.sample_profile is not None:
+        if options.workers not in (None, 1):
+            _parser().error("coverage and sampling profiles require --workers 1")
+        options.workers = 1
+    elif options.workers is None and (
+        options.test_paths
+        or options.markers not in (None, "slow")
+        or options.method_examples
+        or options.rerun_failed
+    ):
+        options.workers = 1
     if options.method_examples:
         if options.test_paths:
             _parser().error("--method-examples does not take test paths")

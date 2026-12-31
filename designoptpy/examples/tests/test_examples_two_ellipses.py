@@ -19,19 +19,14 @@ from examples.solution_spaces.two_ellipses_component_requirement_space import (
 )
 
 
-# Each recorded run saves eleven PNG figures, which takes several seconds, so the test runs in
-# the slow lane.
-@pytest.mark.slow
 @pytest.mark.parametrize("rule", ["Omega0", "Omega1", "Omega2", "Omega3"])
-def test_two_ellipse_box_lesson_returns_a_box_inside_the_design_space_and_records_the_run(
-    tmp_path: Path, rule: str
-) -> None:
-    """Every requirement-space rule returns a box inside the design space and records the run."""
+def test_two_ellipse_box_lesson_returns_a_box_inside_the_design_space(rule: str) -> None:
+    """Every requirement-space rule returns a box inside the design space."""
     lesson = run_box_lesson(
         requirement_space=rule,
         iterations_per_phase=1,
         number_samples=30,
-        results_folder=tmp_path,
+        results_folder=None,
         show_figures=False,
     )
     box = lesson.result.candidate_box
@@ -40,6 +35,20 @@ def test_two_ellipse_box_lesson_returns_a_box_inside_the_design_space_and_record
     # The design space is [-2, 14] x [-2, 12].
     assert np.all(box.upper <= [14.0, 12.0])
     assert lesson.requirement_space.value == rule
+
+
+@pytest.mark.slow
+def test_two_ellipse_box_lesson_records_the_selected_rule_and_box(tmp_path: Path) -> None:
+    """The saved settings retain a nondefault rule and the results match the returned box."""
+    # The standalone script draws the default Omega2. Only Omega1 omits the feasibility warning.
+    lesson = run_box_lesson(
+        requirement_space="Omega1",
+        iterations_per_phase=1,
+        number_samples=30,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    box = lesson.result.candidate_box
     assert lesson.run_folder is not None
     assert (lesson.run_folder / "ellipses_and_box.png").is_file()
     console = (lesson.run_folder / "Console Output.txt").read_text(encoding="utf-8")
@@ -48,7 +57,7 @@ def test_two_ellipse_box_lesson_returns_a_box_inside_the_design_space_and_record
     settings = document["settings"]
     results = document["results"]
     assert isinstance(settings, dict) and isinstance(results, dict)
-    assert settings["requirement_space"] == rule
+    assert settings["requirement_space"] == "Omega1"
     assert results["box"] == {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
 
 

@@ -2,6 +2,11 @@
 
 This file covers every DesignOptRs product: the Rust crates, the `designoptrs` Python package, the Julia wrapper, and the C++ interface.
 
+## Unreleased
+
+- Package checks link one representative unpublished lesson per configuration. Use `--exhaustive` to link them all.
+- Package checks now compile the extracted archives of publishable crates without path dependencies.
+
 ## 0.2.0 - 2026-12-31
 
 - Added `designopt-mdo` for coupled analysis and four monolithic formulations in Rust.

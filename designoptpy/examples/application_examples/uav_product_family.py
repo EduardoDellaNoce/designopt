@@ -38,9 +38,10 @@ small settings of :data:`FAST_FIRST_RUN` runs every step::
 
 The regions of this short run are small, so few products can share a design. To preview the
 stored designs without any search, call ``run(UavFamilyOptions(run_optimization=False))``.
-From the command line, ``python uav_product_family.py`` runs the full study;
-``--fast-first-run`` runs the small study, ``--workers N`` grows the solution spaces of step 2
-in ``N`` processes, and ``--no-save`` and ``--no-show`` turn off the files and the windows.
+From the command line, ``python uav_product_family.py`` runs the full study.
+``--fast-first-run`` runs the small study. ``--workers N`` grows the solution spaces of step 2
+in ``N`` processes. ``--no-save`` turns off file output. ``--no-show`` keeps the windows closed.
+``--no-figures`` skips drawing and keeps the figure data in a saved run for later redraw.
 Importing the module runs no search.
 
 The console reports each step and its time. Near the end, it gives the relative cost difference
@@ -4334,12 +4335,18 @@ if __name__ == "__main__":
         action="store_true",
         help="do not display the summary figures at the end of the run",
     )
+    parser.add_argument(
+        "--no-figures",
+        action="store_true",
+        help="skip drawing figures and keep the figure data in saved results for later redraw",
+    )
     arguments = parser.parse_args()
     if arguments.redraw is not None:
         # A redraw runs no step, so a study option would be silently unused.
         for flag, given in (
             ("--fast-first-run", arguments.fast_first_run),
             ("--workers", arguments.workers is not None),
+            ("--no-figures", arguments.no_figures),
         ):
             if given:
                 parser.error(f"--redraw draws saved results and runs no step; remove {flag}")
@@ -4356,6 +4363,7 @@ if __name__ == "__main__":
             replace(
                 FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
                 workers=1 if arguments.workers is None else arguments.workers,
+                create_figures=not arguments.no_figures,
             ),
             results_folder=None if arguments.no_save else "RESULTS",
             show_figures=not arguments.no_show,

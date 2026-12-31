@@ -2164,7 +2164,7 @@ def test_only_disjoint_regions_are_certified_infeasible() -> None:
     """A certificate proves separated planar regions empty, but never touching regions."""
     # x + y <= 0.4 and x + y >= 0.6 share the box bounds, but the planes leave a gap.
     disjoint = (_half_plane([0.4, 0.0], [-1.0, -1.0]), _half_plane([0.6, 0.0], [1.0, 1.0]))
-    result = find_common_design(disjoint)
+    result = find_common_design(disjoint, _NO_NUMERICAL_SEARCH)
     assert result.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
     assert result.reason == "linear-program-certificate"
     assert result.linear_program is not None

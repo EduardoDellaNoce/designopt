@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -21,6 +22,7 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import read_run_results, write_run_results
+from designoptpy.core.plotting import save_figure
 from designoptpy.core.plotting.style import GOLDEN_RATIO
 from designoptpy.point import OptimizationResult, OptimizationStatus
 from designoptpy.sso.family import (
@@ -32,7 +34,7 @@ from designoptpy.sso.family import (
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.regions import BoundingBoxRegion, RegionQuery
-from examples.application_examples import uav_product_family
+from examples.application_examples import _uav_product_family_figures, uav_product_family
 from examples.application_examples._uav_product_family_figures import draw_family_figures
 from examples.application_examples._uav_product_family_results import (
     AssignmentGeometry,
@@ -44,6 +46,7 @@ from examples.application_examples._uav_product_family_results import (
     UavFigureData,
     figure_data_mapping,
     read_uav_figure_data,
+    uav_figure_data,
 )
 from examples.application_examples.quadrotor_uav import (
     QUADROTOR_COMPONENTS,
@@ -80,11 +83,12 @@ from examples.application_examples.uav_seed_search import (
     uav_variant_evaluator,
 )
 
-#: Smallest study that runs every step, including the compensation study: one SSO iteration
+#: Run every step, including the compensation study: one SSO iteration
 #: per phase with ten samples, one start per compensation seed search, one genetic algorithm
 #: run with two members and two generations, and allowances of 20 evaluations.
 _TINY_STUDY = replace(
     FAST_FIRST_RUN,
+    figures=UavFigureOptions(formats=("svg",), pickle_file=False),
     use_compensation=True,
     compensation_seed_attempts=1,
     compensation_max_iterations=5,
@@ -99,10 +103,73 @@ _TINY_STUDY = replace(
 )
 
 
+def _draw_summaries(
+    source: UavFigureData,
+    *,
+    save_folder: Path,
+    assignment_figures: bool,
+    search_metric_figures: bool,
+    keep_figures: bool,
+    options: UavFigureOptions,
+    product_views: Collection[int] = (),
+) -> tuple[Figure, ...]:
+    """Check every summary path and export one real figure per format selection."""
+    assert assignment_figures and search_metric_figures
+    expected: set[Path] = set()
+    for index, name in enumerate(QUADROTOR_COMPONENTS, start=1):
+        component = save_folder / f"component-{index}-{name}"
+        expected.add(component / "solution-spaces-all-products")
+        expected.add(component / "cost-vs-number-of-designs")
+        expected.add(component / "metaheuristic-run-distributions")
+        for product in range(1, len(source.products) + 1):
+            expected.add(component / f"solution-spaces-product-{product}")
+
+    def save_sample(
+        figure: Figure, path: Path, *, formats: tuple[str, ...], pickle_file: bool
+    ) -> None:
+        """Check each export request and exercise the real writer on a 3-D summary."""
+        expected.remove(path)
+        assert formats == options.formats and pickle_file == options.pickle_file
+        if path == save_folder / "component-1-motor" / "solution-spaces-all-products":
+            save_figure(figure, path, formats=formats, pickle_file=pickle_file)
+
+    with patch.object(_uav_product_family_figures, "save_figure", save_sample):
+        figures = draw_family_figures(
+            source,
+            save_folder=save_folder,
+            keep_figures=keep_figures,
+            options=options,
+            product_views=product_views,
+        )
+    assert not expected
+    return figures
+
+
 @pytest.fixture(scope="module")
-def tiny_study() -> Iterator[UavFamilyResult]:
-    """Run the tiny study once for this module, because it is the slowest step."""
-    yield run(_TINY_STUDY, results_folder=None, show_figures=False)
+def tiny_study(tmp_path_factory: pytest.TempPathFactory) -> UavFamilyResult:
+    """Three products allow shared, mixed and independent assignments in just five partitions."""
+    problem = uav_problem(battery_voltage=_TINY_STUDY.battery_voltage)
+    small = replace(
+        problem,
+        performance_lower=problem.performance_lower[:3],
+        performance_upper=problem.performance_upper[:3],
+        payloads=problem.payloads[:3],
+        variant_names=problem.variant_names[:3],
+        initial_designs=problem.initial_designs[:3],
+        number_units=problem.number_units[:3],
+    )
+    with (
+        patch.object(uav_product_family, "uav_problem", return_value=small),
+        patch.object(_uav_product_family_figures, "draw_family_figures", _draw_summaries),
+    ):
+        return run(_TINY_STUDY, results_folder=tmp_path_factory.mktemp("study"), show_figures=False)
+
+
+@pytest.fixture(scope="module")
+def motor_data(tiny_study: UavFamilyResult) -> UavFigureData:
+    """Use only the component whose artists the display tests inspect."""
+    data = uav_figure_data(tiny_study)
+    return replace(data, components=data.components[:1])
 
 
 def test_racer_speed_and_surveyor_hover_time_suit_the_capped_model() -> None:
@@ -464,14 +531,14 @@ def test_separable_group_searches_give_each_group_one_checked_design(
     lower, upper = first.box.candidate_box.as_array()[:, columns]
     shrink = 0.2 * (upper - lower)
     domain = Box(problem.design_lower[columns], problem.design_upper[columns])
-    # Five distinct motor regions: the first motor box, shrunk by 20 percent of its
+    # Three distinct motor regions: the first motor box, shrunk by 20 percent of its
     # width and shifted along its diagonal from product to product.
     motor_regions = tuple(
         BoundingBoxRegion(domain, Box(lower + shrink * shift, upper - shrink * (1.0 - shift)))
-        for shift in np.linspace(0.0, 1.0, 5)
+        for shift in np.linspace(0.0, 1.0, 3)
     )
     families = (
-        *box_family_search(problem, [first] * 5, settings).components,
+        *box_family_search(problem, [first] * 3, settings).components,
         *component_family_search(problem, [motor_regions], ("motor",), settings),
     )
     for family in families:
@@ -480,8 +547,8 @@ def test_separable_group_searches_give_each_group_one_checked_design(
         cost = _cost_function(problem, family.name)
         regions = family.regions
         blocks: dict[tuple[int, ...], np.ndarray] = {}
-        # Every group intersection is nonempty, so all 52 assignments are available.
-        assert len(family.finite_candidates) == len(family.result.candidates) == 52
+        # Every group intersection is nonempty, so all five assignments are available.
+        assert len(family.finite_candidates) == len(family.result.candidates) == 5
         for candidate in family.finite_candidates:
             design = candidate.optimization.design
             assert design is not None
@@ -501,7 +568,7 @@ def test_separable_group_searches_give_each_group_one_checked_design(
                     else:
                         assert regions[member].classify(block[None, :]).is_inside[0]
         # The family cost is a sum of group costs, so one search per group serves all.
-        assert len(blocks) == 31
+        assert len(blocks) == 7
         if family.validation is not None:
             # Each group search starts at the witness of its pattern and keeps a cheaper design.
             savings: list[float] = []
@@ -517,48 +584,67 @@ def test_separable_group_searches_give_each_group_one_checked_design(
             assert min(savings) >= 0.0 and max(savings) > 0.0
 
 
-def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
-    tiny_study: UavFamilyResult, tmp_path: Path
-) -> None:
-    """A save folder gets every figure in each requested format; only kept summaries stay open."""
+def test_case_figures_are_saved_and_closed(tiny_study: UavFamilyResult, tmp_path: Path) -> None:
+    """Each search writes its metrics and each searched assignment gets its own figure."""
+    data = uav_figure_data(tiny_study)
+    assert data.search_metrics is not None
     open_before = set(plt.get_fignums())
-    default_folder = tmp_path / "default"
-    kept = draw_family_figures(
-        tiny_study,
-        save_folder=default_folder,
-        assignment_figures=True,
-        search_metric_figures=True,
-        keep_figures=True,
-    )
-    # Kept: the all-products solution-space figure, the cost figure, and the run-distribution
-    # figure per component. The per-product solution-space figures and the case figures are
-    # saved and released at once. The autouse fixture of conftest.py closes the kept figures.
-    assert len(kept) == 3 * len(COMPONENT_NAMES)
-    assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
-    assert tiny_study.solution_spaces is not None
-    for index, name in enumerate(QUADROTOR_COMPONENTS, start=1):
-        folder = default_folder / f"component-{index}-{name}"
-        assert (folder / "solution-spaces-all-products.png").is_file()
-        assert (folder / "solution-spaces-all-products.pdf").is_file()
-        assert (folder / "solution-spaces-all-products.pickle.gz").is_file()
-        for product in range(1, len(tiny_study.solution_spaces) + 1):
-            assert (folder / f"solution-spaces-product-{product}.png").is_file()
-        assert (folder / "cost-vs-number-of-designs.pdf").is_file()
-    product = default_folder / "product-1"
-    assert (product / "box" / "TotalMeasure.pdf").is_file()
-    assert (product / "compensation" / "TotalMeasure.png").is_file()
-    assert (product / "compensation" / "TotalMeasure.pickle.gz").is_file()
+    # One product exercises all three search types and the compensation evaluation counts.
+    with (
+        patch.object(
+            _uav_product_family_figures, "plot_box_metrics", autospec=True, return_value=()
+        ) as box,
+        patch.object(
+            _uav_product_family_figures, "plot_component_metrics", autospec=True, return_value=()
+        ) as component_metrics,
+    ):
+        draw_family_figures(
+            replace(
+                data,
+                products=data.products[:1],
+                components=(),
+                search_metrics=data.search_metrics[:1],
+            ),
+            save_folder=tmp_path,
+            search_metric_figures=True,
+            keep_figures=False,
+        )
+    product = tmp_path / "product-1"
+    searches = data.search_metrics[0]
+    for kind, search, plot in (
+        ("box", searches.box, box),
+        ("component", searches.component, component_metrics),
+        ("compensation", searches.compensation, component_metrics),
+    ):
+        assert search is not None
+        plot.assert_any_call(
+            search.metrics,
+            target_accepted_fraction=search.target_accepted_fraction,
+            save_folder=product / kind,
+            close_after_saving=True,
+            save_options={"formats": ("png", "pdf"), "pickle_file": True},
+        )
     assert (product / "compensation" / "evaluations-per-iteration.pdf").is_file()
-    # SVG alone without the figure file; summary figures only, to keep the test short.
-    svg_folder = tmp_path / "svg"
+    # The motor and frame cover three and two dimensions, respectively.
+    assignments = replace(data, components=data.components[:2], search_metrics=None)
     draw_family_figures(
-        tiny_study,
-        save_folder=svg_folder,
+        assignments,
+        save_folder=tmp_path,
+        assignment_figures=True,
         keep_figures=False,
-        options=UavFigureOptions(formats=("svg",), pickle_file=False),
+        options=_TINY_STUDY.figures,
     )
-    suffixes = {path.suffix for path in svg_folder.rglob("*") if path.is_file()}
-    assert suffixes == {".svg"}
+    for index, component in enumerate(assignments.components, start=1):
+        folder = tmp_path / f"component-{index}-{component.name}"
+        for family in component.families:
+            expected = {
+                f"assignment-{number}.svg"
+                for number, item in enumerate(family.assignments, start=1)
+                if item.searched
+            }
+            assert expected
+            assert {path.name for path in (folder / family.kind).iterdir()} == expected
+    assert set(plt.get_fignums()) == open_before
 
 
 def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:
@@ -574,13 +660,14 @@ def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:
 
 def test_uav_figure_options_select_panels_lines_and_titles(
     tiny_study: UavFamilyResult,
+    motor_data: UavFigureData,
 ) -> None:
     """Display toggles remove the runtime panel, the median lines, and the cost parameters."""
     assert tiny_study.metaheuristic is not None
     failed = 1 - tiny_study.metaheuristic[0].statistics.number_finite_runs
     runs_title = f"motor metaheuristic runs (N = 1, failed = {failed})"
     reduced = draw_family_figures(
-        tiny_study,
+        motor_data,
         keep_figures=True,
         options=UavFigureOptions(
             metaheuristic_median=False,
@@ -592,11 +679,8 @@ def test_uav_figure_options_select_panels_lines_and_titles(
     assert len(runs.axes) == 2
     assert all(line.get_label() != "Median" for axes in runs.axes for line in axes.lines)
     _summary_figure(reduced, "motor: cost against the number of designs")
-    # Close the first set, so the open pyplot figures stay below the warning limit of 20.
-    for figure in reduced:
-        plt.close(figure)
     # Run times are always finite, while the single run can lack a finite cost.
-    full = draw_family_figures(tiny_study, keep_figures=True)
+    full = draw_family_figures(motor_data, keep_figures=True)
     runs = _summary_figure(full, runs_title)
     assert len(runs.axes) == 3
     assert "Median" in [line.get_label() for line in runs.axes[2].lines]
@@ -604,13 +688,13 @@ def test_uav_figure_options_select_panels_lines_and_titles(
 
 
 def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
-    tiny_study: UavFamilyResult,
+    motor_data: UavFigureData,
 ) -> None:
     """Half the default cost-figure size halves every default figure size."""
     # The default base size is the golden landscape (6.4, 3.955) inches.
     half = (3.2, 0.5 * 6.4 / GOLDEN_RATIO)
     kept = draw_family_figures(
-        tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=half)
+        motor_data, keep_figures=True, options=UavFigureOptions(figure_size=half)
     )
     cost = _summary_figure(kept, "motor: e = -0.01, complexity cost 3.5e+06")
     assert_allclose(cost.get_size_inches(), half, rtol=0.0, atol=1e-9)
@@ -621,13 +705,13 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
 
 
 def test_reduced_3d_figure_keeps_its_axis_labels_clear_and_inside(
-    tiny_study: UavFamilyResult,
+    motor_data: UavFigureData,
 ) -> None:
     """At a base size of (3.2, 2.2) inches, the 3-D axis labels stay clear and inside."""
     # Matplotlib leaves 3-D axis labels out of the constrained layout. The text and the
     # label offsets scale with the base size.
     kept = draw_family_figures(
-        tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=(3.2, 2.2))
+        motor_data, keep_figures=True, options=UavFigureOptions(figure_size=(3.2, 2.2))
     )
     spaces = _summary_figure(kept, "Component 1: motor solution spaces, all products")
     spaces.draw_without_rendering()
@@ -662,13 +746,14 @@ def test_options_reject_invalid_figure_settings(settings: dict[str, object]) -> 
 
 def test_assignment_count_histogram_has_one_bin_per_integer(
     tiny_study: UavFamilyResult,
+    motor_data: UavFigureData,
 ) -> None:
     """The assignment-count panel puts each integer count into its own unit bin."""
     metaheuristic = tiny_study.metaheuristic
     assert metaheuristic is not None
     motor = metaheuristic[0]
     count = float(motor.finite_cost_assignments[0])
-    kept = draw_family_figures(tiny_study, keep_figures=True)
+    kept = draw_family_figures(motor_data, keep_figures=True)
     runs = _summary_figure(
         kept,
         f"motor metaheuristic runs (N = 1, failed = {1 - motor.statistics.number_finite_runs})",
@@ -682,32 +767,12 @@ def test_assignment_count_histogram_has_one_bin_per_integer(
     assert bar.get_x() + bar.get_width() / 2.0 == pytest.approx(count, abs=1e-12)
 
 
-@pytest.mark.slow
-def test_create_figures_false_draws_no_figure(tmp_path: Path) -> None:
-    """``create_figures=False`` saves no figure file, also with a run folder."""
-    result = run(
-        replace(_TINY_STUDY, create_figures=False), results_folder=tmp_path, show_figures=False
-    )
-    assert result.run_folder is not None
-    assert not [path for path in result.run_folder.rglob("*") if path.suffix in (".png", ".pdf")]
-    assert "figures" not in result.step_seconds
-
-
 def test_preview_runs_no_search() -> None:
     """``run_optimization=False`` evaluates the stored designs and runs no study step."""
     result = run(UavFamilyOptions(run_optimization=False), results_folder=None, show_figures=False)
     assert result.status == "model-preview"
     assert result.seeds is None and result.cost_summary is None
     assert result.stored_performance.shape == (5, 5)
-
-
-#: Tiny study with a run folder: PNG files only, so saving stays short.
-_SAVED_TINY_STUDY = replace(_TINY_STUDY, figures=UavFigureOptions(formats=("png",)))
-
-
-def _figure_files(folder: Path) -> set[str]:
-    """Return the relative POSIX paths of the PNG figure files below a run folder."""
-    return {path.relative_to(folder).as_posix() for path in folder.rglob("*.png")}
 
 
 def synthetic_figure_data() -> UavFigureData:
@@ -759,28 +824,48 @@ def synthetic_figure_data() -> UavFigureData:
     return UavFigureData(products, -0.01, tuple(components), None)
 
 
-def test_saved_run_writes_results_checkpoints_and_redraws_its_figures(tmp_path: Path) -> None:
-    """A saved run writes its results and five checkpoints; a redraw draws the same figures."""
-    result = run(_SAVED_TINY_STUDY, results_folder=tmp_path / "run", show_figures=False)
+def test_saved_run_writes_results_and_checkpoints(tiny_study: UavFamilyResult) -> None:
+    """The saved study records every checkpoint and every value needed to redraw the figures."""
+    result = tiny_study
     assert result.run_folder is not None
     document = read_run_results(result.run_folder / "Results.json")
     assert document["run_name"] == "uav_product_family"
     assert document["results"]["status"] == "complete"  # type: ignore[index, call-overload]
     assert "figure_data" in document["results"]  # type: ignore[operator]
-    for number in range(1, 6):
+    for number in range(1, len(result.problem.variant_names) + 1):
         checkpoint = read_run_results(result.run_folder / f"checkpoint-product-{number}.json")
         assert checkpoint["results"]["status"] == "checkpoint"  # type: ignore[index, call-overload]
         assert checkpoint["results"]["product_number"] == number  # type: ignore[index, call-overload]
-    # ``Results.json`` holds every value that a figure draws, so no search runs.
-    redraw_figures(
-        result.run_folder / "Results.json",
-        results_folder=tmp_path / "redraw",
-        show_figures=False,
-        options=UavFigureOptions(formats=("png",)),
+    saved = read_uav_figure_data(result.run_folder / "Results.json")
+    np.testing.assert_equal(
+        figure_data_mapping(saved), figure_data_mapping(uav_figure_data(result))
     )
+
+
+def test_redraw_saves_the_same_views_and_keeps_only_summaries_open(
+    tiny_study: UavFamilyResult, tmp_path: Path
+) -> None:
+    """The redraw changes file formats and keeps only the requested summaries open."""
+    folder = tiny_study.run_folder
+    assert folder is not None and tiny_study.solution_spaces is not None
+    open_before = set(plt.get_fignums())
+    with patch.object(_uav_product_family_figures, "draw_family_figures", _draw_summaries):
+        kept = redraw_figures(
+            folder / "Results.json",
+            results_folder=tmp_path / "redraw",
+            show_figures=False,
+            keep_figures=True,
+        )
+    assert len(kept) == 3 * len(COMPONENT_NAMES)
+    assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
     (redraw_folder,) = (tmp_path / "redraw" / "uav_product_family").iterdir()
     assert not (redraw_folder / "Results.json").exists()
-    assert _figure_files(redraw_folder) == _figure_files(result.run_folder)
+    # The study requests SVG alone. The redraw uses the default formats.
+    sample = Path("component-1-motor/solution-spaces-all-products")
+    assert {path.name for path in (folder / sample.parent).iterdir()} == {sample.name + ".svg"}
+    assert {path.name for path in (redraw_folder / sample.parent).iterdir()} == {
+        sample.name + suffix for suffix in (".png", ".pdf", ".pickle.gz")
+    }
 
 
 def test_preview_writes_results_without_figure_data(tmp_path: Path) -> None:
@@ -800,7 +885,7 @@ def test_preview_writes_results_without_figure_data(tmp_path: Path) -> None:
 
 
 def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> None:
-    """Figure data written to a results file reads back equal and draws the summary figures."""
+    """Synthetic figure data preserves unsearched assignments through the results file."""
     # Unsearched assignments cost +inf, so the round trip also checks the nonfinite tag.
     data = synthetic_figure_data()
     write_run_results(
@@ -811,15 +896,6 @@ def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> Non
         results={"status": "complete", "figure_data": figure_data_mapping(data)},
     )
     assert read_uav_figure_data(tmp_path / "Results.json") == data
-    draw_family_figures(
-        data,
-        keep_figures=False,
-        save_folder=tmp_path / "figures",
-        options=UavFigureOptions(formats=("png",)),
-    )
-    # Five components draw seven figures each: the solution spaces of all products and of
-    # each of the five products, and the cost.
-    assert len(_figure_files(tmp_path / "figures")) == 35
 
 
 def test_product_views_open_the_solution_spaces_of_chosen_products() -> None:

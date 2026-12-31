@@ -104,6 +104,7 @@ fn invalid_options_reject_conflicting_policies_and_unknown_lanes() {
             "--continue-all",
         ],
         vec!["inventory", "--artifacts", "unused", "--lane", "unknown"],
+        vec!["test", "--artifacts", "unused", "--exhaustive"],
         vec![
             "all",
             "--artifacts",
@@ -625,6 +626,100 @@ fn behavior_group_compiles_binaries_with_required_features() {
         .find(|step| step["label"] == "native_first: catalogue_lesson")
         .expect("binary command");
     assert_eq!(step["status"], "passed");
+}
+
+/// A new lesson must compile in the GUI lane even when only the representative links.
+#[test]
+fn lesson_links_are_selective_and_exhaustive_on_request() {
+    let fixture = Fixture::new();
+    fixture.add_package(
+        "lessons",
+        r#"publish = false
+[features]
+gui = []
+[package.metadata.qualification]
+binary_runtime = "headless"
+release_binary = "window"
+"#,
+    );
+    let binaries = fixture.root.join("designoptrs/crates/lessons/src/bin");
+    fs::create_dir(&binaries).unwrap();
+    fs::write(binaries.join("window.rs"), "fn main() {}").unwrap();
+    let added = binaries.join("added.rs");
+    fs::write(
+        &added,
+        "#[cfg(feature = \"gui\")] compile_error!(\"broken GUI lesson\"); fn main() {}",
+    )
+    .unwrap();
+    let gui = ["--package", "lessons", "--lane", "gui"];
+    let failed = fixture.execute("package", "broken", &gui);
+    assert_eq!(failed.status.code(), Some(1));
+    let report = fixture.report("broken");
+    let check = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["label"] == "lessons: check lesson binaries")
+        .unwrap();
+    assert_eq!(check["status"], "failed", "{report}");
+    assert!(
+        fs::read_to_string(check["stderr"].as_str().unwrap())
+            .unwrap()
+            .contains("broken GUI lesson")
+    );
+    fs::write(&added, "fn main() {}").unwrap();
+    for (folder, options, exhaustive) in [
+        ("native", vec!["--package", "lessons"], false),
+        ("gui", gui.to_vec(), false),
+        (
+            "all-links",
+            vec!["--package", "lessons", "--exhaustive"],
+            true,
+        ),
+    ] {
+        let output = fixture.execute("package", folder, &options);
+        let report = fixture.report(folder);
+        assert!(output.status.success(), "{report}");
+        let release = Path::new(report["target_directory"].as_str().unwrap()).join("release");
+        let linked = |name: &str| {
+            release
+                .join(format!("{name}{}", env::consts::EXE_SUFFIX))
+                .is_file()
+        };
+        assert!(linked("window"));
+        assert_eq!(linked("added"), exhaustive);
+        assert_eq!(
+            report["omitted_release_links"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            exhaustive
+        );
+    }
+}
+
+/// A package listing alone can pass when an excluded source file breaks the extracted library.
+#[test]
+fn incomplete_archive_fails_package_verification() {
+    let fixture = Fixture::new();
+    fixture.add_package("incomplete", "exclude = [\"src/needed.rs\"]\n");
+    let source = fixture.root.join("designoptrs/crates/incomplete/src");
+    fs::write(source.join("lib.rs"), "mod needed;").unwrap();
+    fs::write(source.join("needed.rs"), "").unwrap();
+    let output = fixture.execute("package", "incomplete", &["--package", "incomplete"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = fixture.report("incomplete");
+    let steps = report["steps"].as_array().unwrap();
+    let verification = steps
+        .iter()
+        .find(|step| step["label"] == "incomplete: package archive verification")
+        .unwrap();
+    assert_eq!(verification["status"], "failed", "{report}");
+    assert!(
+        fs::read_to_string(verification["stderr"].as_str().unwrap())
+            .unwrap()
+            .contains("needed")
+    );
 }
 
 /// Package qualification builds plain and feature-required examples without running them, and builds the library without features.

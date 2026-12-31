@@ -7,12 +7,20 @@ from __future__ import annotations
 
 import runpy
 from pathlib import Path
+from unittest.mock import Mock
 
+import nox
 import pytest
 from packaging.version import Version
 
 import noxfile
-from tooling.distributions import artifact_identity, discover_distributions, matching_artifact_pairs
+from tooling.distributions import (
+    artifact_identity,
+    discover_distributions,
+    matching_artifact_pairs,
+    record_candidate_archives,
+    verify_candidate_archives,
+)
 
 
 @pytest.mark.parametrize(
@@ -101,6 +109,50 @@ def test_release_archive_pairs_apply_each_selected_project_rule(
 ) -> None:
     """An archive set passes only with one matching wheel and sdist per selected project."""
     assert matching_artifact_pairs(filenames, ("first", "second")) is accepted
+
+
+@pytest.mark.parametrize("suffix", ["-py3-none-any.whl", ".tar.gz"])
+def test_candidate_rejects_replaced_archives(tmp_path: Path, suffix: str) -> None:
+    """A same-name, same-size replacement must invalidate the package check."""
+    retained = tmp_path / "distributions"
+    retained.mkdir()
+    archive = retained / f"first-1.0{suffix}"
+    archive.write_bytes(b"tested")
+    candidate = tmp_path / "candidate"
+    record_candidate_archives(candidate, [archive])
+    verify_candidate_archives(candidate, retained)
+    archive.write_bytes(b"edited")
+    with pytest.raises(ValueError, match="differ"):
+        verify_candidate_archives(candidate, retained)
+
+
+@pytest.mark.parametrize("tag", ["py3-none-any", "cp312-cp312-win_amd64"])
+def test_only_universal_wheels_are_shared_across_interpreters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    """A platform-specific wheel requires a fresh build for the session."""
+    candidate = tmp_path / "candidate"
+    retained = tmp_path / "distributions"
+    retained.mkdir()
+    archive = retained / f"first-1.0-{tag}.whl"
+    archive.write_bytes(b"tested")
+    marker = tmp_path / "reused"
+    monkeypatch.setattr(noxfile, "PYTHON_ROOT", candidate)
+    monkeypatch.setenv("DESIGNOPTPY_CANDIDATE_WORKSPACE", str(candidate))
+    monkeypatch.setenv("DESIGNOPTPY_ARTIFACT_DIR", str(retained))
+    monkeypatch.setenv("DESIGNOPTPY_WHEEL_REUSE_MARKER", str(marker))
+    session = Mock(spec=nox.Session)
+    session.create_tmp.return_value = str(tmp_path / "session")
+    with pytest.raises(ValueError, match="Cannot verify"):
+        noxfile._built_wheels(session)
+    record_candidate_archives(candidate, [archive])
+    wheels = noxfile._built_wheels(session)
+    if tag == "py3-none-any":
+        assert wheels == retained and marker.exists()
+        session.run.assert_not_called()
+    else:
+        assert wheels != retained and not marker.exists()
+        session.run.assert_called_once()
 
 
 def test_discovery_selects_buildable_projects_and_their_tests(tmp_path: Path) -> None:

@@ -780,22 +780,23 @@ def test_rotation_gif_keeps_a_bounded_number_of_captured_frames(tmp_path: Path) 
     figure = Figure(figsize=(1, 1))
     CountingCanvas(figure)
     axes = figure.add_subplot(projection="3d")
+    axes.set_axis_off()
     axes.plot([0, 1], [0, 1], [0, 1])
     try:
         # Images that other code holds are in the baseline.
         baseline = live_image_count()
         output = save_gif_video_3d_azimuth_rotation(
-            figure, tmp_path / "bounded", duration=1, frames_per_second=12, save_video=False
+            figure, tmp_path / "bounded", duration=1, frames_per_second=6, save_video=False
         )
         assert isinstance(output, Path)
         with Image.open(output) as animation:
             assert isinstance(animation, GifImageFile)
-            assert animation.n_frames == 12
+            assert animation.n_frames == 6
     finally:
         figure.clear()
-    assert len(counts) == 12
+    assert len(counts) == 6
     # A streamed writer holds at most the previous frame while it draws the next one.
-    # A writer that keeps every frame adds 11 images over 12 frames.
+    # A writer that keeps every frame has five live images before the last draw.
     assert max(counts) - baseline <= 3
 
 

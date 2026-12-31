@@ -47,10 +47,10 @@ def _bayesian_history(result: BayesianOptimizationResult) -> tuple[BayesianItera
     return tuple(records)
 
 
-def test_acquisition_uses_an_independent_nonnegative_scale() -> None:
-    """Acquisition values use their own nonnegative y-axis, apart from the objective scale."""
+def test_progress_frames_separate_old_and_new_points_and_acquisition_scores() -> None:
+    """Frames distinguish new samples and use a separate scale for acquisition scores."""
     result = bayesian_stage_result()
-    plots = plot_bayesian_progress_1d(result, number_evaluation_points=64)
+    plots = plot_bayesian_progress_1d(result, number_evaluation_points=16, include_legend=False)
     assert len(plots) == (len(result.history) + 1)
     for plotted in plots[1:]:
         objective_axis, acquisition_axis = plotted.axes[0], plotted.axes[-1]
@@ -60,13 +60,6 @@ def test_acquisition_uses_an_independent_nonnegative_scale() -> None:
         for line in acquisition_axis.lines:
             acquisition = np.asarray(line.get_ydata())
             assert np.all(acquisition >= -1e-12)
-
-
-def test_frames_split_previous_and_newly_evaluated_points() -> None:
-    """Each frame draws its newly evaluated points apart from the previous samples."""
-
-    result = bayesian_stage_result()
-    plots = plot_bayesian_progress_1d(result, number_evaluation_points=32)
     # Rows that no record evaluated are the initial samples.
     history = _bayesian_history(result)
     initial_count = result.evaluated_points.shape[0] - sum(
@@ -99,7 +92,7 @@ def test_sparse_bayesian_frames_keep_initial_doe_and_actual_previous_samples() -
     # The dropped first record evaluated 0.25. The next frame must show it as a
     # previous sample, and frame 0 must keep the three initial samples only.
     result = replace(result, history=result.history[1:])
-    plots = plot_bayesian_progress_1d(result, number_evaluation_points=8)
+    plots = plot_bayesian_progress_1d(result, number_evaluation_points=8, include_legend=False)
     assert any(
         np.shape(line.get_xdata()) == (3,)
         and np.allclose(line.get_xdata(), [-0.5, 0.0, 0.5], rtol=0.0, atol=1e-12)
@@ -110,31 +103,6 @@ def test_sparse_bayesian_frames_keep_initial_doe_and_actual_previous_samples() -
         and np.allclose(line.get_xdata(), [-0.5, 0.0, 0.5, 0.25], rtol=0.0, atol=1e-12)
         for line in plots[1].axes[0].lines
     )
-
-
-def test_save_folder_writes_readable_progress_frames_and_closes_owned_figures() -> None:
-    """Saved progress frames decode as nonconstant images, and their figures close."""
-
-    result = bayesian_stage_result()
-    with TemporaryDirectory() as folder:
-        plots = plot_bayesian_progress_1d(
-            result,
-            number_evaluation_points=16,
-            save_folder=folder,
-            close_figure_after_saving=True,
-            save_options={"dpi": 60},
-        )
-        images = tuple(Path(folder).glob("*.png"))
-        assert images
-        assert plots
-        for plotted in plots:
-            assert not plt.fignum_exists(plotted.figure.number)
-        for filename in images:
-            with Image.open(filename) as image:
-                image.load()
-                assert image.width > 1
-                assert image.height > 1
-                assert np.ptp(np.asarray(image)) > 0
 
 
 def test_invalid_requests_and_the_snapshot_save_hook() -> None:
@@ -163,7 +131,7 @@ def test_invalid_requests_and_the_snapshot_save_hook() -> None:
     with pytest.raises(ValueError, match="one design variable"):
         plot_bayesian_progress_1d(two_dimensional)
     with TemporaryDirectory() as folder:
-        plot_bayesian(result, plot_options=PlotOptions(save_path=folder))
+        plot_bayesian(result, plot_options=PlotOptions(save_path=folder, save_options={"dpi": 40}))
         images = tuple(Path(folder).glob("*.png"))
         assert images
         for filename in images:
@@ -297,8 +265,8 @@ def test_supplied_acquisition_function_draws_its_scores() -> None:
         assert acquisition_axis.get_ylabel() == "probability of\nimprovement"
 
 
-def test_frame_names_pad_to_the_largest_retained_iteration(tmp_path: Path) -> None:
-    """Frame names pad to the largest retained iteration; figure options reach every frame."""
+def test_export_writes_and_closes_each_frame_in_iteration_order(tmp_path: Path) -> None:
+    """Every saved frame decodes and closes. File names sort by retained iteration."""
     result = bayesian_stage_result()
     history = tuple(
         replace(record, iteration=iteration)
@@ -308,19 +276,26 @@ def test_frame_names_pad_to_the_largest_retained_iteration(tmp_path: Path) -> No
         replace(result, history=history, n_iterations=10),
         number_evaluation_points=8,
         save_folder=tmp_path,
-        save_options={"dpi": 40},
+        close_figure_after_saving=True,
+        save_options={"dpi": 40, "pickle_file": False},
         figure_options={"facecolor": "#eeeeee"},
     )
     # The iterations are 1 and 10. Padding to the record count (one digit) would give
     # names that sort out of iteration order beyond nine.
-    assert sorted(path.name for path in tmp_path.glob("*.png")) == [
+    images = sorted(tmp_path.glob("*.png"))
+    assert [path.name for path in images] == [
         "InitialData.png",
         "Iteration-01.png",
         "Iteration-10.png",
     ]
-    assert len(plots) == 3
-    for plotted in plots:
+    for plotted, filename in zip(plots, images, strict=True):
         assert to_hex(plotted.figure.get_facecolor()) == "#eeeeee"
+        assert not plt.fignum_exists(plotted.figure.number)
+        with Image.open(filename) as image:
+            image.load()
+            assert image.width > 1
+            assert image.height > 1
+            assert np.ptp(np.asarray(image)) > 0
 
 
 class _ConstantDeviationSurrogate:

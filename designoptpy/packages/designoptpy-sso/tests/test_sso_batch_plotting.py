@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from decimal import Context, Inexact, localcontext
 from pathlib import Path
+from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -24,6 +25,7 @@ from designoptpy.sso import (
     BoxSsoOptions,
     ComponentRunMetrics,
     OptimizationPhase,
+    plotting,
 )
 from designoptpy.sso.batch_plotting import (
     _count_hidden,
@@ -33,6 +35,9 @@ from designoptpy.sso.batch_plotting import (
     plot_batch_component_metrics,
     plot_sso_comparison_box_component_metrics,
 )
+
+# These tests check export paths. The metric tests also read the saved images.
+_PNG_OPTIONS = {"dpi": 50, "pickle_file": False}
 
 
 def test_run_name_color_accepts_rgb_tuples_and_reaches_text_contrast() -> None:
@@ -120,7 +125,11 @@ def test_batch_metric_plots_cover_comparisons_and_sensitivities() -> None:
     """Box comparison and growth sensitivity plots draw each run's own metric values."""
     cases, box, _ = _metric_fixture()
     variant = replace(box, measure_before_trim=np.array([2.0, 3.0]))
-    figures = plot_batch_box_metrics(cases, (box, variant))
+    before = set(plt.get_fignums())
+    figures = plot_batch_box_metrics(
+        cases, (box, variant), plot_families=("comparison", "sensitivity")
+    )
+    assert set(plt.get_fignums()) == before
     _assert_plot_series(figures, [4, 9], [1.0, 1.5])
     _assert_plot_series(figures, [4, 9], [2.0, 3.0])
     _assert_plot_series(figures, [4, 9], [0.5, 0.8])
@@ -132,7 +141,9 @@ def test_component_batch_comparison_and_sensitivity_values() -> None:
     cases, box, component = _metric_fixture()
     # The component measures divide by the last sampled box measure, 1.5.
     variant = replace(component, measure_before_trim=np.array([2.4, 3.4]))
-    figures = plot_batch_component_metrics(cases, (component, variant), box_result=box)
+    figures = plot_batch_component_metrics(
+        cases, (component, variant), box_result=box, plot_families=("comparison", "sensitivity")
+    )
     _assert_plot_series(figures, [4, 9], [0.8, 17 / 15])
     _assert_plot_series(figures, [4, 9], [1.6, 34 / 15])
     _assert_plot_series(figures, [0.1, 0.2], [17 / 15, 34 / 15])
@@ -141,7 +152,10 @@ def test_component_batch_comparison_and_sensitivity_values() -> None:
 def test_box_component_comparison_retains_each_history() -> None:
     """The box-versus-component comparison keeps each family's raw and normalized history."""
     _, box, component = _metric_fixture()
-    figures = plot_sso_comparison_box_component_metrics((box,), (component,))
+    figures = plot_sso_comparison_box_component_metrics((box,), (component, component))
+    assert len(figures) == 9
+    labels = [label.get_text() for label in figures[-1].axes[0].get_yticklabels()]
+    assert labels == ["box 1", "component 1", "component 2"]
     _assert_plot_series(figures, [1, 2], [1.0, 1.5])
     _assert_plot_series(figures, [1, 2], [1.2, 1.7])
     _assert_plot_series(figures, [1, 2], [0.45, 0.7])
@@ -161,7 +175,7 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
     figures = plot_batch_box_metrics(
         cases,
         (_sampled_metrics(BoxRunMetrics),) * len(cases),
-        plot_families=("comparison", "sensitivity"),
+        plot_families=("sensitivity",),
     )
     lines = [line for figure in figures for axes in figure.axes for line in axes.lines]
     assert any(
@@ -176,15 +190,6 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
         for line in lines
         if np.shape(line.get_xdata()) == (2,)
     )
-
-
-def test_cross_run_views_alone_open_no_pyplot_figure() -> None:
-    """Cross-run views alone return figures and register no pyplot figure."""
-    cases, box, _ = _metric_fixture()
-    before = set(plt.get_fignums())
-    figures = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison", "sensitivity"))
-    assert figures
-    assert set(plt.get_fignums()) == before
 
 
 def test_batch_without_a_single_reference_still_plots() -> None:
@@ -206,9 +211,15 @@ def test_final_measure_is_an_explicit_denominator() -> None:
     component = _sampled_metrics(ComponentRunMetrics)
     # The returned measure 5 gives 20 / 5 = 4; the sampled measure 20 gives 1.
     final = plot_batch_component_metrics(
-        cases, (component,), box_result=box, box_measure_stage="final_returned"
+        cases,
+        (component,),
+        box_result=box,
+        box_measure_stage="final_returned",
+        plot_families=("comparison",),
     )
-    sampled = plot_batch_component_metrics(cases, (component,), box_result=box)
+    sampled = plot_batch_component_metrics(
+        cases, (component,), box_result=box, plot_families=("comparison",)
+    )
     final_y = [line.get_ydata() for figure in final for axes in figure.axes for line in axes.lines]
     sampled_y = [
         line.get_ydata() for figure in sampled for axes in figure.axes for line in axes.lines
@@ -230,16 +241,17 @@ def test_unavailable_final_measure_is_not_inferred_from_last_history() -> None:
 
 
 @pytest.mark.parametrize(
-    "plotter,record",
+    "plotter,record,individual",
     [
-        (plot_batch_box_metrics, BoxRunMetrics),
-        (plot_batch_component_metrics, ComponentRunMetrics),
+        (plot_batch_box_metrics, BoxRunMetrics, "plot_box_metrics"),
+        (plot_batch_component_metrics, ComponentRunMetrics, "plot_component_metrics"),
     ],
 )
 def test_all_exports_stay_in_original_root_including_parent_fixture(
     tmp_path: Path,
     plotter: Callable[..., tuple[Figure, ...]],
     record: type[BoxRunMetrics] | type[ComponentRunMetrics],
+    individual: str,
 ) -> None:
     """Unsafe case IDs and option names cannot write files outside the export folder."""
     parent = tmp_path / "parent"
@@ -250,9 +262,14 @@ def test_all_exports_stay_in_original_root_including_parent_fixture(
         BatchCase("../../other", "../escaped", {"../gain": 2}),
     )
     values = _sampled_metrics(record)
-    plotter(cases, (values, values), save_folder=root)
-    outputs = list(parent.rglob("*.png"))
-    assert outputs
+    # The batch chooses each run's folder. The single-run tests check the files within it.
+    with patch.object(plotting, individual, return_value=()) as export:
+        plotter(cases, (values, values), save_folder=root, save_options=_PNG_OPTIONS)
+    folders = {Path(call.kwargs["save_folder"]).resolve() for call in export.call_args_list}
+    assert len(folders) == 2
+    assert all(folder.parent == root.resolve() for folder in folders)
+    outputs = list(tmp_path.rglob("*.png"))
+    assert any(path.parent == root for path in outputs)
     assert all(path.resolve().is_relative_to(root.resolve()) for path in outputs)
     assert any("Sensitivity" in part for path in outputs for part in path.parts)
     assert not (parent / "escaped").exists()
@@ -312,14 +329,10 @@ def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
         BatchCase("base", "base", {"growth_rate": 0.1}),
         BatchCase("high", "base", {"growth_rate": 0.3}),
     )
-    figures = plot_batch_box_metrics(
-        cases, (box, clipped), plot_families=("comparison", "sensitivity")
-    )
+    figures = plot_batch_box_metrics(cases, (box, clipped), plot_families=("sensitivity",))
     assert any("clipped rate 0.2" in _caption_text(figure) for figure in figures)
     honest = replace(box, growth_rate=np.array([0.3, 0.05]))
-    figures = plot_batch_box_metrics(
-        cases, (box, honest), plot_families=("comparison", "sensitivity")
-    )
+    figures = plot_batch_box_metrics(cases, (box, honest), plot_families=("sensitivity",))
     assert not any("clipped" in _caption_text(figure) for figure in figures)
 
 
@@ -353,33 +366,6 @@ def test_start_peak_stays_visible_above_an_axis_break() -> None:
     count = 12
     measure = np.ones(count)
     measure[0] = 30.0
-    # The run starts at 30, overshoots to 50, and then stays at 1.
-    measure[1] = 50.0
-    box = BoxRunMetrics(
-        phase=(OptimizationPhase.EXPLORATION,) * count,
-        evaluations=np.full(count, 2),
-        cumulative_evaluations=np.arange(2, 2 * count + 1, 2),
-        purity=np.full(count, 1.0),
-        measure_before_trim=measure,
-        measure_after_trim=measure,
-        normalized_measure=measure / 100.0,
-        growth_rate=np.full(count, 0.1),
-        cumulative_time=np.linspace(0.1, 1.2, count),
-    )
-    measure_view = plot_sso_comparison_box_component_metrics((box,), ())[0]
-    peak_panel, history = measure_view.axes
-    assert history.get_ylim()[1] < 30.0
-    low, high = peak_panel.get_ylim()
-    assert low <= 30.0
-    assert high >= 50.0
-    assert "largest 50.0" in _caption_text(measure_view)
-
-
-def test_axis_break_caption_rounds_a_peak_near_one_thousand_without_e_notation() -> None:
-    """The axis-break caption writes a peak that rounds to 1000 without e notation."""
-    count = 12
-    measure = np.ones(count)
-    measure[0] = 30.0
     # Three significant digits round 999.7 to 1000, which the g format writes as 1.00e+03.
     measure[1] = 999.7
     box = BoxRunMetrics(
@@ -394,17 +380,13 @@ def test_axis_break_caption_rounds_a_peak_near_one_thousand_without_e_notation()
         cumulative_time=np.linspace(0.1, 1.2, count),
     )
     measure_view = plot_sso_comparison_box_component_metrics((box,), ())[0]
+    peak_panel, history = measure_view.axes
+    assert history.get_ylim()[1] < 30.0
+    low, high = peak_panel.get_ylim()
+    assert low <= 30.0
+    assert high >= 999.7
     assert "largest 1000" in _caption_text(measure_view)
     assert "e+03" not in _caption_text(measure_view)
-
-
-def test_comparison_final_view_names_every_run() -> None:
-    """The box-versus-component final-value view has one named row per run."""
-    _, box, component = _metric_fixture()
-    figures = plot_sso_comparison_box_component_metrics((box,), (component, component))
-    assert len(figures) == 9
-    labels = [label.get_text() for label in figures[-1].axes[0].get_yticklabels()]
-    assert labels == ["box 1", "component 1", "component 2"]
 
 
 def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None:
@@ -512,7 +494,11 @@ def test_views_without_information_are_not_drawn(tmp_path: Path) -> None:
         BatchCase("mixed", "base", {"gain": 2, "other": 7}),
     )
     plot_batch_box_metrics(
-        cases, (box, box), save_folder=tmp_path, plot_families=("comparison", "sensitivity")
+        cases,
+        (box, box),
+        save_folder=tmp_path,
+        save_options=_PNG_OPTIONS,
+        plot_families=("comparison", "sensitivity"),
     )
     saved = {path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.png")}
     assert "PerformanceComparisonFinal.png" in saved
@@ -588,7 +574,11 @@ def test_plot_families_select_the_drawn_views(tmp_path: Path) -> None:
     cases, box, _ = _metric_fixture()
     before = set(plt.get_fignums())
     plot_batch_box_metrics(
-        cases, (box, box), plot_families=("comparison",), save_folder=tmp_path / "comparison"
+        cases,
+        (box, box),
+        plot_families=("comparison",),
+        save_folder=tmp_path / "comparison",
+        save_options=_PNG_OPTIONS,
     )
     assert _saved_names(tmp_path / "comparison") == {
         "PerformanceComparison-Evaluations.png",
@@ -596,7 +586,11 @@ def test_plot_families_select_the_drawn_views(tmp_path: Path) -> None:
     }
     assert set(plt.get_fignums()) == before
     plot_batch_box_metrics(
-        cases, (box, box), plot_families=("sensitivity",), save_folder=tmp_path / "sensitivity"
+        cases,
+        (box, box),
+        plot_families=("sensitivity",),
+        save_folder=tmp_path / "sensitivity",
+        save_options=_PNG_OPTIONS,
     )
     assert _saved_names(tmp_path / "sensitivity") == {
         "OptionSensitivity/growth/base/Sensitivity.png"

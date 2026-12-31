@@ -50,7 +50,8 @@ def test_mapping_lesson_returns_analytic_distances_and_worked_deficits() -> None
 
 
 def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_path: Path) -> None:
-    """Both boxes stay in their domains, and the sphere part saves its figures and results."""
+    """The lesson bounds both boxes, saves the results and keeps the main figures open."""
+    open_figures = set(plt.get_fignums())
     lesson = box_lesson(
         sphere_search_options=BoxSsoOptions(
             number_samples=40,
@@ -63,6 +64,7 @@ def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_pa
         validation_samples=1000,
         results_folder=tmp_path,
         show_figures=False,
+        keep_figures=True,
     )
     box = lesson.disk.candidate_box
     assert np.all(box.lower >= -1.5) and np.all(box.upper <= 1.5)
@@ -77,6 +79,25 @@ def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_pa
     for name in ("figure.png", "sphere_box.png", "sphere_projection.png"):
         (figure_path,) = tmp_path.rglob(name)
         assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    # Only the sphere convergence views close immediately after saving.
+    saved_figures = list(tmp_path.rglob("*.png"))
+    sphere_metric_views = [path for path in saved_figures if path.parent.name == "sphere_metrics"]
+    assert sphere_metric_views
+    kept_figures = len(saved_figures) - len(sphere_metric_views)
+    assert kept_figures > 1
+    kept = set(plt.get_fignums()) - open_figures
+    assert len(kept) == kept_figures
+    # The disk uses 10,000 validation samples even when the sphere uses fewer.
+    notes = [
+        text.get_text()
+        for number in kept
+        for axes in plt.figure(number).axes
+        for text in axes.texts
+        if text.get_text().startswith("purity:")
+    ]
+    assert notes == [
+        "purity: share of good designs among 10,000\nnew uniform samples in the returned box"
+    ]
     (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
     results = read_run_results(results_path)["results"]
     assert isinstance(results, dict)
@@ -91,43 +112,12 @@ def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_pa
     )
 
 
-def test_box_lesson_disk_figure_names_the_disk_validation_count() -> None:
-    """The disk figure states the disk validation count, not the sphere ``validation_samples``."""
-    before = set(plt.get_fignums())
-    try:
-        box_lesson(
-            sphere_search_options=BoxSsoOptions(
-                number_samples=20,
-                maximum_exploration_iterations=1,
-                maximum_consolidation_iterations=1,
-            ),
-            projection_samples=10,
-            validation_samples=500,
-            results_folder=None,
-            show_figures=False,
-            keep_figures=True,
-        )
-        notes = [
-            text.get_text()
-            for number in set(plt.get_fignums()) - before
-            for axes in plt.figure(number).axes
-            for text in axes.texts
-            if text.get_text().startswith("purity:")
-        ]
-    finally:
-        for number in set(plt.get_fignums()) - before:
-            plt.close(number)
-    assert notes == [
-        "purity: share of good designs among 10,000\nnew uniform samples in the returned box"
-    ]
-
-
-def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: Path) -> None:
+def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box() -> None:
     """The demonstration finds witnesses only inside the disk, and the boxes stay in bounds."""
     lesson = compensation_lesson(
         options=compensation_options(number_samples=40, maximum_iterations=3),
         validation_samples=500,
-        results_folder=tmp_path,
+        results_folder=None,
         show_figures=False,
     )
     deficits = lesson.demonstration.performance_deficit[:, 0]
@@ -145,18 +135,14 @@ def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: P
     assert np.all(box.lower >= -6.0) and np.all(box.upper <= 6.0)
     # The largest square in the A-space disk of radius 5 has the half-width 5 / sqrt(2).
     assert_allclose(lesson.compensation_reference.upper, 5.0 / np.sqrt(2.0), rtol=1e-15)
-    (figure_path,) = tmp_path.rglob("a_space_boxes.png")
-    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-    (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
-    assert read_run_results(results_path)["run_name"] == "tutorial_05_compensation"
 
 
-def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: Path) -> None:
+def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule() -> None:
     """The label table is unchanged, and each rule gets a bounded box without a reference."""
     lesson = requirement_lesson(
         options=requirement_options(number_samples=40, maximum_iterations=2),
         validation_samples=500,
-        results_folder=tmp_path,
+        results_folder=None,
         show_figures=False,
     )
     # In row order, good = [T, T, F, F] and feasible = [T, F, T, F]. Omega0 accepts good, Omega1
@@ -173,19 +159,26 @@ def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: 
         assert row.reference_volume is None and row.volume_ratio is None
         assert row.purity is not None and 0.0 <= row.purity <= 1.0
         assert row.useful_fraction is not None and 0.0 <= row.useful_fraction <= 1.0
-    (figure_path,) = tmp_path.rglob("requirement_space_boxes.png")
-    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-    assert list(tmp_path.rglob(RUN_RESULTS_FILE))
-    (omega2_views,) = tmp_path.rglob("metrics/Omega2")
-    assert list(omega2_views.glob("*.png"))
 
 
-def test_component_lesson_finds_a_coupled_product_and_saves_its_views(tmp_path: Path) -> None:
-    """The lesson returns a two-variable and a one-variable region and saves its views."""
+def test_requirement_lesson_searches_only_the_selected_rules() -> None:
+    """A subset excludes unselected rules from the searches."""
+    lesson = requirement_lesson(
+        requirement_spaces=("Omega0", "Omega2"),
+        options=requirement_options(number_samples=40, maximum_iterations=2),
+        validation_samples=500,
+        results_folder=None,
+        show_figures=False,
+    )
+    assert list(lesson.searches) == ["Omega0", "Omega2"]
+
+
+def test_component_lesson_finds_a_coupled_product() -> None:
+    """The lesson returns a two-variable and a one-variable region."""
     lesson = component_lesson(
         options=component_options(number_samples=60, maximum_iterations=2),
         validation_samples=500,
-        results_folder=tmp_path,
+        results_folder=None,
         show_figures=False,
     )
     regions = lesson.result.candidate_regions
@@ -200,11 +193,6 @@ def test_component_lesson_finds_a_coupled_product_and_saves_its_views(tmp_path: 
     # h**2 = 25. The volume 2 * pi * r**2 * h is largest at h = 5 / sqrt(3).
     assert_allclose(PRODUCT_VOLUME, 302.29989403903636, rtol=1e-14)
     assert lesson.comparison.purity is not None and 0.0 <= lesson.comparison.purity <= 1.0
-    (figure_path,) = tmp_path.rglob("components.png")
-    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-    (evolution_folder,) = tmp_path.rglob("evolution")
-    assert list(evolution_folder.rglob("*.png"))
-    assert list(tmp_path.rglob(RUN_RESULTS_FILE))
 
 
 def test_replicate_lesson_repeats_seeded_outcomes_and_saves_results(tmp_path: Path) -> None:

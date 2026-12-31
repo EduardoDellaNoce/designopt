@@ -93,7 +93,13 @@ def test_candidate_lessons_reject_invalid_settings(tmp_path: Path) -> None:
 
 def test_run_saves_three_stage_figures(tmp_path: Path) -> None:
     """A saved run holds the console output and the three stage figures."""
-    run(number_samples=120, results_folder=tmp_path, show_figures=False)
+    # One representation exercises all three exports. The script compares both.
+    run(
+        candidate_methods=("convex-hull",),
+        number_samples=40,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
     folders = list((tmp_path / "candidate_region_growth_and_update").iterdir())
     assert len(folders) == 1
     names = {path.name for path in folders[0].iterdir()}

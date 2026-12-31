@@ -2,6 +2,13 @@
 
 This file covers every DesignOptPy distribution: `designoptpy`, its component packages, and the Box X-Ray application.
 
+## Unreleased
+
+- The behavior test runner uses up to four workers for full runs. Use `--workers 1` to run tests in sequence.
+- Release checks run security early and reuse verified wheels across isolated Python and dependency checks.
+- `--rerun-failed` now diagnoses only the failed pre-release stage on a fresh snapshot.
+- The UAV product family lesson accepts `--no-figures` to save the study without rendering its figures.
+
 ## 0.2.0 - 2026-12-31
 
 - Point requires NumPy 2.0 and SciPy 1.18 or later for volume calculations and constrained solves.

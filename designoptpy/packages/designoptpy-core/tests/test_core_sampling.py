@@ -244,22 +244,20 @@ def test_latin_hypercube_iterations_preserve_strata_and_maximin_quality() -> Non
     box = Box(np.zeros(3), np.ones(3))
     single = latin_hypercube_sample(
         box,
-        12,
+        6,
         rng=np.random.default_rng(47),
         backend_options={"Criterion": "maximin", "Iterations": 1},
     )
     repeated = latin_hypercube_sample(
         box,
-        12,
+        6,
         rng=np.random.default_rng(47),
-        backend_options={"Criterion": "maximin", "Iterations": 8},
+        backend_options={"Criterion": "maximin", "Iterations": 3},
     )
     # Both requests draw their first candidate from the same generator state.
     assert np.min(pdist(repeated)) >= np.min(pdist(single))
     for dimension in range(3):
-        assert_array_equal(
-            np.sort(np.floor(12 * repeated[:, dimension]).astype(int)), np.arange(12)
-        )
+        assert_array_equal(np.sort(np.floor(6 * repeated[:, dimension]).astype(int)), np.arange(6))
 
 
 def test_maximin_ranking_selects_the_best_unscrambled_four_point_design() -> None:

@@ -28,7 +28,7 @@ Commands:
   inventory       Save Cargo package, target, feature, and dependency metadata.
   test            Run behavior tests and native binary entry points.
   static          Check the repository policy, formatting, Clippy warnings, and Rust documentation.
-  package         List package contents, build eligible archives, and build release examples.
+  package         Check package contents, eligible archives, and optimized builds.
   all             Run test, static, and package lanes separately, in that order.
 
 Options:
@@ -38,6 +38,7 @@ Options:
   --package NAME       Select an exact workspace package; repeat for more packages.
   --step LABEL         Run only this exact test, static, or package step and its prerequisites.
   --lane NAME          native (default), python, gui, development, or foreign.
+  --exhaustive         Link all lesson binaries in release mode with package or all.
   --fail-fast          Stop after the first failed command (default).
   --continue-all       Continue independent checks after failures; still exit with failure.
   --offline            Disallow Cargo network access.
@@ -52,7 +53,8 @@ Native binaries with a headless runtime policy run with the arguments that packa
 metadata declares: first the package-level opt-out list (binary_default_arguments),
 such as --no-save, then the list of the binary (binary_arguments), such as a fast run.
 Unknown GUI-capable binary runtimes require explicit invocation.
-Examples are compiled, never executed.
+Cargo example targets are compiled, never executed. For unpublished lessons with a
+release_binary, package checks every binary and links the representative in release mode.
 After a test, static, or package step fails, xtask suggests a partial retry when it can quote the command safely.
 The label includes the package name when present. A partial pass covers only the selected step.
 No toolchain is installed.
@@ -68,6 +70,7 @@ struct Options {
     packages: BTreeSet<String>,
     step: Option<String>,
     lane: String,
+    exhaustive: bool,
     continue_all: bool,
     offline: bool,
     locked: bool,
@@ -157,6 +160,13 @@ struct PackageInventory {
     workspace_dependencies: Vec<String>,
 }
 
+struct CargoCheck<'a> {
+    package: &'a Package,
+    label: String,
+    arguments: Vec<String>,
+    required_features: &'a [String],
+}
+
 #[derive(Serialize)]
 struct Step {
     group: String,
@@ -184,6 +194,7 @@ struct Report {
     cargo_home: PathBuf,
     target_directory: PathBuf,
     selected_packages: Vec<String>,
+    omitted_release_links: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     selected_step: Option<String>,
     packages: Vec<PackageInventory>,
@@ -236,6 +247,7 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
         packages: BTreeSet::new(),
         step: None,
         lane: "native".to_owned(),
+        exhaustive: false,
         continue_all: false,
         offline: false,
         locked: false,
@@ -280,6 +292,9 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
                 failure_policy = Some(argument);
             }
             "--offline" => options.offline = true,
+            "--exhaustive" if matches!(options.action.as_str(), "package" | "all") => {
+                options.exhaustive = true;
+            }
             "--locked" => options.locked = true,
             _ => return Err(format!("unknown option {argument:?}")),
         }
@@ -384,6 +399,7 @@ fn run(mut options: Options) -> Result<bool, String> {
         cargo_home: repository.join(".cargo-home"),
         target_directory,
         selected_packages: Vec::new(),
+        omitted_release_links: Vec::new(),
         selected_step: options.step.clone(),
         packages: Vec::new(),
         limitations: vec![
@@ -431,8 +447,25 @@ fn run(mut options: Options) -> Result<bool, String> {
         runner.options.artifacts.join("results.json").display()
     );
     if !passed {
+        if let Some(error) = &runner.report.error {
+            eprintln!("{error}");
+        }
         runner.print_retries();
     }
+    let count = |status: &str| {
+        runner
+            .report
+            .steps
+            .iter()
+            .filter(|step| step.status == status)
+            .count()
+    };
+    println!(
+        "Checks: {} failed, {} not run, 0 prior results reused. Optimized links omitted by policy: {}.",
+        count("failed"),
+        count("not_run"),
+        runner.report.omitted_release_links.len()
+    );
     Ok(passed)
 }
 
@@ -477,6 +510,9 @@ impl Runner {
             }
             if self.options.locked {
                 args.push("--locked".to_owned());
+            }
+            if self.options.exhaustive && step.group == "package" {
+                args.push("--exhaustive".to_owned());
             }
             // PowerShell treats typographic apostrophes as delimiters too. Avoid ambiguous commands.
             if args
@@ -846,6 +882,37 @@ impl Runner {
         if self.options.action == "inventory" {
             return Ok(());
         }
+        let mut plan = Vec::new();
+        const REPOSITORY: &str = "repository policy";
+        const FOREIGN: &str = "foreign source policy and header exports";
+        println!("Planned checks for {}:", self.options.lane);
+        for group in ["test", "static", "package"] {
+            if self.options.action != "all" && self.options.action != group {
+                continue;
+            }
+            if group == "static" {
+                if self.options.selects_step(REPOSITORY) {
+                    println!("  [static] {REPOSITORY}");
+                }
+                if self.options.lane == "foreign" && self.options.selects_step(FOREIGN) {
+                    println!("  [static] {FOREIGN}");
+                }
+            }
+            let mut checks = Vec::new();
+            for package in &selected {
+                checks.extend(self.package_checks(group, package)?);
+            }
+            for check in &checks {
+                println!("  [{group}] {}", check.label);
+            }
+            plan.push((group, checks));
+        }
+        if !self.report.omitted_release_links.is_empty() {
+            println!(
+                "  {} other lesson binaries will be checked without an optimized link. Use --exhaustive to link them.",
+                self.report.omitted_release_links.len()
+            );
+        }
         if self.options.step.is_none() {
             self.step(
                 "toolchain",
@@ -860,38 +927,42 @@ impl Runner {
                 vec!["--version".to_owned()],
             )?;
         }
-        for group in ["test", "static", "package"] {
-            if self.options.action != "all" && self.options.action != group {
-                continue;
-            }
+        for (group, checks) in plan {
             if group == "static" {
-                self.in_process_step(
-                    "repository policy",
-                    "xtask:repository-policy",
-                    |report, _| {
-                        repository::check_repository(&report.workspace_root, &report.packages)
-                    },
-                )?;
+                self.in_process_step(REPOSITORY, "xtask:repository-policy", |report, _| {
+                    repository::check_repository(&report.workspace_root, &report.packages)
+                })?;
             }
             if group == "static" && self.options.lane == "foreign" {
-                let inventory = self.in_process_step(
-                    "foreign source policy and header exports",
-                    "xtask:foreign-source",
-                    |report, artifacts| {
+                let inventory =
+                    self.in_process_step(FOREIGN, "xtask:foreign-source", |report, artifacts| {
                         foreign::check_sources(
                             &report.workspace_root,
                             &report.packages,
                             &artifacts.join("foreign-source-snapshot"),
                         )
-                    },
-                )?;
+                    })?;
                 if inventory.is_some() {
                     self.report.foreign_source = inventory;
                     self.save()?;
                 }
             }
-            for package in &selected {
-                self.package_checks(group, package)?;
+            for check in checks {
+                if self.options.lane == "native"
+                    && !check.required_features.is_empty()
+                    && !self.stopped
+                    && let Some(reason) =
+                        self.native_example_features(check.package, check.required_features)?
+                {
+                    self.reject_command(group, check.label, check.arguments, reason)?;
+                    continue;
+                }
+                self.step(
+                    group,
+                    check.label,
+                    self.options.cargo.clone(),
+                    check.arguments,
+                )?;
             }
         }
         if let Some(label) = &self.options.step
@@ -985,11 +1056,15 @@ impl Runner {
         Ok(evidence)
     }
 
-    /// Run one check group (`test`, `static`, or `package`) for one package, with the feature of the lane.
+    /// Plan one check group (`test`, `static`, or `package`) for one package, with the feature of the lane.
     /// The native `test` group also runs each binary of a headless package with the arguments of
     /// [`binary_arguments`], but only builds a binary with required features. A package with path dependencies
     /// gets a package listing, but no archive.
-    fn package_checks(&mut self, group: &str, package: &Package) -> Result<(), String> {
+    fn package_checks<'a>(
+        &mut self,
+        group: &str,
+        package: &'a Package,
+    ) -> Result<Vec<CargoCheck<'a>>, String> {
         let mut commands: Vec<(&str, Vec<&str>, &[String])> = match group {
             "test" => vec![("behavior tests", vec!["test"], &[])],
             "static" => vec![
@@ -1036,15 +1111,68 @@ impl Runner {
                 .any(|dependency| dependency.path.is_some())
             {
                 self.report.limitations.push(format!("{}: package listing only; path dependencies prevent an isolated publication claim. Archive creation and isolated compilation were not checked.", package.name));
-            } else {
+            } else if package.publish.as_deref() == Some(&[]) {
                 commands.push((
-                    "package archive without verification",
+                    "unpublished archive without verification",
                     vec!["package", "--no-verify", "--allow-dirty"],
                     &[],
                 ));
-                self.report.limitations.push(format!("{}: archive creation uses --no-verify. The extracted archive was not compiled in isolation.", package.name));
+            } else {
+                commands.push((
+                    "package archive verification",
+                    vec!["package", "--allow-dirty"],
+                    &[],
+                ));
             }
-            commands.push(("release build", vec!["build", "--release"], &[]));
+            let representative = release_binary(package)?;
+            if let Some(binary) = representative.filter(|_| !self.options.exhaustive) {
+                commands.push((
+                    "check lesson binaries",
+                    vec!["check", "--release", "--bins"],
+                    &[],
+                ));
+                let mut build = vec!["build", "--release", "--bin", binary];
+                if package
+                    .targets
+                    .iter()
+                    .any(|target| target.kind.iter().any(|kind| kind == "lib"))
+                {
+                    build.push("--lib");
+                }
+                commands.push(("representative release build", build, &[]));
+                if self.options.step.is_none() {
+                    self.report.omitted_release_links.extend(
+                        package
+                            .targets
+                            .iter()
+                            .filter(|target| {
+                                target.kind.iter().any(|kind| kind == "bin")
+                                    && target.name != binary
+                            })
+                            .map(|target| format!("{}: {}", package.name, target.name)),
+                    );
+                }
+            } else {
+                commands.push(("release build", vec!["build", "--release"], &[]));
+            }
+            // Cargo skips feature-gated binaries in both --bins and a plain package build.
+            if representative.is_some() {
+                for target in package.targets.iter().filter(|target| {
+                    !target.required_features.is_empty()
+                        && target.kind.iter().any(|kind| kind == "bin")
+                }) {
+                    let action = if self.options.exhaustive {
+                        "build"
+                    } else {
+                        "check"
+                    };
+                    commands.push((
+                        &target.name,
+                        vec![action, "--release", "--bin", &target.name],
+                        &target.required_features,
+                    ));
+                }
+            }
             for target in package
                 .targets
                 .iter()
@@ -1059,6 +1187,7 @@ impl Runner {
                 ));
             }
         }
+        let mut checks = Vec::new();
         for (label, command, required_features) in commands {
             let step_label = if command[0] == "run" {
                 format!("{}: binary {label}", package.name)
@@ -1122,18 +1251,47 @@ impl Runner {
                     arguments.extend(program);
                 }
             }
-            if self.options.lane == "native"
-                && !required_features.is_empty()
-                && !self.stopped
-                && let Some(reason) = self.native_example_features(package, required_features)?
-            {
-                self.reject_command(group, step_label, arguments, reason)?;
-                continue;
-            }
-            self.step(group, step_label, self.options.cargo.clone(), arguments)?;
+            checks.push(CargoCheck {
+                package,
+                label: step_label,
+                arguments,
+                required_features,
+            });
         }
-        Ok(())
+        Ok(checks)
     }
+}
+
+/// Only an unpublished lesson package can opt into a representative optimized link.
+/// A maintainer selects a lesson that uses the optional runtime in the GUI configuration.
+fn release_binary(package: &Package) -> Result<Option<&str>, String> {
+    let Some(value) = package
+        .metadata
+        .get("qualification")
+        .and_then(|metadata| metadata.get("release_binary"))
+    else {
+        return Ok(None);
+    };
+    if package.publish.as_deref() != Some(&[]) || binary_runtime(package)? != "headless" {
+        return Err(format!(
+            "{}: release_binary requires an unpublished headless package",
+            package.name
+        ));
+    }
+    let binary = value
+        .as_str()
+        .ok_or("release_binary must be a binary name")?;
+    if !package.targets.iter().any(|target| {
+        target.name == binary
+            && target.required_features.is_empty()
+            && target.kind.iter().any(|kind| kind == "bin")
+    }) {
+        return Err(format!(
+            "{}: release_binary {binary:?} must name a binary without required features",
+            package.name
+        ));
+    }
+    Ok(Some(binary))
 }
 
 /// Return the qualification lane of a package.

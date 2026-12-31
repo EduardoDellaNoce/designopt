@@ -12,6 +12,8 @@ complete.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,6 +90,59 @@ def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
 
 
 RELEASE_DISTRIBUTIONS = discover_distributions(Path(__file__).resolve().parents[1])
+
+
+def _archive_manifest(archives: Iterable[Path]) -> str:
+    """Record the file names and SHA-256 digests of the archives under test."""
+    return json.dumps(
+        {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in archives},
+        sort_keys=True,
+    )
+
+
+def record_candidate_archives(candidate_root: Path, archives: Iterable[Path]) -> None:
+    """Keep the archive names and content digests for the life of this candidate.
+
+    Parameters
+    ----------
+    candidate_root : pathlib.Path
+        Private workspace snapshot for this run.
+    archives : iterable of pathlib.Path
+        Files from one build, before installation.
+
+    Raises
+    ------
+    OSError
+        If an archive cannot be read or the private manifest cannot be created.
+    """
+    manifest = candidate_root.parent / "candidate-archives.json"
+    with manifest.open("x", encoding="utf-8") as output:
+        output.write(_archive_manifest(archives))
+
+
+def verify_candidate_archives(candidate_root: Path, distributions: Path) -> None:
+    """Check that the retained archives still match the tested package build.
+
+    Parameters
+    ----------
+    candidate_root : pathlib.Path
+        Private workspace snapshot used by :func:`record_candidate_archives`.
+    distributions : pathlib.Path
+        Folder of retained wheels and source distributions.
+
+    Raises
+    ------
+    ValueError
+        If the manifest or any archive is missing, unreadable, or changed.
+    """
+    manifest = candidate_root.parent / "candidate-archives.json"
+    try:
+        expected = manifest.read_text(encoding="utf-8")
+        actual = _archive_manifest(path for path in distributions.iterdir() if path.is_file())
+    except OSError as error:
+        raise ValueError(f"Cannot verify the candidate archives: {error}") from error
+    if expected != actual:
+        raise ValueError("The retained archives differ from the tested candidate.")
 
 
 def artifact_identity(
