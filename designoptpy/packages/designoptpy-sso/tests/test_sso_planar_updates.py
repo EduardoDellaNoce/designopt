@@ -153,6 +153,31 @@ def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
     np.testing.assert_array_equal(updated.sampling_box.as_array(), solved)
 
 
+def test_rounded_solver_point_outside_the_envelope_keeps_the_sampling_box(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A solver overshoot of one rounding step must not interrupt sampling or a later cut."""
+    bounds = Box([0, 0], [1, 1])
+    # x + y >= 1.25 has minimum x at (0.25, 1). A solver can round y above its bound.
+    cut = PlanarCut([0.25, 1.0], [1, 1], [1, 1])
+    region = PlanarRegion(bounds, cuts=(cut,), sampling_bounds=bounds)
+
+    def rounded_solver(objective: np.ndarray, *args: object, **kwargs: object) -> OptimizeResult:
+        """Perturb only the non-objective coordinate of the minimum-x solution."""
+        result = linprog(objective, *args, **kwargs)
+        if objective[0] == 1:
+            result.x[1] = np.nextafter(1.0, np.inf)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr("scipy.optimize.linprog", rounded_solver)
+        np.testing.assert_allclose(region.sampling_box.lower, [0.25, 0.25], rtol=0, atol=1e-14)
+    updated = region.updated((PlanarCut([0, 0.75], [0, -1], [1, 1]),))
+    np.testing.assert_allclose(
+        updated.sampling_box.as_array(), [[0.5, 0.25], [1, 0.75]], rtol=0, atol=1e-14
+    )
+
+
 def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> None:
     """Keep the grown sampling box when grown optima lie one rounding step outside the envelope."""
     domain = Box([-1.0, -1.0], [1.0, 1.0])

@@ -1359,7 +1359,7 @@ class PlanarRegion(ImmutableArrayRecord):
         half-space of the shifted anchor ``a - tolerance * w / (w @ w)``. The box is tightened
         with these shifted cuts, so samples drawn from it cover the whole accepted set.
 
-        Each successful linear program stores its optimal point. After an update adds cuts, a
+        A full set of optima inside the unit box allows reuse. After an update adds cuts, a
         stored point that satisfies the new cuts still attains its coordinate bound, because the
         new region is a subset of the old one that contains the point. Only excluded optima
         need another solve. The point is tested only against the new cuts: an optimum usually
@@ -1484,6 +1484,10 @@ class PlanarRegion(ImmutableArrayRecord):
         value = Box(physical_limits[0], physical_limits[1])
         object.__setattr__(self, "_sampling_cache", value)
         if active.size == self.bounds.dimension:
+            # A solver can round a coordinate just outside the unit box. Keep the bounds,
+            # but do not clip the point for reuse. Clipping can violate another cut.
+            if not np.all((unit_points >= 0.0) & (unit_points <= 1.0)):
+                return value
             optima = envelope.interpolate(unit_points)
             if previous_points is not None:
                 optima[reuse] = previous_points[reuse]
