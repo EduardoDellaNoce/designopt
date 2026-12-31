@@ -82,6 +82,8 @@ Start with the [DesignOptPy examples](designoptpy/examples/README.md) or the [De
 
 ## Contributing and license
 
+[Ideas for DesignOpt](IDEAS.md) lists possible lessons and features with effort and maintenance estimates.
+
 Read [AGENTS.md](AGENTS.md) for the shared rules, then the CONTRIBUTING guide of
 [DesignOptPy](designoptpy/CONTRIBUTING.md) or [DesignOptRs](designoptrs/CONTRIBUTING.md).
 Community expectations are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
