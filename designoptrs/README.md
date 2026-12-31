@@ -50,6 +50,12 @@ Start with samples and requirements. Then search for a box or optimize a single 
 
 Plotting, X-Ray, and file input and output are available from Rust and Python only.
 
+### Why region geometry has its own crate
+
+Keeping geometry in `designopt-regions` lets other applications use the same region operations as the search algorithms in `designopt-sso`.
+Some operations use linear programming from `designopt-point` to test whether a point lies inside a convex hull.
+Moving these operations into `designopt-core` would create a dependency cycle because `designopt-point` already depends on `designopt-core`.
+
 ## Conventions
 
 - Design and response matrices hold one sample per row, as `f64`.

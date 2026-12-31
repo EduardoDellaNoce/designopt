@@ -2,7 +2,9 @@
 
 `designopt-regions` holds the candidate region geometry of component solution spaces:
 boxes, convex hulls, half-space (planar) regions, corner-removal regions, and custom regions.
-Each region classifies points, takes trimming cuts, samples itself, and measures itself.
+You can fit a region, classify points, apply cuts, draw samples, and measure the region.
+You can use all these operations without adding [`designopt-sso`](../designopt-sso/README.md) to your project.
+
 Every operation reports its evidence and its work, and a geometry failure never becomes an empty result.
 The crate is plain Rust: it calls no Python, Qhull, or C or C++ geometry library.
 
@@ -76,5 +78,4 @@ holds the algorithm of each region type, and every option, default, and status.
 
 - [DesignOptRs examples](../../examples/README.md): `convex_hull_membership`, `candidate_region_growth_and_update`,
   `trimming_proposals`, and `tutorial_09_component_solution_space`.
-- [`designopt-sso`](../designopt-sso/README.md) uses these regions for component solution spaces.
 - [CONTRIBUTING.md](../../CONTRIBUTING.md) explains the local tests.
