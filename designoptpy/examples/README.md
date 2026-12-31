@@ -15,6 +15,7 @@ Each script explains the problem and its limits in its module docstring.
 | --- | --- | --- |
 | Learn the workflow in order | [System mapping](tutorials/tutorial_01_system_mapping.py) | [Tutorials and starting recipes](tutorials/README.md) |
 | Find one design | [Point optimization](tutorials/tutorial_06_point_optimization.py) | [Optimization algorithms](optimization_algorithms/README.md) and [comparisons](optimization_algorithms/comparisons/README.md) |
+| Optimize coupled models | [Coupled analysis](multidisciplinary_optimization/coupling.py) | [Multidisciplinary design optimization](multidisciplinary_optimization/README.md) |
 | Find ranges of good designs | [Box inside a sphere](solution_spaces/solution_space_sphere.py) | [Solution spaces](solution_spaces/README.md) |
 | Fit a model to data | [Linear model](surrogate_models/surrogate_linear_model.py) | [Surrogate models](surrogate_models/README.md) |
 | Share components across products | [Shared intervals and cost](product_families/product_family_design.py) | [Product families](product_families/README.md) |
