@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(DesignOptRs VERSION 0.1.0 LANGUAGES CXX)
+project(DesignOptRs VERSION 0.2.0 LANGUAGES CXX)
 
 # Build the native library separately. This project never builds Rust or starts Python.
 set(DESIGNOPT_LIBRARY "" CACHE FILEPATH "DesignOptRs native link library (.lib, .so, or .dylib)")

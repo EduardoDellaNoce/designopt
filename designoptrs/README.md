@@ -39,7 +39,7 @@ Start with samples and requirements. Then search for a box or optimize a single 
 | --- | --- |
 | [`designopt-core`](crates/designopt-core/README.md) | Boxes, requirements, mappings, sampling, differentiation, integration, filtering, and geometry |
 | [`designopt-point`](crates/designopt-point/README.md) | Local, population, constrained, Bayesian, linear and quadratic, least-squares, and multiobjective solvers |
-| [`designopt-mdo`](crates/designopt-mdo/README.md) | Monolithic and distributed multidisciplinary design optimization (Rust workspace only) |
+| [`designopt-mdo`](crates/designopt-mdo/README.md) | Monolithic and distributed multidisciplinary design optimization (Rust only) |
 | [`designopt-sso`](crates/designopt-sso/README.md) | Box and component solution spaces, product families, and batch studies |
 | [`designopt-regions`](crates/designopt-regions/README.md) | Candidate region geometry and sampling |
 | [`designopt-surrogate`](crates/designopt-surrogate/README.md) | Surrogate models, validation, and active learning |

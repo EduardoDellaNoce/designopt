@@ -18,7 +18,7 @@ gif-export = ["dep:resvg", "dep:gif"]
 figure-export = ["dep:resvg"]
 
 [dependencies]
-designopt-core = { path = "../designopt-core", version = "0.1.0" }
+designopt-core = { path = "../designopt-core", version = "0.2.0" }
 gif = { version = "0.14", optional = true }
 ndarray.workspace = true
 # Reads the glyph advance widths of the bundled CMU Serif faces for text measurement.
@@ -34,7 +34,7 @@ subsetter = { version = "0.2", default-features = false }
 tempfile = "3"
 
 [dev-dependencies]
-designopt-point = { path = "../designopt-point" }
+designopt-point.workspace = true
 quick-xml = "0.39"
 # The seeded differential-evolution run of the point_progress_gallery example takes a caller
 # generator, ChaCha8Rng::seed_from_u64(0).

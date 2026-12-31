@@ -4,9 +4,14 @@ Use one engineering model to compare where an optimizer enforces feedback equati
 The native Rust crate supports explicit responses, implicit equations and a scalar cost.
 Use a single optimizer or coordinate local optimizers from [designopt-point](../designopt-point/README.md).
 
+## Install
+
+```shell
+cargo add designopt-mdo
+```
+
 ## Run the feedback lesson
 
-Use the workspace checkout. This crate is unpublished.
 From the repository root, run
 
 ```shell

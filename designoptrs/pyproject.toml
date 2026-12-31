@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "designoptrs"
-version = "0.1.0"
+version = "0.2.0"
 description = "DesignOptRs native numerical workflows with checked NumPy interfaces"
 readme = "python/README.md"
 requires-python = ">=3.11"

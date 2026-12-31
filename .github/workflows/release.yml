@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 jobs:
-  # DesignOptPy (the umbrella and its six distributions) and the designopt meta-package are pure Python:
+  # The DesignOptPy workspace and the designopt meta-package are pure Python:
   # one wheel and one source distribution each, built on one runner.
   python-distributions:
     runs-on: ubuntu-latest

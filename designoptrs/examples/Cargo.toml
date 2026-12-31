@@ -36,16 +36,16 @@ gif-export = ["designopt-plotting/gif-export"]
 figure-export = ["designopt-plotting/figure-export"]
 
 [dependencies]
-designopt-core = { path = "../crates/designopt-core", version = "0.1.0" }
+designopt-core = { path = "../crates/designopt-core", version = "0.2.0" }
 # The workbook lesson and the data-to-model lesson read their workbooks with designopt_io::model_data.
-designopt-io = { path = "../crates/designopt-io", version = "0.1.0" }
-designopt-point = { path = "../crates/designopt-point", version = "0.1.0" }
-designopt-sso = { path = "../crates/designopt-sso", version = "0.1.0" }
-designopt-regions = { path = "../crates/designopt-regions", version = "0.1.0" }
-designopt-surrogate = { path = "../crates/designopt-surrogate", version = "0.1.0" }
-designopt-truss = { path = "../crates/designopt-truss", version = "0.1.0" }
-designopt-xray = { path = "../crates/designopt-xray", version = "0.1.0" }
-designopt-plotting = { path = "../crates/designopt-plotting", version = "0.1.0" }
+designopt-io = { path = "../crates/designopt-io", version = "0.2.0" }
+designopt-point = { path = "../crates/designopt-point", version = "0.2.0" }
+designopt-sso = { path = "../crates/designopt-sso", version = "0.2.0" }
+designopt-regions = { path = "../crates/designopt-regions", version = "0.2.0" }
+designopt-surrogate = { path = "../crates/designopt-surrogate", version = "0.2.0" }
+designopt-truss = { path = "../crates/designopt-truss", version = "0.2.0" }
+designopt-xray = { path = "../crates/designopt-xray", version = "0.2.0" }
+designopt-plotting = { path = "../crates/designopt-plotting", version = "0.2.0" }
 log.workspace = true
 # The quadrotor model of `applications` derives serde for its records, including array fields.
 ndarray = { version = "0.17", features = ["serde"] }

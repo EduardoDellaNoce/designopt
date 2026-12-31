@@ -9,7 +9,7 @@ authors.workspace = true
 
 [dependencies]
 designopt-core.workspace = true
-designopt-point = { path = "../designopt-point", version = "0.1.0" }
+designopt-point = { path = "../designopt-point", version = "0.2.0" }
 ndarray.workspace = true
 nalgebra.workspace = true
 num-rational = "0.4.2"

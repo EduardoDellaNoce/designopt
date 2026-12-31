@@ -2,7 +2,7 @@
 
 This file covers every DesignOptRs product: the Rust crates, the `designoptrs` Python package, the Julia wrapper, and the C++ interface.
 
-## Unreleased
+## 0.2.0 - 2026-12-31
 
 - Added `designopt-mdo` for coupled analysis and four monolithic formulations in Rust.
 - Implicit disciplines support local equation solves and full state derivatives. Native monolithic records now use format 2.

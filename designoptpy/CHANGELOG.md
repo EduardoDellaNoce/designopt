@@ -2,7 +2,14 @@
 
 This file covers every DesignOptPy distribution: `designoptpy`, its component packages, and the Box X-Ray application.
 
-## Unreleased
+## 0.2.0 - 2026-12-31
+
+- Point requires NumPy 2.0 and SciPy 1.18 or later for volume calculations and constrained solves.
+- Surrogate requires scikit-learn 1.7 or later for weighted neural network fits.
+- Box X-Ray requires Matplotlib 3.11.1 or later for consistent export dimensions.
+- OpenDocument imports require python-calamine below 0.11 to preserve error cells and parsing rules.
+
+- XDSM figure export locates `pdflatex` before it enters the temporary diagram directory.
 
 - `plot_point_gradient_progress` now shows the local step and the path side by side by default.
   Use `layout="vertical"` to stack the panels.

@@ -17,8 +17,8 @@ gui = ["dep:eframe", "dep:display-info"]
 [dependencies]
 designopt-core.workspace = true
 designopt-sso.workspace = true
-designopt-io = { path = "../designopt-io", version = "0.1.0" }
-designopt-plotting = { path = "../designopt-plotting", version = "0.1.0" }
+designopt-io = { path = "../designopt-io", version = "0.2.0" }
+designopt-plotting = { path = "../designopt-plotting", version = "0.2.0" }
 ndarray.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true

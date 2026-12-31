@@ -14,6 +14,7 @@ Use plot_execution for the chronology of a particular run.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
@@ -901,10 +902,14 @@ def _export(diagram: XDSM, path: str | Path, suffix: str) -> Path:
             destination.write_text(portable, encoding="utf-8")
         else:
             tikz.write_text(portable, encoding="utf-8")
+            # Resolve the compiler before changing to the diagram directory.
+            compiler = shutil.which("pdflatex")
+            if compiler is None:
+                raise RuntimeError("Install pdflatex to compile XDSM figures.")
             try:
                 result = subprocess.run(
                     [
-                        "pdflatex",
+                        Path(compiler).absolute(),
                         "-no-shell-escape",
                         "-halt-on-error",
                         "-interaction=nonstopmode",

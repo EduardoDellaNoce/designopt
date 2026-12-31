@@ -3,16 +3,16 @@ members = ["crates/*", "examples"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/EduardoDellaNoce/designopt"
 authors = ["Eduardo Rodrigues Della Noce"]
 
 [workspace.dependencies]
-designopt-core = { path = "crates/designopt-core", version = "0.1.0" }
-designopt-point = { path = "crates/designopt-point", version = "0.1.0" }
-designopt-sso = { path = "crates/designopt-sso", version = "0.1.0" }
+designopt-core = { path = "crates/designopt-core", version = "0.2.0" }
+designopt-point = { path = "crates/designopt-point", version = "0.2.0" }
+designopt-sso = { path = "crates/designopt-sso", version = "0.2.0" }
 log = "0.4"
 ndarray = { version = "0.17", features = ["serde"] }
 nalgebra = "0.35"

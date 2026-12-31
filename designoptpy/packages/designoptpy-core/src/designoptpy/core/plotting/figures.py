@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import gzip
 import locale
-import pickle
+import pickle  # nosec B403
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -1351,7 +1351,7 @@ def _figure_file_bytes(figure: Figure, output: Path) -> bytes | None:
 
 
 def load_figure(path: str | Path) -> Figure:
-    """Open an editable figure file as a live figure registered with pyplot.
+    """Open a trusted editable figure file as a live figure registered with pyplot.
 
     The function reads ``<name>.pickle.gz``, which :func:`save_figure` or
     :func:`save_print_figure` writes. The figure becomes the current figure of
@@ -1365,7 +1365,7 @@ def load_figure(path: str | Path) -> Figure:
     Parameters
     ----------
     path : path_like
-        Editable figure file.
+        Trusted figure file. Loading a pickle can execute arbitrary code.
 
     Returns
     -------
@@ -1388,9 +1388,6 @@ def load_figure(path: str | Path) -> Figure:
 
     Notes
     -----
-    Load only files that you made or trust. Loading a pickle can run any code that the file
-    asks for, so a file from an unknown source can harm the computer.
-
     The file stores objects by their import names, so loading needs DesignOptPy and the same
     Matplotlib version. Matplotlib does not support figures pickled by another version; such
     a figure can draw wrongly or fail. The file is not for long-term storage: keep the data
@@ -1419,7 +1416,8 @@ def load_figure(path: str | Path) -> Figure:
                 message="This figure was saved with matplotlib version",
                 category=UserWarning,
             )
-            record = pickle.load(stream)  # Trusted files only; see Notes.
+            # Matplotlib figures need object deserialization. The caller must trust the file.
+            record = pickle.load(stream)  # nosec B301
         if not isinstance(record, dict) or not isinstance(record.get("figure"), Figure):
             raise ValueError(f"{source.name} does not hold a figure saved by save_figure")
         saved_version = record.get("matplotlib_version")
