@@ -25,4 +25,10 @@ import os
 
 os.environ["MPLBACKEND"] = "Agg"
 
+# Each worker already runs alongside other processes. Avoid a second level of
+# parallelism in linear algebra libraries unless the caller chose a thread count.
+if "PYTEST_XDIST_WORKER" in os.environ:
+    for variable in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ.setdefault(variable, "1")
+
 pytest_plugins = ("tooling.pytest_policy", "tooling.pytest_state_guard")

@@ -136,7 +136,7 @@ fn compensation_evaluation_series_keeps_unavailable_counts_as_gaps() {
 fn compensation_propeller_starts_keep_the_shared_family_valid() {
     let problem = uav_problem().unwrap();
     let catalogues = bound_box_catalogues(&problem);
-    let options = UavStudyOptions {
+    let mut options = UavStudyOptions {
         use_compensation: true,
         maximum_iterations: 1,
         number_samples: 4,
@@ -150,6 +150,9 @@ fn compensation_propeller_starts_keep_the_shared_family_valid() {
         ..Default::default()
     };
     let seeds = qualify_seeds(&problem, &catalogues, &options.seed_repair).unwrap();
+    // The stored seeds already qualify. Limit repairs of the extra random starts.
+    options.seed_repair.solver.common.max_iterations = 4;
+
     let study = compensation_study(
         &problem,
         &catalogues,

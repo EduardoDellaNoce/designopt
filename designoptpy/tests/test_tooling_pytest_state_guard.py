@@ -9,10 +9,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tooling.qualification import qualification_environment
 
 
-def _run_guard(root: Path, source: str) -> subprocess.CompletedProcess[str]:
+def _run_guard(root: Path, source: str, *arguments: str) -> subprocess.CompletedProcess[str]:
     """Run pytest with the guard plugin on one controlled test file below ``root``.
 
     The configuration file in ``root`` makes ``root`` the workspace whose source the guard
@@ -26,6 +28,7 @@ def _run_guard(root: Path, source: str) -> subprocess.CompletedProcess[str]:
             sys.executable,
             "-m",
             "pytest",
+            *arguments,
             "-p",
             "tooling.pytest_state_guard",
             "-p",
@@ -71,7 +74,10 @@ def test_written_source_file_fails_a_passing_run(tmp_path: Path) -> None:
     assert "wrote into the workspace source: written.py" in result.stdout
 
 
-def test_module_fixture_leak_fails_a_passing_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("arguments", [(), ("-n", "2")])
+def test_module_fixture_leak_fails_a_passing_run(
+    tmp_path: Path, arguments: tuple[str, ...]
+) -> None:
     """A module fixture that changes state in its teardown fails a run whose tests pass."""
     result = _run_guard(
         tmp_path,
@@ -80,8 +86,9 @@ def test_module_fixture_leak_fails_a_passing_run(tmp_path: Path) -> None:
         "def leaky():\n    yield\n    os.environ['GUARD_LATE'] = '1'\n"
         "    os.chdir(os.path.dirname(os.getcwd()))\n"
         "def test_uses(leaky):\n    pass\n",
+        *arguments,
     )
-    assert result.returncode == 1, result.stdout
+    assert result.returncode != 0, result.stdout
     assert "The test run left global state changed" in result.stdout
     assert "environment variables changed: GUARD_LATE" in result.stdout
     assert "current folder changed" in result.stdout

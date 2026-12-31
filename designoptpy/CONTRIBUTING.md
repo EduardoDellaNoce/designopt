@@ -146,6 +146,11 @@ uv run python run_all_tests.py --fail-on-skips
 Each run writes its reports to a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder and prints its path first.
 The runners read files directly, so they need no Git metadata and include uncommitted work.
 
+The full behavior suite, runtime matrix and dependency checks use up to four pytest workers.
+Each worker runs whole files so tests can share fixtures. The slow suite distributes individual scripts.
+Use `--workers 1` with `run_all_tests.py` for a serial run. Focused paths and reruns default to one process.
+Coverage and sampling profiles require one process. Parallel file timings can overlap.
+
 | Check | Command | What it protects |
 | --- | --- | --- |
 | Static checks | `run_local_quality_checks.py` | Ruff checks code style. The [repository policy](tooling/repository_policy.py) checks source and documentation rules, including subprocess timeouts in tests and local checks. Mypy checks types. Import Linter checks dependency directions after verifying the source paths. |
@@ -188,6 +193,9 @@ The `matrix` and dependency-range sessions install built wheels, so a file missi
 
 ## Versions and releases
 
+The "Release" section of `designoptrs/CONTRIBUTING.md` gives the complete release sequence.
+It calls the preparation and qualification steps below separately. Only that sequence publishes and tags the release.
+
 Use canonical PEP 440 versions, such as `0.2.0.dev0`, `0.2.0rc1`, and `0.2.0`.
 Sibling requirements use compatible ranges, such as `>=0.1.0,<0.2`. A release at or above an upper limit
 needs updated and qualified ranges in every consumer, the umbrella included.
@@ -195,22 +203,33 @@ needs updated and qualified ranges in every consumer, the umbrella included.
 1. Set the new version of each distribution: `uv version --package <distribution> <version> --no-sync`.
    The release workflow uploads every distribution, so each one needs a version that PyPI does not hold yet.
    Rename the `## Unreleased` heading of [CHANGELOG.md](CHANGELOG.md) to `## <version> - <date>`.
-2. Qualify the candidate after the static checks and the behavior suite pass:
+2. From `designoptpy`, run these checks on the same clean commit. Stop at the first failure.
 
    ```shell
+   uv run python run_local_quality_checks.py
    uv run python run_pre_release_checks.py --release-support
+   uv run python run_all_tests.py --fail-on-skips
    ```
 
-   The run copies the current source into one private snapshot, so edits during the run do not change what it checks.
-   It builds wheels and source archives, installs them in isolation, runs smoke tests and the slow tests,
-   and checks the metadata. `--release-support` adds security, the supported Python versions, and the
-   dependency-range edges. A skipped stage (`--skip-stage`) makes the run diagnostic, and it cannot pass.
-   A failed stage stops the run. `--rerun-failed` then runs again from that stage, without the stages that passed.
-   `pre-release-report.json` in the artifact folder records each stage. Use `--environment-root <short-parent>`
-   when Windows paths become too long.
-3. Push a tag `v<version>` from the qualified commit. The workflow `.github/workflows/release.yml` then builds every
-   Python distribution of the repository, `designoptrs` and `designopt` included, and uploads it to PyPI.
-   A manual run of the workflow uploads to TestPyPI. PyPI refuses a file name that it already holds.
+   The pre-release runner prints the plan for one private source snapshot.
+   It checks metadata, the lock, publication rules and security before installation.
+   It tests wheels and source archives, then checks minimum and latest dependencies and each supported Python version.
+   These environments install the same verified universal wheels in isolation. Slow tests run last.
+   `pre-release-report.json` records each stage and wheel reuse. Require `support_qualified` for release.
+   Use `--environment-root <short-parent>` when Windows paths become too long.
+
+   `uv run python run_pre_release_checks.py --rerun-failed` runs only the failed stage on a fresh snapshot.
+   A retry or a run with `--skip-stage` is diagnostic. Run the full sequence again before release.
+
+The default Rust checks run every headless lesson and link one optimized lesson per native and GUI configuration.
+Optimization or link failures in other unpublished lessons can escape detection.
+For exhaustive linking, use the runner and paths from the Rust guide. From the repository root, run
+`& $qa package --locked --package designopt-examples --exhaustive --target-dir $target --artifacts (Join-Path $qaLaunch 'exhaustive-native')`.
+Repeat with `--lane gui` and a new folder named `exhaustive-gui`. The Python checks stay the same.
+
+The tag workflow `.github/workflows/release.yml` builds every Python distribution in the repository,
+including `designoptrs` and `designopt`, and uploads it to PyPI.
+A manual run uploads to TestPyPI. PyPI refuses a file name that it already holds.
 
 A component source archive contains its own tests. To run them, extract it, install `.[all]` and pytest,
 set `MPLBACKEND=Agg`, and run `python -m pytest tests -o addopts=`.

@@ -3,7 +3,7 @@
 
 """Fail a test that leaves global process state changed, and a run that writes source files.
 
-The tests of one run share one Python process. A test that changes global state and does not
+Tests on one worker share one Python process. A test that changes global state and does not
 restore it can change the outcome of a later test, so the test order would decide the result.
 The guard records this global state before each test and compares it after the test and its
 function-scope fixtures end:
@@ -268,7 +268,12 @@ def pytest_runtestloop(session: pytest.Session) -> Generator[None, object, objec
         changes = state_changes(collected, global_state())
         if changes:
             session.testsfailed += 1
-            print("\nThe test run left global state changed: " + "; ".join(changes))
+            message = "The test run left global state changed: " + "; ".join(changes)
+            print("\n" + message)
+            # A distributed worker sends shouldfail to the controller. Its local failure
+            # count alone cannot fail the run because this check has no test report.
+            if hasattr(session.config, "workerinput"):
+                session.shouldfail = message
     return result
 
 

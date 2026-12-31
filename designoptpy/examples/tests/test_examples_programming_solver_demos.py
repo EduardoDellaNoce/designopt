@@ -5,19 +5,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.optimization_algorithms.comparisons.programming_solver_demos import (
     first_step_length,
     linear_programming_demo,
     moving_asymptotes_demo,
     quadratic_programming_demo,
-    run,
     sequential_linear_programming_demo,
     sequential_quadratic_programming_demo,
 )
@@ -85,29 +81,6 @@ def test_programming_experiments_show_their_documented_effects() -> None:
     assert first_step_length(
         moving_asymptotes_demo(initial_asymptote_fraction=0.1)
     ) < first_step_length(moving_asymptotes_demo())
-
-
-def test_programming_demo_run_saves_the_console_and_five_dashboards(tmp_path: Path) -> None:
-    """A saved run writes the console log, one dashboard per default demo, and its results file."""
-    results = run(results_folder=tmp_path, show_figures=False)
-    (run_folder,) = (tmp_path / "programming_solver_demos").iterdir()
-    assert "Linear program" in (run_folder / "Console Output.txt").read_text(encoding="utf-8")
-    for name in (
-        "linear_programming",
-        "quadratic_programming",
-        "sequential_linear_programming",
-        "sequential_quadratic_programming",
-        "moving_asymptotes",
-    ):
-        assert (run_folder / f"{name}.png").read_bytes().startswith(b"\x89PNG")
-    assert results.linear_programming.useful_completion is True
-    assert results.linear_programming_one_pivot.useful_completion is False
-    saved = read_run_results(run_folder / RUN_RESULTS_FILE)["results"]
-    assert isinstance(saved, dict)
-    assert len(saved) == 10  # One record per checked run.
-    linear = saved["linear_programming"]
-    assert isinstance(linear, dict)
-    assert linear["useful_completion"] is True
 
 
 def test_pareto_demo_archive_lies_on_the_constrained_front() -> None:

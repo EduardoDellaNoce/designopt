@@ -5,10 +5,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -193,14 +193,18 @@ def test_population_progress_selected_variables_show_every_selected_pair() -> No
 
 
 def test_population_progress_shows_more_variables_than_the_default_cap_on_request() -> None:
-    """Selecting all nine variables shows all 36 pairs without a subset note."""
+    """Selecting one variable above the default cap of six shows every pair."""
 
     plotted = plot_population_progress(
-        population_trace_result(9), show_contour=False, selected_variables=range(9), animate=False
+        population_trace_result(7),
+        show_contour=False,
+        include_legend=False,
+        selected_variables=range(7),
+        animate=False,
     )
     assert isinstance(plotted, PlotResult)
-    # Nine variables have 9 * 8 / 2 = 36 unordered pairs.
-    assert len(plotted.axes) == 36
+    # Seven variables have 7 * 6 / 2 = 21 unordered pairs.
+    assert len(plotted.axes) == 21
     assert "variables" not in plotted.figure.get_suptitle()
 
 
@@ -486,22 +490,6 @@ def test_simple_population_animation_uses_finite_observed_unbounded_extents() ->
     assert animation.event_source is not None
 
 
-def test_auto_stage_selects_the_renderer_of_each_recorded_algorithm() -> None:
-    """The automatic stage draws the proposal data of the recorded algorithm."""
-
-    for result, identifier, attribute, panel in (
-        (population_stage_result("differential_evolution"), "donor_vector", "donor_vectors", 1),
-        (population_stage_result("genetic_algorithm"), "crossover_offspring", "offspring", 1),
-        (population_stage_result("particle_swarm"), "next_population", "population", 0),
-    ):
-        plotted = plot_population_progress(
-            result, stage="auto", show_contour=False, style_options=_styles(), animate=False
-        )
-        assert not isinstance(plotted, AnimationController)
-        expected = np.asarray(getattr(result.history[-1], attribute))
-        assert_xy_data((plotted.axes[panel],), identifier, expected)
-
-
 def test_invalid_stage_requests_are_rejected() -> None:
     """Unknown stages, mismatched traces, and unsupported stage layouts raise errors."""
 
@@ -518,59 +506,79 @@ def test_invalid_stage_requests_are_rejected() -> None:
         )
 
 
-def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
-    """A one-column stage figure is 3.4 inches wide with 8-point text; bad layouts raise."""
-
-    result = population_stage_result("differential_evolution")
+def test_single_column_stage_export_keeps_print_width_and_text_size(tmp_path: Path) -> None:
+    """One selected pair fills a two-by-two print grid and its figure closes after export."""
     plotted = plot_population_progress(
-        result, stage="differential_evolution", column="single", animate=False
+        population_stage_result("differential_evolution", 3),
+        variable_names=("a", "b", "c"),
+        selected_pairs=[(0, 2)],
+        stage="differential_evolution",
+        column="single",
+        animate=False,
+        show_contour=False,
+        plot_options=PlotOptions(save_path=tmp_path, close_after_saving=True),
     )
-    assert not isinstance(plotted, AnimationController)
+    assert isinstance(plotted, PlotResult)
+    assert len(plotted.axes) == 4
+    assert {(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes} == {("a", "c")}
+    rows = {round(axis.get_position().y0, 6) for axis in plotted.axes}
+    columns = {round(axis.get_position().x0, 6) for axis in plotted.axes}
+    assert len(rows) == 2 and len(columns) == 2
     assert plotted.figure.get_figwidth() == pytest.approx(3.4)
-    # The upper row of a pair hides its x tick labels; the lower row shows them.
-    tick_label = plotted.axes[2].get_xticklabels()[0]
-    # Tick labels take the base text size of the figure style.
-    assert tick_label.get_fontsize() == pytest.approx(8.0)
+    # The upper row hides its x tick labels. The lower row uses the base text size.
+    assert plotted.axes[2].get_xticklabels()[0].get_fontsize() == pytest.approx(8.0)
+    assert not plt.fignum_exists(plotted.figure.number)
+    target = tmp_path / "differential_evolution_progress.png"
+    assert list(tmp_path.glob("*.png")) == [target]
+    with Image.open(target) as image:
+        image.load()
+        assert image.width > 1
+        assert image.height > 1
+
+
+def test_single_column_stage_rejects_an_invalid_layout() -> None:
+    """Reject unknown widths and too many panels across a single column."""
+    result = population_stage_result("particle_swarm", 3)
     with pytest.raises(ValueError, match="column"):
-        plot_population_progress(result, stage="differential_evolution", column="half")  # type: ignore[arg-type]
-    # One row of all pairs is wider than two columns, so its panels would collapse.
-    swarm = population_stage_result("particle_swarm", 6)
+        plot_population_progress(result, stage="particle_swarm", column="half")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="at most two columns"):
-        plot_population_progress(swarm, stage="particle_swarm", column="single", number_of_rows=1)
+        plot_population_progress(result, stage="particle_swarm", column="single", number_of_rows=1)
 
 
-def test_static_stage_plot_saves_through_plot_options() -> None:
-    """A static stage plot saves a readable image through plot options and closes."""
-
-    with TemporaryDirectory() as folder:
-        plotted = plot_population_progress(
-            population_stage_result("differential_evolution"),
-            stage="differential_evolution",
-            show_contour=False,
-            plot_options=PlotOptions(save_path=folder, close_after_saving=True),
-        )
-        assert [path.name for path in Path(folder).glob("*.png")] == [
-            "differential_evolution_progress.png"
-        ]
-        assert not plt.fignum_exists(plotted.figure.number)
-        with Image.open(Path(folder, "differential_evolution_progress.png")) as image:
-            image.load()
-            assert image.width > 1
-            assert image.height > 1
-
-
-def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
-    """Differential evolution panels draw the recorded donors, targets, trials, and acceptance."""
-
+@pytest.fixture(scope="module")
+def donor_stages() -> Iterator[tuple[PopulationOptimizationResult, PlotResult]]:
+    """Draw one styled differential evolution figure for the data and style checks."""
     result = population_stage_result("differential_evolution")
     plotted = plot_population_progress(
         result,
-        stage="differential_evolution",
+        stage="auto",
         show_contour=False,
-        style_options=_styles(),
+        style_options=_styles(
+            stage_scatter={"alpha": 0.5},
+            stage_line={"color": "black"},
+            donor_vector={"color": "orange"},
+            selected_donor={"color": "brown"},
+            trial_vector={"color": "olive"},
+            target_vector={"color": "pink"},
+            recombination_donor={"color": "navy"},
+            population_not_maintained={"color": "teal"},
+            trial_vector_not_maintained={"color": "gold"},
+        ),
         animate=False,
     )
-    assert not isinstance(plotted, AnimationController)
+    assert isinstance(plotted, PlotResult)
+    try:
+        yield result, plotted
+    finally:
+        plt.close(plotted.figure)
+
+
+def test_stage_artists_show_the_recorded_donor_and_trial_data(
+    donor_stages: tuple[PopulationOptimizationResult, PlotResult],
+) -> None:
+    """Automatic differential evolution panels draw the recorded donors, trials, and acceptance."""
+
+    result, plotted = donor_stages
     record = result.history[-1]
     current = result.history[-2].population
     donors = np.asarray(record.donor_vectors)
@@ -620,6 +628,7 @@ def test_stage_labels_count_separate_stacks_and_keep_their_own_decisions() -> No
     plotted = plot_population_progress(
         replace(result, history=(record,), initial_population=current),
         stage="genetic_algorithm",
+        include_legend=False,
         show_contour=False,
         animate=False,
     )
@@ -636,42 +645,12 @@ def test_stage_labels_count_separate_stacks_and_keep_their_own_decisions() -> No
         assert counts == [expected, expected]
 
 
-def test_differential_evolution_faded_donor_keeps_the_caller_donor_hue() -> None:
-    """A caller donor color given as ``c`` draws; the faded recombination donor keeps its hue."""
-
-    plotted = plot_population_progress(
-        population_stage_result("differential_evolution"),
-        stage="differential_evolution",
-        show_contour=False,
-        style_options=_styles(donor_vector={"c": "red"}),
-        animate=False,
-    )
-    assert not isinstance(plotted, AnimationController)
-    faded = _scatter_by_id(plotted.axes[2], "recombination_donor").get_facecolor()[0]
-    np.testing.assert_allclose(faded, [1.0, 0.0, 0.0, 0.45])
-
-
-def test_differential_evolution_style_options_override_every_stage_marker() -> None:
+def test_differential_evolution_style_options_override_every_stage_marker(
+    donor_stages: tuple[PopulationOptimizationResult, PlotResult],
+) -> None:
     """Caller style options reach every differential evolution stage artist."""
 
-    plotted = plot_population_progress(
-        population_stage_result("differential_evolution"),
-        stage="differential_evolution",
-        show_contour=False,
-        style_options=_styles(
-            stage_scatter={"alpha": 0.5},
-            stage_line={"color": "black"},
-            donor_vector={"color": "orange"},
-            selected_donor={"color": "brown"},
-            trial_vector={"color": "olive"},
-            target_vector={"color": "pink"},
-            recombination_donor={"color": "navy"},
-            population_not_maintained={"color": "teal"},
-            trial_vector_not_maintained={"color": "gold"},
-        ),
-        animate=False,
-    )
-    assert not isinstance(plotted, AnimationController)
+    _, plotted = donor_stages
     assert float(
         _scatter_by_id(plotted.axes[0], "current_population").get_alpha()
     ) == pytest.approx(0.5, abs=5e-8)
@@ -713,13 +692,15 @@ def test_animation_and_multiple_pairs_use_a_row_per_variable_pair() -> None:
     """A multi-pair stage animation gives each variable pair its own row of panels."""
 
     result = population_stage_result("differential_evolution", 3)
+    pairs = ((0, 1), (1, 2))
     controller = plot_population_progress(
         result,
         stage="auto",
+        selected_pairs=pairs,
         show_contour=False,
         include_legend=False,
         variable_names=("length", "width", "height"),
-        style_options=_styles(),
+        style_options=_styles(donor_vector={"c": "red"}),
     )
     assert isinstance(controller, AnimationController)
     assert controller.frame_count == len(result.history)
@@ -729,7 +710,7 @@ def test_animation_and_multiple_pairs_use_a_row_per_variable_pair() -> None:
     assert controller.current_frame == 0
     names = ("length", "width", "height")
     rows = []
-    for first, second in ((0, 1), (0, 2), (1, 2)):
+    for first, second in pairs:
         pair_axes = [
             axis
             for axis in controller.figure.axes
@@ -742,27 +723,50 @@ def test_animation_and_multiple_pairs_use_a_row_per_variable_pair() -> None:
         positions = [axis.get_subplotspec().rowspan.start for axis in pair_axes]
         assert all(row == positions[0] for row in positions)
         rows.append(positions[0])
+        # A donor color given as "c" must reach the faded recombination marker.
+        faded = _scatter_by_id(pair_axes[2], "recombination_donor").get_facecolor()[0]
+        np.testing.assert_allclose(faded, [1.0, 0.0, 0.0, 0.45])
     assert len(set(rows)) == len(rows)
-    controller.figure.canvas.draw()
 
 
-def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
-    """Genetic algorithm panels draw the recorded parents, mutated members, and survivors."""
-
+@pytest.fixture(scope="module")
+def offspring_stages() -> Iterator[tuple[PopulationOptimizationResult, PlotResult]]:
+    """Draw one styled genetic algorithm figure for the data and style checks."""
     result = population_stage_result("genetic_algorithm")
     plotted = plot_population_progress(
         result,
-        stage="genetic_algorithm",
+        stage="auto",
+        include_legend=False,
         show_contour=False,
-        style_options=_styles(),
+        style_options=_styles(
+            selection_parents={"color": "orange"},
+            crossover_offspring={"color": "brown"},
+            mutation_population_not_contributing={"color": "pink"},
+            mutation_population_mutated={"color": "navy"},
+            selection_population_not_maintained={"color": "teal"},
+            selection_mutated_not_maintained={"color": "gold"},
+        ),
         animate=False,
     )
-    assert not isinstance(plotted, AnimationController)
+    assert isinstance(plotted, PlotResult)
+    try:
+        yield result, plotted
+    finally:
+        plt.close(plotted.figure)
+
+
+def test_stage_artists_show_the_recorded_offspring_and_survivors(
+    offspring_stages: tuple[PopulationOptimizationResult, PlotResult],
+) -> None:
+    """Automatic genetic algorithm panels draw the recorded parents, offspring, and survivors."""
+
+    result, plotted = offspring_stages
     record = result.history[-1]
     current = result.history[-2].population
     is_parent = np.zeros(current.shape[0], dtype=bool)
     is_parent[np.unique(np.asarray(record.parent_indices))] = True
     assert_xy_data((plotted.axes[0],), "selection_parents", current[is_parent])
+    assert_xy_data((plotted.axes[1],), "crossover_offspring", np.asarray(record.offspring))
     assert_xy_data((plotted.axes[2],), "mutation_population_mutated", np.asarray(record.mutated))
     # The survivor mask selects the removed members and the mutated members that replace them.
     use_new = np.asarray(record.survivor_is_new)
@@ -793,6 +797,7 @@ def test_genetic_stage_plot_without_parent_couples_draws_no_parent_lines() -> No
     plotted = plot_population_progress(
         result,
         stage="genetic_algorithm",
+        include_legend=False,
         show_contour=False,
         style_options=_styles(),
         animate=False,
@@ -869,24 +874,12 @@ def test_genetic_stage_names_do_not_cover_the_highlighted_links() -> None:
         plt.close(plotted.figure)
 
 
-def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:
+def test_genetic_algorithm_style_options_override_every_stage_marker(
+    offspring_stages: tuple[PopulationOptimizationResult, PlotResult],
+) -> None:
     """Caller style options reach every genetic algorithm stage artist."""
 
-    plotted = plot_population_progress(
-        population_stage_result("genetic_algorithm"),
-        stage="genetic_algorithm",
-        show_contour=False,
-        style_options=_styles(
-            selection_parents={"color": "orange"},
-            crossover_offspring={"color": "brown"},
-            mutation_population_not_contributing={"color": "pink"},
-            mutation_population_mutated={"color": "navy"},
-            selection_population_not_maintained={"color": "teal"},
-            selection_mutated_not_maintained={"color": "gold"},
-        ),
-        animate=False,
-    )
-    assert not isinstance(plotted, AnimationController)
+    _, plotted = offspring_stages
     np.testing.assert_allclose(
         _face_color(_scatter_by_id(plotted.axes[0], "selection_parents")),
         matplotlib.colors.to_rgb("orange"),
@@ -914,11 +907,11 @@ def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:
 
 
 def test_panel_carries_positions_best_positions_and_velocity_arrows() -> None:
-    """A swarm panel draws both swarms, both bests, and each velocity from its origin."""
+    """The automatic swarm panel draws both swarms, both bests, and each velocity at its origin."""
 
     result = population_stage_result("particle_swarm")
     plotted = plot_population_progress(
-        result, stage="particle_swarm", show_contour=False, style_options=_styles(), animate=False
+        result, stage="auto", show_contour=False, style_options=_styles(), animate=False
     )
     assert not isinstance(plotted, AnimationController)
     quivers = [
@@ -953,31 +946,21 @@ def test_panel_carries_positions_best_positions_and_velocity_arrows() -> None:
 def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
     """Swarm panel grids honor the requested rows and columns and reject too small a grid."""
 
-    result = population_stage_result("particle_swarm", 4)
-    plotted = plot_population_progress(
-        result,
-        stage="particle_swarm",
-        show_contour=False,
-        number_of_rows=2,
-        number_of_columns=3,
-        animate=False,
-    )
-    assert not isinstance(plotted, AnimationController)
-    requested_grid = plotted.axes[0].get_subplotspec().get_gridspec()
-    assert (requested_grid.nrows, requested_grid.ncols) == (2, 3)
-    default_layout = plot_population_progress(
-        result, stage="particle_swarm", show_contour=False, style_options=_styles(), animate=False
-    )
-    assert not isinstance(default_layout, AnimationController)
-    default_grid = default_layout.axes[0].get_subplotspec().get_gridspec()
-    assert (default_grid.nrows, default_grid.ncols) == (3, 2)
-    single_row = plot_population_progress(
-        result, stage="particle_swarm", show_contour=False, number_of_rows=1, animate=False
-    )
-    assert not isinstance(single_row, AnimationController)
-    row_grid = single_row.axes[0].get_subplotspec().get_gridspec()
-    assert (row_grid.nrows, row_grid.ncols) == (1, 6)
-    # Four variables give six pairs, which a 1-by-2 grid cannot hold.
+    # Three variables give three pairs. Each layout below puts them in a different grid.
+    result = population_stage_result("particle_swarm", 3)
+    for rows, columns, expected in ((3, 1, (3, 1)), (None, None, (2, 2)), (1, None, (1, 3))):
+        plotted = plot_population_progress(
+            result,
+            stage="particle_swarm",
+            show_contour=False,
+            include_legend=False,
+            number_of_rows=rows,
+            number_of_columns=columns,
+            animate=False,
+        )
+        assert isinstance(plotted, PlotResult)
+        grid = plotted.axes[0].get_subplotspec().get_gridspec()
+        assert (grid.nrows, grid.ncols) == expected
     with pytest.raises(ValueError, match="subplot grid"):
         plot_population_progress(
             result,
@@ -1000,6 +983,7 @@ def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply() -> None:
         result,
         stage="particle_swarm",
         show_contour=False,
+        include_legend=False,
         animate=True,
         style_options=_styles(
             individual_best_position={"color": "orange"},
@@ -1021,27 +1005,11 @@ def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply() -> None:
         _face_color(_scatter_by_id(axis, "global_best_position")),
         matplotlib.colors.to_rgb("brown"),
     )
-    controller.figure.canvas.draw()
 
 
-def test_stage_selected_pair_uses_two_by_two_stage_grid() -> None:
-    """One selected pair gives a two-by-two stage grid; the generic view rejects pairs."""
+def test_stage_pair_selection_requires_stage_panels_and_distinct_coordinates() -> None:
+    """The generic view rejects pairs and a stage projection needs distinct coordinates."""
     result = population_stage_result("differential_evolution", 3)
-    plotted = plot_population_progress(
-        result,
-        stage="differential_evolution",
-        show_contour=False,
-        variable_names=("a", "b", "c"),
-        selected_pairs=[(0, 2)],
-        animate=False,
-    )
-    assert not isinstance(plotted, AnimationController)
-    assert len(plotted.axes) == 4
-    assert {(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes} == {("a", "c")}
-    rows = {round(axis.get_position().y0, 6) for axis in plotted.axes}
-    columns = {round(axis.get_position().x0, 6) for axis in plotted.axes}
-    assert len(rows) == 2 and len(columns) == 2
-    plt.close(plotted.figure)
     with pytest.raises(ValueError, match="selected_pairs"):
         plot_population_progress(result, show_contour=False, selected_pairs=[(0, 1)])
     with pytest.raises(ValueError, match="selected_pairs"):

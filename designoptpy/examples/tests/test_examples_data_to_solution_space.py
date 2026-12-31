@@ -26,6 +26,8 @@ from examples.surrogate_models.data_to_model_to_solution_space import (
 def test_saved_workbook_run_holds_figures_records_and_a_validated_box(tmp_path: Path) -> None:
     """A saved box-branch run fits the packaged data and saves its figures and records."""
     result = run(
+        # Two folds exercise held-out predictions and draw one panel per fold.
+        cross_validation_folds=2,
         iterations_per_phase=2,
         samples_per_iteration=40,
         validation_samples=500,

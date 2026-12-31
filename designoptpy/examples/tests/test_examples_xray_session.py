@@ -78,7 +78,7 @@ def test_export_run_raises_the_model_error_instead_of_returning(
 
     monkeypatch.setattr(example, "_car_crash_5d_evaluator", failing_model)
     with pytest.raises(RuntimeError, match="controlled car-crash failure"):
-        example.run(results_folder=tmp_path, show_figures=False)
+        example.run(number_samples_per_plot=10, results_folder=tmp_path, show_figures=False)
     # The run folder keeps its console record and workbook copy to explain the failure.
     (run_folder,) = (tmp_path / "xray_session").iterdir()
     assert list(run_folder.glob("XRay-*")) == []
@@ -86,7 +86,12 @@ def test_export_run_raises_the_model_error_instead_of_returning(
 
 def test_export_run_returns_a_folder_with_the_evaluated_projections(tmp_path: Path) -> None:
     """A recorded run exports into its run folder, and the archive keeps the session rows."""
-    result = example.run(rng=np.random.default_rng(1), results_folder=tmp_path, show_figures=False)
+    result = example.run(
+        rng=np.random.default_rng(1),
+        number_samples_per_plot=10,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
     (run_folder,) = (tmp_path / "xray_session").iterdir()
     assert result.saved_directory is not None
     assert result.saved_directory.parent == run_folder
@@ -107,9 +112,15 @@ def test_export_run_returns_a_folder_with_the_evaluated_projections(tmp_path: Pa
 
 def test_output_choices_give_the_same_projection_samples() -> None:
     """Direct and controller runs with the same seed draw the same projection samples."""
-    direct = example.run(rng=7, results_folder=None, show_figures=False)
+    direct = example.run(rng=7, number_samples_per_plot=10, results_folder=None, show_figures=False)
     # Keeping the figures without showing them takes the controller path.
-    kept = example.run(rng=7, results_folder=None, show_figures=False, keep_figures=True)
+    kept = example.run(
+        rng=7,
+        number_samples_per_plot=10,
+        results_folder=None,
+        show_figures=False,
+        keep_figures=True,
+    )
     try:
         assert kept.controller is not None
         assert len(kept.session.projections) == len(direct.session.projections)

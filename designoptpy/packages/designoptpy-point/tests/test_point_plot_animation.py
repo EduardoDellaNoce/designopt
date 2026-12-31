@@ -52,7 +52,7 @@ def test_requested_fps_controls_gif_frame_duration(
             3,
             update,
             animation_options=AnimationOptions(
-                frames_per_second=fps, slider=SliderOptions(enabled=False)
+                frames_per_second=fps, slider=SliderOptions(enabled=False), dpi=40
             ),
         )
         controller.set_frame(1)
@@ -85,7 +85,7 @@ def test_failed_animation_preserves_existing_destination(tmp_path: Path) -> None
             figure,
             3,
             update,
-            animation_options=AnimationOptions(slider=SliderOptions(enabled=False)),
+            animation_options=AnimationOptions(slider=SliderOptions(enabled=False), dpi=40),
         )
         controller.set_frame(0)
         output = tmp_path / "preserved.gif"
@@ -112,7 +112,7 @@ def test_animation_drawing_and_saving_preserve_selected_frame(tmp_path: Path) ->
         return (line,)
 
     controller = plot_create_gif_video_slider(
-        figure, 3, update, animation_options=AnimationOptions(frames_per_second=2.0)
+        figure, 3, update, animation_options=AnimationOptions(frames_per_second=2.0, dpi=40)
     )
     figure.canvas.draw()
     assert controller.current_frame == 2
@@ -138,7 +138,10 @@ def test_animation_controller_scrubs_and_exports_individual_frames() -> None:
 
     with TemporaryDirectory() as folder:
         controller = plot_create_gif_video_slider(
-            figure, 3, update, animation_options=AnimationOptions(individual_frames_path=folder)
+            figure,
+            3,
+            update,
+            animation_options=AnimationOptions(individual_frames_path=folder, dpi=40),
         )
         controller.set_frame(2)
         assert controller.current_frame == 2
@@ -158,7 +161,6 @@ def test_animation_controller_scrubs_and_exports_individual_frames() -> None:
                 pixels.append(np.array(image))
         # Frame k plots points 0 through k, so the first and last stills differ.
         assert not np.array_equal(pixels[0], pixels[-1])
-        controller.figure.canvas.draw()
 
 
 def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
@@ -228,6 +230,7 @@ def test_pause_between_frames_paces_only_interactive_steps(
             frames_per_second=4.0,
             pause_between_frames=True,
             individual_frames_path=frames_folder,
+            dpi=40,
         ),
     )
     assert len(list(frames_folder.glob("frame_*.png"))) == 3

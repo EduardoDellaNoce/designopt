@@ -1238,13 +1238,17 @@ def test_certificate_core_prunes_the_other_supersets_of_an_empty_pair() -> None:
         optimize_component_product_family_exhaustive(
             lambda design, assignment: float(np.sum((design - 0.5) ** 2)),
             regions,
+            optimizer=midpoint_optimizer,
             common_design=CommonDesignOptions(
-                check_existing_samples=False, store_certificate_core=flag
+                check_existing_samples=False,
+                check_score_optimization=False,
+                store_certificate_core=flag,
             ),
         )
         for flag in (False, True)
     ]
     default, core = results
+    assert any(np.isfinite(entry.optimization.cost) for entry in default.candidates)
     assert [entry.optimization.cost for entry in core.candidates] == [
         entry.optimization.cost for entry in default.candidates
     ]

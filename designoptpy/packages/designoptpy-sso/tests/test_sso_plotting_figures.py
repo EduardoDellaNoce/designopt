@@ -663,10 +663,11 @@ def test_membership_batch_size_splits_the_grid_queries(
     np.testing.assert_allclose(line.get_xdata(), [0.0, 1.0], atol=1e-12)
 
 
-def _assert_saved_figures(folder: Path, formats: tuple[str, ...] = ("png",)) -> None:
-    """Assert that the folder holds each requested format and only readable PNG and SVG images."""
+def _assert_saved_figures(folder: Path, formats: tuple[str, ...], count: int) -> None:
+    """Require one readable image per figure in each requested format."""
     files = tuple(folder.iterdir())
-    assert set(formats) <= {path.suffix.lstrip(".") for path in files}
+    for extension in formats:
+        assert sum(path.suffix == f".{extension}" for path in files) == count
     for path in files:
         if path.suffix == ".png":
             pixels = imread(path)
@@ -796,9 +797,18 @@ def _assert_series(
         )
 
 
-def test_box_metric_series_are_rendered() -> None:
-    """Core box metric fields each draw data with their original values."""
+@pytest.fixture(scope="module")
+def box_figures() -> tuple[Figure, ...]:
+    """Keep the default views for read-only checks without registering them in pyplot."""
     figures = plot_box_metrics(_box_metrics())
+    for figure in figures:
+        plt.close(figure)
+    return figures
+
+
+def test_box_metric_series_are_rendered(box_figures: tuple[Figure, ...]) -> None:
+    """Core box metric fields each draw data with their original values."""
+    figures = box_figures
     assert figures
     _assert_series(figures, [1.2, 1.7])
     _assert_series(figures, [1.0, 1.6])
@@ -808,11 +818,15 @@ def test_box_metric_series_are_rendered() -> None:
         assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
 
 
-def test_metric_fraction_axes_write_whole_ticks_without_decimals() -> None:
+def test_metric_fraction_axes_write_whole_ticks_without_decimals(
+    box_figures: tuple[Figure, ...],
+) -> None:
     """The sample-purity axis reads "0, 0.5, 1", not "0.0, 0.5, 1.0" (#36)."""
-    figures = plot_box_metrics(_box_metrics())
     purity_axes = [
-        axis for figure in figures for axis in figure.axes if axis.get_ylabel() == "sample purity"
+        axis
+        for figure in box_figures
+        for axis in figure.axes
+        if axis.get_ylabel() == "sample purity"
     ]
     assert purity_axes
     for axis in purity_axes:
@@ -822,27 +836,21 @@ def test_metric_fraction_axes_write_whole_ticks_without_decimals() -> None:
         assert [label.replace(r"\mathdefault", "") for label in labels] == expected
 
 
-def test_sample_count_view_derives_no_missing_good_sample_series() -> None:
+def test_sample_count_view_derives_no_missing_good_sample_series(
+    box_figures: tuple[Figure, ...],
+) -> None:
     """The sample-count view does not derive acceptable-and-useful counts from purity."""
-    figures = plot_box_metrics(_box_metrics())
     labels = {
-        text.get_text() for figure in figures for legend in figure.legends for text in legend.texts
+        text.get_text()
+        for figure in box_figures
+        for legend in figure.legends
+        for text in legend.texts
     }
     # Purity 0.5 and 0.8 of 10 samples gives 5 and 8 acceptable samples, which is not the
     # acceptable-and-useful count, so the view must not derive that count from the purity.
     assert "samples evaluated" in labels
     assert "good samples" not in labels
     assert "acceptable and useful samples" not in labels
-
-
-def test_optional_box_metric_series_are_rendered(tmp_path: Path) -> None:
-    """Optional box interval, count, and timing series are drawn and saved."""
-    figures = plot_box_metrics(_full_box_metrics(), save_folder=tmp_path)
-    _assert_saved_figures(tmp_path)
-    assert figures
-    _assert_series(figures, [0.4, 0.6])
-    _assert_series(figures, [6.0, 9.0])
-    _assert_series(figures, [0.01, 0.02])
 
 
 def test_single_column_metric_views_are_one_column_wide() -> None:
@@ -863,8 +871,8 @@ def test_single_column_metric_views_are_one_column_wide() -> None:
         plot_box_metrics(_box_metrics(), column="double")  # type: ignore[arg-type]
 
 
-def test_growth_view_draws_the_target_purity_of_the_run() -> None:
-    """The purity panel draws the run's target and rejects a different caller target."""
+def test_box_views_use_the_runs_target_purity_and_normalized_bounds() -> None:
+    """The plots use the run's target and saved bounds in design-space coordinates."""
     result = optimize_box(
         BatchEvaluator(),
         np.zeros(2),
@@ -875,45 +883,23 @@ def test_growth_view_draws_the_target_purity_of_the_run() -> None:
             maximum_exploration_iterations=2,
             maximum_consolidation_iterations=1,
             target_accepted_fraction=0.65,
-        ),
-        rng=0,
-    )
-    figures = plot_box_metrics(result)
-    try:
-        targets = [
-            float(np.asarray(collection.get_segments())[0][0, 1])
-            for figure in figures
-            for axis in figure.axes
-            for collection in axis.collections
-            if str(collection.get_label()).startswith("target purity")
-        ]
-        assert targets == [pytest.approx(0.65, abs=1e-12)]
-    finally:
-        for figure in figures:
-            plt.close(figure)
-    # The run adapted its growth rate toward 0.65, so a drawn 0.8 would misrepresent the run.
-    with pytest.raises(ValueError, match="differs from the target of the run"):
-        plot_box_metrics(result, target_accepted_fraction=0.8)
-
-
-def test_box_bounds_view_draws_saved_boxes_as_design_space_positions() -> None:
-    """Saved candidate boxes are drawn as normalized positions in the design space."""
-    design_space = Box(np.full(2, -2.0), np.full(2, 2.0))
-    result = optimize_box(
-        BatchEvaluator(),
-        np.zeros(2),
-        design_space,
-        options=BoxSsoOptions(
-            number_samples=20,
-            maximum_iterations=3,
-            maximum_exploration_iterations=2,
-            maximum_consolidation_iterations=1,
             save_candidate_box_before_trim=True,
             save_candidate_box_after_trim=True,
         ),
         rng=0,
     )
     figures = plot_box_metrics(result)
+    targets = [
+        float(np.asarray(collection.get_segments())[0][0, 1])
+        for figure in figures
+        for axis in figure.axes
+        for collection in axis.collections
+        if str(collection.get_label()).startswith("target purity")
+    ]
+    assert targets == [pytest.approx(0.65, abs=1e-12)]
+    # The run adapted its growth rate toward 0.65, so a drawn 0.8 would misrepresent the run.
+    with pytest.raises(ValueError, match="differs from the target of the run"):
+        plot_box_metrics(result, target_accepted_fraction=0.8)
     for record_box in ("box_before_trim", "box_after_trim"):
         boxes = [getattr(record, record_box) for record in result.iterations]
         for variable in range(2):
@@ -922,60 +908,67 @@ def test_box_bounds_view_draws_saved_boxes_as_design_space_positions() -> None:
                 _assert_series(figures, positions)
 
 
-def test_save_options_write_each_requested_image_format(tmp_path: Path) -> None:
-    """The ``formats`` save option writes readable PNG and SVG images."""
-    plot_box_metrics(_box_metrics(), save_folder=tmp_path, save_options={"formats": ("png", "svg")})
-    _assert_saved_figures(tmp_path, ("png", "svg"))
-
-
 @pytest.mark.parametrize(
-    ("plotter", "metrics"),
-    [(plot_box_metrics, _box_metrics), (plot_component_metrics, _component_metrics)],
+    ("plotter", "metrics", "formats", "series"),
+    [
+        (plot_box_metrics, _full_box_metrics, ("png", "svg"), ([0.4, 0.6], [0.01, 0.02])),
+        (plot_component_metrics, _full_component_metrics, ("png",), ([0.3, 0.4], [0.02, 0.03])),
+    ],
+    ids=["box", "component"],
 )
-def test_close_after_saving_closes_only_the_created_figures(
+def test_optional_metrics_are_drawn_saved_and_closed(
     tmp_path: Path,
     plotter: Callable[..., tuple[Figure, ...]],
     metrics: Callable[[], BoxRunMetrics],
+    formats: tuple[str, ...],
+    series: tuple[list[float], ...],
 ) -> None:
-    """``close_after_saving`` closes only the created figures after saving readable images."""
+    """Each export draws optional series and closes only its figures after saving all formats."""
     caller, axis = plt.subplots()
     axis.plot([0, 1], [2, 3])
     figures = plotter(
-        metrics(), save_folder=tmp_path, close_after_saving=True, save_options={"dpi": 50}
+        metrics(),
+        save_folder=tmp_path,
+        close_after_saving=True,
+        save_options={"formats": formats, "dpi": 50, "pickle_file": False},
     )
-    _assert_saved_figures(tmp_path)
     assert figures
+    _assert_saved_figures(tmp_path, formats, len(figures))
+    for extension in formats:
+        assert (tmp_path / f"TotalMeasure.{extension}").is_file()
+    for values in series:
+        _assert_series(figures, values)
+    _assert_series(figures, [6.0, 9.0])
     assert all(not plt.fignum_exists(figure.number) for figure in figures)
     assert plt.fignum_exists(caller.number)
     np.testing.assert_allclose(axis.lines[0].get_ydata(), [2, 3], atol=1e-12)
 
 
-def test_figure_formatter_is_applied_to_every_figure() -> None:
-    """The figure formatter is applied to every returned metric figure."""
+def test_metric_plots_apply_the_figure_formatter_and_line_options() -> None:
+    """Each metric plot respects caller-supplied figure and line styles."""
 
     def formatter(figure: Figure) -> None:
         """Set an observable face color on the figure."""
         figure.set_facecolor("#13579b")
 
-    figures = plot_box_metrics(_box_metrics(), figure_formatter=formatter)
+    figures = plot_box_metrics(
+        _box_metrics(), figure_formatter=formatter, line_options={"linewidth": 3.0}
+    )
     assert figures
     for figure in figures:
         np.testing.assert_allclose(
             figure.get_facecolor(), [19 / 255, 87 / 255, 155 / 255, 1], atol=1e-12
         )
-
-
-def test_line_options_reach_the_plotted_series() -> None:
-    """``line_options`` styles every plotted core metric series."""
-    figures = plot_box_metrics(_box_metrics(), line_options={"linewidth": 3.0})
     _assert_series(figures, [1.2, 1.7], linewidth=3.0)
     _assert_series(figures, [1.0, 1.6], linewidth=3.0)
     _assert_series(figures, [0.5, 0.8], linewidth=3.0)
 
 
-def test_total_measure_view_plots_before_and_after_trimming() -> None:
+def test_total_measure_view_plots_before_and_after_trimming(
+    box_figures: tuple[Figure, ...],
+) -> None:
     """The measure view draws both trim stages and the start of consolidation."""
-    figures = plot_box_metrics(_box_metrics())
+    figures = box_figures
     plotted = [
         (np.asarray(line.get_xdata(), dtype=float), np.asarray(line.get_ydata(), dtype=float))
         for figure in figures
@@ -1004,14 +997,17 @@ def test_total_measure_view_plots_before_and_after_trimming() -> None:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"measure_after_trim": np.array([1.0, np.nan])},
-        {"measure_before_trim": np.array([1.0, 1.0]), "measure_after_trim": np.array([1.0, 1.0])},
         {
+            "measure_after_trim": np.array([1.0, np.nan]),
+            "time_elapsed_grow": np.array([np.nan, np.nan]),
+        },
+        {
+            "measure_before_trim": np.array([1.0, 1.0]),
+            "measure_after_trim": np.array([1.0, 1.0]),
             "time_elapsed_grow": np.zeros(2),
             "time_elapsed_trim": np.zeros(2),
             "time_elapsed_iteration": np.zeros(2),
         },
-        {"time_elapsed_grow": np.array([np.nan, np.nan])},
         {"measure_after_trim": np.array([1.0, np.inf]), "cumulative_time": np.array([0.1, np.inf])},
         {
             "cumulative_time": np.array([np.inf, 0.2]),
@@ -1021,10 +1017,8 @@ def test_total_measure_view_plots_before_and_after_trimming() -> None:
         },
     ],
     ids=[
-        "unavailable-final-measure",
-        "unchanged-measure",
-        "zero-run-time",
-        "stage-that-never-ran",
+        "unavailable-final-measure-and-stage",
+        "unchanged-measure-and-zero-run-time",
         "infinite-history",
         "infinite-cumulative-time-only",
     ],
@@ -1133,11 +1127,12 @@ def _nine_stage_timing_metrics() -> BoxRunMetrics:
     )
 
 
-def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_plot_height() -> None:
-    """A full-width timing view with nine stage entries keeps its y label and plot height."""
+def test_full_width_timing_views_keep_their_height_labels_and_aligned_legends() -> None:
+    """Nine stages leave room for the timing axes and align the multi-row legend."""
+    figures = plot_box_metrics(_nine_stage_timing_metrics())
     (figure,) = [
         figure
-        for figure in plot_box_metrics(_nine_stage_timing_metrics())
+        for figure in figures
         if figure.axes and figure.axes[0].get_ylabel().startswith("cumulative run time")
     ]
     (key,) = [
@@ -1155,6 +1150,22 @@ def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_pl
     # leave the axes at least the plot height of 1.92 inches.
     plot_height = figure.axes[0].get_position().height * figure.get_figheight()
     assert plot_height >= 1.92 - 0.01
+
+    (per_iteration,) = [
+        view
+        for view in figures
+        if view.axes and view.axes[0].get_ylabel().startswith("time per iteration")
+    ]
+    rows = _timing_legend_rows(per_iteration)
+    assert len(rows) >= 2
+    # Each row starts at the same left edge and uses a fixed gap between entries.
+    starts = [row[0].x0 for row in rows]
+    assert max(starts) - min(starts) < 0.5
+    spaces = [right.x0 - left.x1 for row in rows for left, right in pairwise(row)]
+    assert spaces and max(spaces) - min(spaces) < 0.5
+    assert all(
+        per_iteration.bbox.x0 <= row[0].x0 and row[-1].x1 <= per_iteration.bbox.x1 for row in rows
+    )
 
 
 def _timing_legend_rows(figure: Figure) -> list[list[Bbox]]:
@@ -1175,24 +1186,6 @@ def _timing_legend_rows(figure: Figure) -> list[list[Bbox]]:
             rows.append([extent])
     # Texts of one row share a baseline, but a text with a deeper descent starts lower.
     return [sorted(row, key=lambda box: box.x0) for row in rows]
-
-
-def test_full_width_timing_legend_rows_start_at_one_left_edge() -> None:
-    """A full-width timing legend fills rows that start at one left edge inside the canvas."""
-    (figure,) = [
-        figure
-        for figure in plot_box_metrics(_nine_stage_timing_metrics())
-        if figure.axes and figure.axes[0].get_ylabel().startswith("time per iteration")
-    ]
-    rows = _timing_legend_rows(figure)
-    assert len(rows) >= 2
-    # Every row starts with a key of one length, so the first texts start at one x position.
-    starts = [row[0].x0 for row in rows]
-    assert max(starts) - min(starts) < 0.5
-    # Entries follow each other with one gap and one key length, not in aligned columns.
-    spaces = [right.x0 - left.x1 for row in rows for left, right in pairwise(row)]
-    assert spaces and max(spaces) - min(spaces) < 0.5
-    assert all(figure.bbox.x0 <= row[0].x0 and row[-1].x1 <= figure.bbox.x1 for row in rows)
 
 
 def test_timing_legend_without_private_legend_boxes_keeps_plain_columns_and_warns_once(
@@ -1356,13 +1349,17 @@ def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -
     assert "last iteration $V = 1.6$" in texts
 
 
-def test_returned_measure_caption_states_only_supported_equality() -> None:
+def test_returned_measure_caption_states_only_supported_equality(
+    box_figures: tuple[Figure, ...],
+) -> None:
     """Unequal measures with equal rounding keep their digits; a missing one is not stated."""
     # 1.6 is the last measure after trimming. 1.6004 rounds to 1.60 at three digits.
     titles = {}
     labels = {}
-    for final_measure in (1.6004, None):
-        figures = plot_box_metrics(replace(_box_metrics(), final_measure=final_measure))
+    for final_measure, figures in (
+        (1.6004, plot_box_metrics(replace(_box_metrics(), final_measure=1.6004))),
+        (None, box_figures),
+    ):
         titles[final_measure] = " ".join(
             axis.get_title(loc="right") for figure in figures for axis in figure.axes
         )
@@ -1400,38 +1397,20 @@ def test_four_digit_values_are_written_without_e_notation() -> None:
     assert "total run time, 1230 min" in line_labels
 
 
-def test_enlarged_component_markers_follow_caller_marker_options() -> None:
-    """Enlarged markers of coincident components follow the caller marker and opacity."""
-    # Both components start at 0.6 before and 0.5 after trimming, so their markers coincide.
-    figures = plot_component_metrics(
-        _component_metrics(), line_options={"marker": "D", "alpha": 0.5}
-    )
-    lines = [
+@pytest.mark.parametrize("options", [{"marker": "None"}, {"visible": False}])
+def test_hidden_component_markers_are_not_enlarged(options: dict[str, str | bool]) -> None:
+    """A hidden line or disabled marker cannot produce a visible enlarged marker."""
+    figures = plot_component_metrics(_component_metrics(), line_options=options)
+    assert not [
         line
         for figure in figures
         for axis in figure.axes
         if any(line.get_label() == "component 1" for line in axis.lines)
         for line in axis.lines
-        if line.get_marker() not in ("None", "")
+        if line.get_visible()
+        and line.get_marker() not in ("None", "")
+        and line.get_markevery() != []
     ]
-    assert any(line.get_label() == "_nolegend_" for line in lines)
-    assert {(line.get_marker(), line.get_alpha()) for line in lines} == {("D", 0.5)}
-    # A caller that turns the markers off, selects none, or hides the lines gets no visible
-    # marker, also none enlarged.
-    for options in ({"marker": "None"}, {"markevery": []}, {"visible": False}):
-        hidden = plot_component_metrics(_component_metrics(), line_options=options)
-        assert not [
-            line
-            for figure in hidden
-            for axis in figure.axes
-            if any(line.get_label() == "component 1" for line in axis.lines)
-            for line in axis.lines
-            if line.get_visible()
-            and line.get_marker() not in ("None", "")
-            and line.get_markevery() != []
-        ], options
-        for figure in hidden:
-            plt.close(figure)
 
 
 def _matplotlib_marker_rows(markevery: MarkEveryType, count: int) -> set[int]:
@@ -1464,6 +1443,15 @@ def _matplotlib_marker_rows(markevery: MarkEveryType, count: int) -> set[int]:
 @pytest.mark.parametrize(
     "markevery", [(1, -1), (-1, 1), -2, [-1], slice(None, None, -1), [True, False], [], 1]
 )
+def test_marker_selection_matches_matplotlib(markevery: MarkEveryType) -> None:
+    """Negative indices, masks, and strides select the same rows that Matplotlib draws."""
+    line = Line2D([0, 1], [0, 0], marker="o", markevery=markevery)
+    selected = plotting_module._marker_selection(line, 2)
+    assert selected is not None
+    assert set(np.flatnonzero(selected)) == _matplotlib_marker_rows(markevery, 2)
+
+
+@pytest.mark.parametrize("markevery", [(1, -1), [-1], []])
 def test_enlarged_component_markers_keep_the_caller_marker_selection(
     markevery: MarkEveryType,
 ) -> None:
@@ -1471,12 +1459,21 @@ def test_enlarged_component_markers_keep_the_caller_marker_selection(
     # Both components start at 0.6 before and 0.5 after trimming, so their markers coincide
     # at iteration 1.
     selected = _matplotlib_marker_rows(markevery, 2)
-    figures = plot_component_metrics(_component_metrics(), line_options={"markevery": markevery})
+    figures = plot_component_metrics(
+        _component_metrics(), line_options={"markevery": markevery, "marker": "D", "alpha": 0.5}
+    )
+    checked = 0
     for figure in figures:
         for axis in figure.axes:
             for line in axis.lines:
                 if line.get_label() != "component 1":
                     continue
+                checked += 1
+                assert all(
+                    (other.get_marker(), other.get_alpha()) == ("D", 0.5)
+                    for other in axis.lines
+                    if other.get_marker() not in ("None", "")
+                )
                 steps = list(np.asarray(line.get_xdata()))
                 drawn = _matplotlib_marker_rows(line.get_markevery(), len(steps))
                 nested = [
@@ -1491,6 +1488,7 @@ def test_enlarged_component_markers_keep_the_caller_marker_selection(
                 assert drawn == selected
                 assert bool(nested) == (0 in selected)
         plt.close(figure)
+    assert checked
 
 
 def test_enlarged_component_markers_keep_clear_of_neighbor_markers() -> None:
@@ -1515,6 +1513,10 @@ def test_enlarged_component_markers_keep_clear_of_neighbor_markers() -> None:
     figures = plot_component_metrics(metrics)
     checked = 0
     for figure in figures:
+        if not any(
+            line.get_label() == "component 1" for axis in figure.axes for line in axis.lines
+        ):
+            continue
         figure.canvas.draw()
         scale = figure.dpi / 72.0
         for axis in figure.axes:
@@ -1554,16 +1556,6 @@ def test_component_metric_series_are_rendered() -> None:
         assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
 
 
-def test_optional_component_metric_series_are_rendered(tmp_path: Path) -> None:
-    """Optional normalized component, count, and timing series are drawn and saved."""
-    figures = plot_component_metrics(_full_component_metrics(), save_folder=tmp_path)
-    _assert_saved_figures(tmp_path)
-    assert figures
-    _assert_series(figures, [0.3, 0.4])
-    _assert_series(figures, [6.0, 9.0])
-    _assert_series(figures, [0.02, 0.03])
-
-
 def _two_iteration_metrics(
     record: type[BoxRunMetrics] | type[ComponentRunMetrics],
 ) -> BoxRunMetrics:
@@ -1581,11 +1573,17 @@ def _two_iteration_metrics(
     )
 
 
+# Both plotters share the formatter and exporter. Exercise each failure point once there.
 @pytest.mark.parametrize(
-    "plotter,record",
-    [(plot_box_metrics, BoxRunMetrics), (plot_component_metrics, ComponentRunMetrics)],
+    "plotter,record,stage",
+    [
+        (plot_box_metrics, BoxRunMetrics, "render"),
+        (plot_component_metrics, ComponentRunMetrics, "render"),
+        (plot_box_metrics, BoxRunMetrics, "format_first"),
+        (plot_component_metrics, ComponentRunMetrics, "format_later"),
+        (plot_box_metrics, BoxRunMetrics, "save"),
+    ],
 )
-@pytest.mark.parametrize("stage", ["render", "format_first", "format_later", "save"])
 def test_metric_failure_closes_owned_suite_only(
     tmp_path: Path,
     plotter: Callable[..., tuple[Figure, ...]],

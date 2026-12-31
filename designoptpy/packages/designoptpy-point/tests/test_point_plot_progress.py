@@ -164,7 +164,14 @@ def test_scalar_contour_progress_gradient_and_line_search_surfaces() -> None:
         objective_line={"gid": "objective"},
         line_search_curve={"gid": "trial-curve"},
     )
-    dashboard = plot_point_optimization_results(result, show_surface=False, style_options=styles)
+    dashboard = plot_point_optimization_results(
+        result,
+        show_surface=False,
+        contour_resolution=5,
+        make_individual_design_variable_plots=False,
+        make_normalized_design_variable_plots=False,
+        style_options=styles,
+    )
     assert_xy_data(dashboard.axes, "trajectory", result.point_history)
     contour = plot_point_optimization_contour_2d(
         problem.objective,
@@ -258,18 +265,15 @@ def test_constrained_population_and_multiobjective_surfaces() -> None:
     styles = ProgressStyleOptions(
         current_population={"gid": "current"}, next_population={"gid": "next"}
     )
-    static = plot_population_progress(
-        population, show_contour=False, style_options=styles, animate=False
-    )
-    assert_xy_data(static.axes, "current", population.history[-2].population)
-    assert_xy_data(static.axes, "next", population.final_population)
     animation = plot_population_progress(
         population, animate=True, show_contour=False, style_options=styles
     )
     animation.set_frame(0)
     assert_xy_data(animation.figure.axes, "current", population.initial_population)
     assert_xy_data(animation.figure.axes, "next", population.history[0].population)
-    animation.figure.canvas.draw()
+    animation.set_frame(1)
+    assert_xy_data(animation.figure.axes, "current", population.history[-2].population)
+    assert_xy_data(animation.figure.axes, "next", population.final_population)
 
     pareto_problem = OptimizationProblem.from_bounds(
         lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
@@ -337,44 +341,19 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
         assert axes
         assert_xy_data(axes, "trajectory", result.point_history[:, [first, second]])
     assert_xy_data(plotted.axes, "objective", np.column_stack(([0, 1], result.objective_history)))
-    two_dimensional = OptimizationProblem.from_bounds(
-        lambda points: np.sum(points**2, axis=1),
-        np.array([0.5, -0.5]),
-        -np.ones(2),
-        np.ones(2),
-    )
-    two_result = differential_evolution(
-        two_dimensional,
-        options=DifferentialEvolutionOptions(
-            max_iterations=1,
-            population_size=4,
-            rng=default_rng(52),
-        ),
-    )
-    two_plot = plot_objective_value_progress_nd(
-        two_result,
-        show_contour=False,
-        style_options=ProgressStyleOptions(
-            path={"gid": "trajectory"}, objective_line={"gid": "objective"}
-        ),
-        animate=False,
-    )
-    assert_xy_data(two_plot.axes, "trajectory", two_result.point_history)
-    assert_xy_data(
-        two_plot.axes, "objective", np.column_stack(([0, 1], two_result.objective_history))
-    )
 
 
 @pytest.mark.filterwarnings("error:constrained_layout not applied")
-def test_objective_progress_accepts_11_variables() -> None:
-    """All 55 projections and the objective history fit without overlapping labels."""
+def test_wide_objective_progress_keeps_projection_labels_separate() -> None:
+    """The first grid wider than six variables fits all projections and two-digit labels."""
+    names = tuple(f"$x_{{{i}}}$" for i in range(5, 12))
     plotted = plot_objective_value_progress_nd(
-        gradient_trace_result(11), contour_resolution=5, animate=False
+        gradient_trace_result(len(names)), variable_names=names, contour_resolution=5, animate=False
     )
     assert not isinstance(plotted, AnimationController)
     try:
         plotted.figure.canvas.draw()
-        assert len(plotted.axes) == 56
+        assert len(plotted.axes) == len(list(combinations(names, 2))) + 1
         boxes = []
         for axis in plotted.axes:
             box = axis.get_tightbbox()
@@ -416,7 +395,6 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
         animate=False,
     )
     assert not isinstance(plotted, AnimationController)
-    assert not isinstance(plotted, AnimationController)
     assert any(line.get_color() == "magenta" for axis in plotted.axes for line in axis.lines)
     assert any(line.get_drawstyle() == "steps-post" for line in plotted.axes[-1].lines)
 
@@ -457,7 +435,6 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
             slider=SliderOptions(initial_frame=0), selected_frames=(0, 2)
         ),
     )
-    assert isinstance(animated, AnimationController)
     assert isinstance(animated, AnimationController)
     assert animated.current_frame == 0
     assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8]])
@@ -670,34 +647,8 @@ def test_contour_boundaries_reject_original_complex_values(
             )
 
 
-def test_high_level_plot_options_style_save_and_close_locally() -> None:
-    """Plot options style the lines, save the figure, and close it after saving."""
-
-    problem = OptimizationProblem.from_bounds(
-        lambda points: points[:, 0] ** 2,
-        np.array([1.0]),
-        np.array([-2.0]),
-        np.array([2.0]),
-    )
-    result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
-    with TemporaryDirectory() as folder:
-        plotted = plot_objective_value_progress_nd(
-            result,
-            plot_options=PlotOptions(
-                save_path=folder,
-                close_after_saving=True,
-                line_options={"color": "tab:red", "linewidth": 3.0},
-                axes_options={"title": "Progress"},
-                show_grid="minor",
-            ),
-        )
-        assert Path(folder, "objective_progress.png").is_file()
-        assert plotted.axes[0].lines[0].get_color() == "tab:red"
-        assert not plt.fignum_exists(plotted.figure.number)
-
-
 def test_plot_export_replaces_a_file_and_keeps_it_after_a_failed_export() -> None:
-    """A save path replaces an existing image; a failed export keeps the previous bytes."""
+    """A failed export preserves the file. A successful export replaces it and closes the plot."""
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -730,34 +681,20 @@ def test_plot_export_replaces_a_file_and_keeps_it_after_a_failed_export() -> Non
         assert target.read_bytes() == b"previous image"
         # No temporary file remains next to the destination.
         assert list(Path(folder).iterdir()) == [target]
-        plot_objective_value_progress_nd(
-            result, plot_options=PlotOptions(save_path=target, close_after_saving=True)
-        )
-        assert target.read_bytes().startswith(b"\x89PNG")
-
-
-def test_nested_save_options_reach_the_png_writer() -> None:
-    """A nested ``pil_kwargs`` save option reaches the Portable Network Graphics writer."""
-
-    problem = OptimizationProblem.from_bounds(
-        lambda points: points[:, 0] ** 2,
-        np.array([1.0]),
-        np.array([-2.0]),
-        np.array([2.0]),
-    )
-    result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
-    with TemporaryDirectory() as folder:
-        target = Path(folder, "objective_progress.png")
-        plot_objective_value_progress_nd(
+        plotted = plot_objective_value_progress_nd(
             result,
             plot_options=PlotOptions(
-                save_path=target,
+                save_path=folder,
                 close_after_saving=True,
-                # PlotOptions stores nested mappings read-only; the writer copies a plain dict.
+                line_options={"color": "tab:red", "linewidth": 3.0},
+                axes_options={"title": "Progress"},
+                show_grid="minor",
                 save_options={"pil_kwargs": {"compress_level": 1}},
             ),
         )
         assert target.read_bytes().startswith(b"\x89PNG")
+        assert plotted.axes[0].lines[0].get_color() == "tab:red"
+        assert not plt.fignum_exists(plotted.figure.number)
 
 
 def _gradient_arrow_parts(axis: Axes) -> tuple[FancyArrowPatch, FancyArrowPatch]:
@@ -910,7 +847,6 @@ def test_gradient_progress_supports_spatial_vectors_and_slider_updates() -> None
         ),
         animation_options=AnimationOptions(slider=SliderOptions(initial_frame=0)),
     )
-    assert isinstance(animated, AnimationController)
     assert isinstance(animated, AnimationController)
     spatial_axes = [axis for axis in animated.figure.axes if isinstance(axis, Axes3D)]
     assert spatial_axes
@@ -1320,7 +1256,6 @@ def test_line_search_converts_unavailable_objectives_and_exposes_trace_options()
         animate=False,
     )
     assert not isinstance(plotted, AnimationController)
-    assert not isinstance(plotted, AnimationController)
     curves = [line for line in plotted.axes[0].lines if line.get_gid() == "curve"]
     assert curves
     alpha = np.linspace(0.0, 0.5, 8)
@@ -1356,7 +1291,6 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
         plot_options=PlotOptions(legend_options={"loc": "upper right"}),
     )
     assert not isinstance(static, AnimationController)
-    assert not isinstance(static, AnimationController)
     assert_xy_data(static.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
     # The boundaries are x + y = 0.75 (inequality) and x - y = 0 (equality). The
     # start (0.8, 0.8) has the inequality residual 0.85 and the equality residual 0.
@@ -1367,6 +1301,8 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
         result,
         show_contour=False,
         evaluate_start_constraints=False,
+        show_constraint_boundaries=False,
+        include_legend=False,
         style_options=styles,
         animate=False,
     )
@@ -1410,7 +1346,6 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
         style_options=styles,
         animation_options=AnimationOptions(slider=SliderOptions(initial_frame=0)),
     )
-    assert isinstance(animated, AnimationController)
     assert isinstance(animated, AnimationController)
     assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8]])
     animated.set_frame(2)

@@ -53,7 +53,7 @@ for example a short path when a deep Windows path makes the linker fail.
 | --- | --- | --- |
 | Behavior | `cargo test`, then `cargo run --bin NAME` for each headless binary | Library, integration, and documentation tests pass, and every headless lesson binary exits successfully. |
 | Static | The repository policy in the runner process, then `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` | The repository rules (layout, crate and PyPI names, README images, no deprecation shims, terminology; the module docs of `crates/xtask/src/repository.rs` list them), formatting, lints as errors, and documentation builds with broken intra-doc links as errors. |
-| Package | `cargo package --list`, `cargo package --no-verify`, `cargo build --release`, a release build of each example | Package contents, archives of crates without path dependencies, and release builds. Examples are compiled, never run. |
+| Package | `cargo package --list`, `cargo package` for crates without path dependencies, optimized builds | Cargo verifies publishable archives without path dependencies. Unpublished archives use `--no-verify`. The [release sequence](#release) also verifies crates with path dependencies. |
 
 The static group checks local Markdown links and images inside DesignOptRs.
 It checks heading fragments in Markdown targets and skips external URLs and paths outside DesignOptRs.
@@ -328,12 +328,54 @@ needs a maintainer decision.
 
 ## Release
 
-1. Set the new version in `[workspace.package]` and in the `version` of each internal dependency entry of
+1. Prepare the Python distributions in step 1 of `designoptpy/CONTRIBUTING.md`, section "Versions and releases".
+   Set the new version in `[workspace.package]` and in the `version` of each internal dependency entry of
    [Cargo.toml](Cargo.toml) and the crate manifests, and in [pyproject.toml](pyproject.toml) for the `designoptrs`
    Python package. crates.io needs a version on every path dependency.
 2. Rename the `## Unreleased` heading of [CHANGELOG.md](CHANGELOG.md) to `## <version> - <date>`.
-3. Run `& $qa all --continue-all --artifacts <new folder>` and every interface lane on the release commit.
-4. Publish the library crates with `cargo publish -p <crate>`, dependencies first, starting with `designopt-core`.
+3. Use the same clean commit for all checks. Follow [Prepare the installed compiler](#prepare-the-installed-compiler).
+   From the repository root, check the lock and the publication candidate before the lessons.
+   The dry run must compile the extracted publishable crates, including those with workspace dependencies.
+
+   ```powershell
+   $target = Join-Path $qaLaunch 'build'
+   cargo publish --manifest-path designoptrs/Cargo.toml --workspace --dry-run --locked --target-dir $target
+   if ($LASTEXITCODE -ne 0) { throw 'Publication dry run failed.' }
+   ```
+
+4. Run only the three qualification commands in step 2 of `designoptpy/CONTRIBUTING.md`, section "Versions and releases".
+   Run the Rust lanes below in sequence. One shared target lets Cargo reuse compatible builds without lock contention.
+   Each command prints the plan and records its own results. No result from another run counts as a pass.
+
+   ```powershell
+   foreach ($lane in 'development', 'native', 'gui', 'python', 'foreign') {
+       & $qa all --locked --lane $lane --target-dir $target --artifacts (Join-Path $qaLaunch $lane)
+       if ($LASTEXITCODE -ne 0) { throw "$lane qualification failed." }
+   }
+   ```
+
+5. [Build and test the Python package](#build-the-python-package), including the wheel from the source distribution.
+   [Test C++](#test-the-c-interface) and [test Julia](#test-the-julia-package) against the release library in
+   `$target/release`. Use that path in place of `designoptrs/target/release` in the interface commands.
+6. Publish the library crates with `cargo publish -p <crate>`, dependencies first, starting with `designopt-core`.
    `designopt-examples`, `designopt-python`, and `xtask` declare `publish = false`.
-5. Push a tag `v<version>`. The workflow `.github/workflows/release.yml` builds the `designoptrs` wheels for
+7. Push a tag `v<version>`. The workflow `.github/workflows/release.yml` builds the `designoptrs` wheels for
    CPython 3.11 to 3.14 and the source archive, and uploads them to PyPI with the DesignOptPy distributions.
+
+### Exhaustive lesson builds
+
+The native lane runs each headless lesson once. Both native and GUI lanes keep their tests.
+The package group uses `cargo check --release --bins` for the unpublished lessons.
+It links the lesson named by `release_binary` in [the lesson manifest](examples/Cargo.toml) in both configurations.
+That lesson calls the native X-Ray window with the GUI feature.
+Cargo still builds the shipped libraries, bindings and Cargo example targets in release mode.
+The report lists the other binaries in `omitted_release_links`.
+An optimization or link failure specific to one of them can escape this check.
+To link every lesson before publishing, run these additional commands after step 4.
+
+```powershell
+foreach ($lane in 'native', 'gui') {
+    & $qa package --locked --lane $lane --package designopt-examples --exhaustive --target-dir $target --artifacts (Join-Path $qaLaunch "exhaustive-$lane")
+    if ($LASTEXITCODE -ne 0) { throw "$lane lesson builds failed." }
+}
+```

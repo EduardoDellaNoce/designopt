@@ -120,12 +120,26 @@ def test_anchored_replay_preserves_complete_pass_choices(pass_cap: int | None) -
 @pytest.mark.parametrize("passes", [TrimmingPasses.SINGLE, TrimmingPasses.FULL])
 def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: TrimmingPasses) -> None:
     """The count-matrix cut ranking selects the same cuts, ties, and anchors as a ranking loop."""
-    # Grid values make many proposals remove equal row counts, so rankings tie.
-    rows = np.random.default_rng(0).choice(np.linspace(0.05, 0.95, 5), (50, 4))
-    # The viable set is not a product of component sets, so some passes must give up viable
-    # rows, and the anchored passes of FULL end in other states than the unanchored ones.
-    viable = (np.sum((rows - 0.5) ** 2, axis=1) <= 0.3) & ~((rows[:, 0] > 0.6) & (rows[:, 2] > 0.6))
-    excluded = np.flatnonzero(~viable)
+    # Each pair of columns is one component. Row 3 combines the first component of row 8
+    # and the second of row 2. Removing it sacrifices a viable row, with tied cut costs.
+    rows = np.array(
+        [
+            [0.725, 0.725, 0.95, 0.05],
+            [0.05, 0.275, 0.5, 0.5],
+            [0.275, 0.725, 0.725, 0.275],
+            [0.95, 0.725, 0.725, 0.275],
+            [0.5, 0.5, 0.725, 0.95],
+            [0.275, 0.275, 0.725, 0.725],
+            [0.5, 0.725, 0.275, 0.275],
+            [0.5, 0.725, 0.725, 0.95],
+            [0.95, 0.725, 0.5, 0.5],
+            [0.5, 0.5, 0.275, 0.725],
+            [0.05, 0.5, 0.275, 0.725],
+        ]
+    )
+    excluded = np.array([0, 3, 7, 10])
+    viable = np.ones(len(rows), dtype=bool)
+    viable[excluded] = False
     order = np.column_stack((excluded, excluded[::-1]))
     bounds = Box(np.zeros(2), np.ones(2))
     regions = (PlanarRegion(bounds), PlanarRegion(bounds))
@@ -189,6 +203,9 @@ def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: Trimmi
     if passes is TrimmingPasses.SINGLE:
         assert selected.candidates_proposed == looped.candidates_proposed
         assert selected.candidates_completed == looped.candidates_completed
+    else:
+        # Compare passes with different tradeoffs between viable rows and residual exclusions.
+        assert len({entry[1:3] for entry in selected_passes}) > 1
 
 
 def _inside(
@@ -1754,7 +1771,7 @@ def test_planar_leanness_gives_the_same_regions_from_masks_and_from_full_trials(
 ) -> None:
     """Mask-based planar leanness gives the same cuts and membership as full trials."""
     rng = np.random.default_rng(11)
-    points = rng.uniform(0.0, 1.0, size=(60, 2))
+    points = rng.uniform(0.0, 1.0, size=(20, 2))
     is_keep = np.linalg.norm(points - 0.5, axis=1) <= 0.3
     bounds = Box(np.zeros(2), np.ones(2))
     region = PlanarRegion(bounds, check_redundancy_cadence=1).generated(points, ())

@@ -138,5 +138,5 @@ def pytest_configure(config: pytest.Config) -> None:
         Active pytest configuration.
     """
     output = config.getoption("--designoptpy-timing-file")
-    if output is not None:
+    if output is not None and not hasattr(config, "workerinput"):
         config.pluginmanager.register(FileTiming(output))

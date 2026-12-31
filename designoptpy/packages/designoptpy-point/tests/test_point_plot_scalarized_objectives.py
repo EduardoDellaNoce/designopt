@@ -84,6 +84,7 @@ def _lines(plot: PlotResult, identifier: str) -> list[tuple[FloatArray, FloatArr
 def test_scalarized_view_draws_raw_histories_and_final_minus_current_differences() -> None:
     """Draw each raw column, its final-minus-current difference, and both normalized forms."""
     plotted = plot_point_scalarized_objective_results(_scalarized_result())
+    assert _stack_notes(plotted) == []
     f1, f2 = [0.0, 0.25, 1.0], [1.0, 0.25, 0.0]
     # The final row is (1, 0), so final minus current gives these differences. Each column
     # spans [0, 1], so normalization keeps the values and the differences.
@@ -152,29 +153,22 @@ def test_scalarized_view_rejects_one_column_and_a_pareto_result() -> None:
         plot_point_scalarized_objective_results(pareto)  # type: ignore[arg-type]
 
 
-def _normalized_first_column(plot: PlotResult) -> FloatArray:
-    """Return the drawn normalized values of the first objective column."""
-    return _lines(plot, "scalarized-normalized")[0][1]
-
-
 def test_scalarized_normalization_covers_tiny_and_large_finite_ranges() -> None:
-    """Normalize extreme finite ranges onto [0, 1], and reject magnitudes above 1e307 early."""
+    """Normalize each column independently, from subnormal values to the magnitude limit."""
     result = _scalarized_result()
-    second = [1.0, 0.5, 0.0]
-    for first, expected in (
-        # The range is below the smallest normal float64; dividing by the floor tiny gives 2.2e-16.
-        ([0.0, 5e-324, 0.0], [0.0, 1.0, 0.0]),
-        # The documented magnitude limit.
-        ([-1e307, 0.0, 1e307], [0.0, 0.5, 1.0]),
-    ):
-        plotted = plot_point_scalarized_objective_results(
-            result, base_objectives=np.column_stack((first, second))
-        )
-        assert_allclose(_normalized_first_column(plotted), expected, atol=1e-12)
+    # The first range is below the smallest normal float64. The second spans the limit.
+    tiny = [0.0, 5e-324, 0.0]
+    large = [-1e307, 0.0, 1e307]
+    plotted = plot_point_scalarized_objective_results(
+        result, base_objectives=np.column_stack((tiny, large))
+    )
+    first, second = _lines(plotted, "scalarized-normalized")
+    assert_allclose(first[1], [0.0, 1.0, 0.0], atol=1e-12)
+    assert_allclose(second[1], [0.0, 0.5, 1.0], atol=1e-12)
     # This range overflows float64, and Matplotlib axes cannot place these magnitudes.
     with pytest.raises(ValueError, match="must not exceed 1e307 in magnitude"):
         plot_point_scalarized_objective_results(
-            result, base_objectives=np.column_stack(([-1e308, 0.0, 1e308], second))
+            result, base_objectives=np.column_stack(([-1e308, 0.0, 1e308], tiny))
         )
 
 
@@ -231,8 +225,6 @@ def _stack_notes(plot: PlotResult) -> list[str]:
 def test_scalarized_projection_counts_the_records_under_the_final_marker() -> None:
     """A note counts the earlier records that share the place of the final marker."""
     base = _scalarized_result()
-    # The path (0, 0), (0.5, 0), (1, 0) spreads its records, so no note is drawn.
-    assert _stack_notes(plot_point_scalarized_objective_results(base)) == []
     designs = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
     scalars = 0.5 * np.sum(_two_objectives(designs), axis=1)
     converged = replace(
@@ -266,15 +258,11 @@ def test_scalarized_stack_count_uses_the_styled_limits_and_the_final_marker_size
         )
         == []
     )
-    # About 9 px apart: outside a default marker, inside a large final marker of 400 pt^2.
-    apart = np.array([[0.0, 0.0], [0.95, 0.0], [1.0, 0.0]])
-    assert (
-        _stack_notes(plot_point_scalarized_objective_results(result, base_objectives=apart)) == []
-    )
+    # At the same zoom, the earlier record lies inside a larger final marker.
     large_final = ProgressStyleOptions(optimum_candidate={"s": [1.0, 1.0, 400.0]})
     assert _stack_notes(
         plot_point_scalarized_objective_results(
-            result, base_objectives=apart, style_options=large_final
+            result, base_objectives=close, style_options=large_final, plot_options=zoomed
         )
     ) == ["final + 1 earlier record here"]
 

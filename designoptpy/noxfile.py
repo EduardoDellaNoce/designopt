@@ -17,8 +17,9 @@ The sessions install the workspace in one of two ways:
   built installation archive. A source distribution (sdist) holds the build sources. The tests
   then import the installed files, so a module or data file missing from an archive fails
   them. ``matrix``, ``dependencies-minimum``, ``dependencies-latest``, and ``package`` are
-  archive sessions. Except ``package``, they resolve the declared requirements for their own
-  Python runtime instead of using the lock.
+  archive sessions. During release checks they share the candidate's pure Python wheels.
+  Except ``package``, they resolve the declared requirements for their own Python runtime
+  instead of using the lock.
 
 The module ``tooling.workspace`` defines the terms distribution, umbrella, and component. The
 umbrella is the ``designoptpy`` distribution.
@@ -47,9 +48,17 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 import nox
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+from packaging.tags import Tag
+from packaging.utils import canonicalize_name, parse_wheel_filename
 
-from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
+from run_all_tests import worker_arguments
+from tooling.distributions import (
+    RELEASE_DISTRIBUTIONS,
+    artifact_identity,
+    matching_artifact_pairs,
+    record_candidate_archives,
+    verify_candidate_archives,
+)
 from tooling.repository import copy_workspace_source
 from tooling.runtimes import compatible_projects, declared_python_support, selected_python_versions
 from tooling.workspace import discover_workspace
@@ -255,7 +264,10 @@ def _sync_locked(
 
 
 def _built_wheels(session: nox.Session) -> Path:
-    """Build a wheel of every workspace distribution.
+    """Reuse the candidate's universal Python 3 wheels or build wheels for this session.
+
+    A diagnostic run can omit the package stage. Its first runtime session then builds
+    wheels in the private execution folder. Standalone sessions always build their own.
 
     Parameters
     ----------
@@ -265,10 +277,29 @@ def _built_wheels(session: nox.Session) -> Path:
     Returns
     -------
     pathlib.Path
-        Session-private folder that holds the wheels. A failed build stops the session.
+        Folder that holds the wheels. A failed build stops the session.
     """
 
     wheels = Path(session.create_tmp()) / "wheels"
+    marker = os.environ.get("DESIGNOPTPY_WHEEL_REUSE_MARKER")
+    candidate = os.environ.get("DESIGNOPTPY_CANDIDATE_WORKSPACE")
+    if marker and candidate and Path(candidate).resolve() == PYTHON_ROOT:
+        retained = os.environ.get("DESIGNOPTPY_ARTIFACT_DIR")
+        shared = Path(retained) if retained else PYTHON_ROOT.parent / "diagnostic-wheels"
+        if not retained and not shared.exists():
+            session.run(
+                "uv", "build", "--all-packages", "--wheel", "--out-dir", str(shared), external=True
+            )
+            record_candidate_archives(PYTHON_ROOT, shared.iterdir())
+            return shared
+
+        verify_candidate_archives(PYTHON_ROOT, shared)
+        universal = Tag("py3", "none", "any")
+        if all(universal in parse_wheel_filename(p.name)[3] for p in shared.glob("*.whl")):
+            session.log(f"Reused candidate wheels: {shared}")
+            Path(marker).touch()
+            return shared
+
     session.run("uv", "build", "--all-packages", "--wheel", "--out-dir", str(wheels), external=True)
     return wheels
 
@@ -654,12 +685,13 @@ def matrix(session: nox.Session) -> None:
             f"No implementation behavior tests are available for Python {session.python}."
         )
     wheels = _built_wheels(session)
-    session.install("pytest>=9.0.3,<10")
+    session.install("pytest>=9.0.3,<10", "pytest-xdist>=3.9,<4")
     session.install(*_wheel_requirements(wheels, names))
     session.run(
         "pytest",
         "-q",
         "--fail-on-skips",
+        *worker_arguments(),
         *_pytest_arguments(session, f"matrix-{session.python}"),
         *test_roots,
     )
@@ -679,7 +711,7 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
 
     _configure_headless_environment(session)
     wheels = _built_wheels(session)
-    session.install("pytest>=9.0.3,<10")
+    session.install("pytest>=9.0.3,<10", "pytest-xdist>=3.9,<4")
     session.install(
         "--resolution",
         resolution,
@@ -689,6 +721,7 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
     session.run(
         "pytest",
         "-q",
+        *worker_arguments(),
         *_pytest_arguments(session, f"dependencies-{resolution}"),
         *matrix_test_roots(PUBLISHABLE_DISTRIBUTIONS),
     )
@@ -779,8 +812,8 @@ def package(session: nox.Session) -> None:
     installs each component wheel alone with its locked runtime dependencies. When
     ``DESIGNOPTPY_ARTIFACT_DIR`` is set, the session copies the tested archives to that folder
     and the tested ``uv.lock`` to a sibling ``qualification-inputs`` folder. The session fails
-    when the number of wheels or source distributions differs from the number of publishable
-    distributions.
+    unless each publishable distribution has one wheel and one source archive of the same
+    version.
 
     Parameters
     ----------
@@ -822,12 +855,12 @@ def package(session: nox.Session) -> None:
         "wheel": tuple(sorted(distribution_root.glob("*.whl"))),
         "sdist": tuple(sorted(distribution_root.glob("*.tar.gz"))),
     }
+    archives = (*artifact_sets["wheel"], *artifact_sets["sdist"])
+    if not matching_artifact_pairs((path.name for path in archives), PUBLISHABLE_DISTRIBUTIONS):
+        session.error(f"Expected one matching wheel and sdist per project in {distribution_root}.")
+    if bound_candidate:
+        record_candidate_archives(build_root, archives)
     for kind, artifacts in artifact_sets.items():
-        if len(artifacts) != len(PUBLISHABLE_DISTRIBUTIONS):
-            session.error(
-                f"Expected {len(PUBLISHABLE_DISTRIBUTIONS)} {kind} artifacts but found "
-                f"{len(artifacts)} in {distribution_root}."
-            )
         _test_artifact_set(
             session,
             kind,
@@ -844,7 +877,7 @@ def package(session: nox.Session) -> None:
         shutil.copy2(build_root / "uv.lock", inputs / "uv.lock")
         retained = Path(retained_root)
         retained.mkdir(parents=True, exist_ok=True)
-        for artifact in (*artifact_sets["wheel"], *artifact_sets["sdist"]):
+        for artifact in archives:
             shutil.copy2(artifact, retained / artifact.name)
 
 

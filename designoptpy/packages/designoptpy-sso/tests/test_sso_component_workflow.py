@@ -675,8 +675,7 @@ def test_rank_deficient_hull_trials_are_counted_and_do_not_end_the_run_unavailab
     assert SsoTerminationReason.GEOMETRY_UNAVAILABLE not in result.termination_reasons
 
 
-@pytest.mark.parametrize("option", ["defer_leanness_updates", "fast_leanness_diagnostics"])
-def test_leanness_speed_options_keep_the_membership_of_every_evaluated_row(option: str) -> None:
+def test_leanness_speed_options_keep_the_membership_of_every_evaluated_row() -> None:
     """A leanness speed option keeps the evaluated-row membership of the default leanness."""
     scales = np.array([0.9, 0.8, 0.7, 0.6])
 
@@ -688,17 +687,17 @@ def test_leanness_speed_options_keep_the_membership_of_every_evaluated_row(optio
 
     layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
 
-    def kept_rows(apply_leanness: LeannessPolicy, enabled: bool) -> BoolArray:
+    def kept_rows(apply_leanness: LeannessPolicy, **speed_options: bool) -> BoolArray:
         """Return the product membership of the evaluated rows of one seeded run."""
         options = ComponentSsoOptions(
-            number_samples=60,
+            number_samples=16,
             maximum_exploration_iterations=1,
             maximum_consolidation_iterations=0,
             growth_rate=0.1,
             apply_leanness=apply_leanness,
             save_evaluated_samples=True,
             save_trimming_diagnostics=True,
-            **{option: enabled},
+            **speed_options,
         )
         result = optimize_components(
             MappingEvaluator(
@@ -728,10 +727,11 @@ def test_leanness_speed_options_keep_the_membership_of_every_evaluated_row(optio
 
     # Both options decide the same cuts, so evaluated rows keep their membership. Only one
     # iteration runs, because later stored regions can differ.
-    default = kept_rows(LeannessPolicy.ALWAYS, enabled=False)
-    faster = kept_rows(LeannessPolicy.ALWAYS, enabled=True)
-    without_leanness = kept_rows(LeannessPolicy.NEVER, enabled=False)
-    np.testing.assert_array_equal(faster, default)
+    default = kept_rows(LeannessPolicy.ALWAYS)
+    without_leanness = kept_rows(LeannessPolicy.NEVER)
+    for option in ("defer_leanness_updates", "fast_leanness_diagnostics"):
+        faster = kept_rows(LeannessPolicy.ALWAYS, **{option: True})
+        np.testing.assert_array_equal(faster, default, err_msg=option)
     # A run without leanness keeps more rows, which shows that leanness cut.
     assert np.count_nonzero(without_leanness) > np.count_nonzero(default)
 

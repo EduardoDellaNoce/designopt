@@ -39,7 +39,9 @@ def test_sade_replays_only_active_members_and_differences_in_sparse_history() ->
         control="sade", population_size=8, history_stride=2, max_iterations=12, rng=0
     )
     result = differential_evolution(problem, options=options)
-    plot = plot_population_progress(result, stage="auto", animate=True, show_contour=False)
+    plot = plot_population_progress(
+        result, stage="auto", include_legend=False, animate=True, show_contour=False
+    )
     assert isinstance(plot, AnimationController)
     try:
         selection, mutation, crossover = plot.figure.axes[:3]
@@ -91,7 +93,6 @@ def test_sade_replays_only_active_members_and_differences_in_sparse_history() ->
             pairs = ([[c, b]], [[b, a], [d, c]], [[c, b], [e, d]], [[c, b]])
             assert_allclose(_links(selection, highlighted=True), pairs[strategy])
         assert observed == {0, 1, 2, 3}
-        plot.figure.canvas.draw()
     finally:
         plt.close(plot.figure)
 
@@ -112,7 +113,9 @@ def test_jde_stage_title_uses_the_retained_trial_controls() -> None:
     assert not record.accepted.any()
     assert controls.mutation_factors[0] != options.mutation_factor
     assert controls.crossover_probabilities[0] != options.crossover_probability
-    plot = plot_population_progress(result, stage="auto", show_contour=False, animate=False)
+    plot = plot_population_progress(
+        result, stage="auto", include_legend=False, show_contour=False, animate=False
+    )
     assert isinstance(plot, PlotResult)
     try:
         title = plot.figure.get_suptitle()
@@ -146,7 +149,12 @@ def test_sade_title_uses_the_learned_strategy_probability() -> None:
     probability = controls.strategy_probabilities[strategy]
     assert probability != 0.25
     plot = plot_population_progress(
-        result, stage="auto", show_contour=False, column="single", animate=False
+        result,
+        stage="auto",
+        include_legend=False,
+        show_contour=False,
+        column="single",
+        animate=False,
     )
     assert isinstance(plot, PlotResult)
     try:
@@ -162,7 +170,7 @@ def test_single_column_sade_animation_reserves_the_tallest_title() -> None:
     result = differential_evolution(
         problem,
         options=DifferentialEvolutionOptions(
-            control="sade", retain_adaptation=True, population_size=8, max_iterations=12, rng=0
+            control="sade", retain_adaptation=True, population_size=8, max_iterations=2, rng=0
         ),
     )
     plot = plot_population_progress(

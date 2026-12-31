@@ -650,14 +650,14 @@ def test_gp_selection_threads_reproduce_the_serial_selection() -> None:
     """Family scoring on threads gives the scores, counts, and fit of the serial run."""
     x = np.linspace(-1.0, 1.0, 10)[:, None]
     y = np.column_stack((1.0 + 2.0 * x[:, 0], np.sin(3.0 * x[:, 0])))
+    # Four pairs give three workers a second batch. The default grid has its own test.
     options: dict[str, object] = {
-        "optimize_hyperparameters": False,
-        "signal_standard_deviation": 1.0,
-        "noise_standard_deviation": 1e-3,
+        "kernel_candidates": ("matern52", "squared_exponential"),
+        "basis_candidates": ("constant", "linear"),
+        "model_selection_folds": 2,
     }
-    # Each scoring fit builds its own generator, so threads change only when a pair runs.
-    serial = GaussianProcessSurrogate(**options).fit(x, y)  # type: ignore[arg-type]
-    threaded = GaussianProcessSurrogate(model_selection_workers=3, **options).fit(x, y)  # type: ignore[arg-type]
+    serial = fixed_gp(**options).fit(x, y)
+    threaded = fixed_gp(model_selection_workers=3, **options).fit(x, y)
     assert threaded.model_selection_scores == serial.model_selection_scores
     assert threaded.model_selection_fit_count == serial.model_selection_fit_count
     assert threaded.selected_kernel == serial.selected_kernel

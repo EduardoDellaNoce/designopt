@@ -1105,15 +1105,23 @@ def test_failed_section_predictions_do_not_leak_figures() -> None:
 
 
 def test_two_dimensional_progress_draws_both_limit_contours() -> None:
-    """Two-dimensional progress draws the limits 0.5 and 1.5 as the contours x + y = 0.5 and 1.5."""
-    contours = contours_of(
-        plot_top_down_iteration_progress(single_iteration_result(2), interpolation_points=8)
-    )
+    """The map draws both limit contours without a stray violation marker in the corner."""
+    figures = plot_top_down_iteration_progress(single_iteration_result(2), interpolation_points=8)
+    contours = contours_of(figures)
     for level in (0.5, 1.5):
         selected = [contour for contour in contours if np.allclose(tuple(contour.levels), [level])]
         assert selected
         for contour in selected:
             assert_sum_contour(contour, level)
+    # The fixture has no observed violations. An unclipped empty scatter would draw
+    # a marker in the lower left corner of the figure.
+    (figure,) = figures
+    figure.canvas.draw()
+    assert isinstance(figure.canvas, FigureCanvasAgg)
+    buffer_rgba: Callable[[], memoryview] = figure.canvas.buffer_rgba
+    pixels = np.asarray(buffer_rgba())[-12:, :12, :3]
+    background = np.round(255 * np.asarray(to_rgb(figure.get_facecolor())))
+    assert np.all(pixels == background)
 
 
 @pytest.mark.parametrize("domain", ["training", "design_space"])
@@ -1131,51 +1139,21 @@ def test_progress_snapshot_without_training_designs_is_rejected(domain: str) -> 
     assert set(plt.get_fignums()) == before
 
 
-def test_three_dimensional_progress_draws_both_limit_boundaries() -> None:
-    """Three-dimensional progress draws lower and upper limit isosurfaces with their own styles."""
-    figures = plot_top_down_iteration_progress(
-        single_iteration_result(3),
-        isosurface_points=6,
-        lower_boundary_options={"gid": "lower-limit"},
-        upper_boundary_options={"gid": "upper-limit"},
-    )
-    surfaces = surfaces_of(figures)
-    assert surfaces
-    assert all(np.all(np.isfinite(surface.get_facecolor())) for surface in surfaces)
-    for role, level in (("lower-limit", 0.5), ("upper-limit", 1.5)):
-        selected = surfaces_of(figures, role)
-        assert selected
-        assert_surface_projects_to_polygon(selected, sum_plane_corners(level))
-
-
-def test_three_dimensional_progress_scene_is_not_cut_at_the_axes_rectangle() -> None:
-    """The enlarged progress cube draws its lines, surfaces, and markers without clipping."""
-    (figure,) = plot_top_down_iteration_progress(single_iteration_result(3), isosurface_points=6)
-    try:
-        axis = figure.axes[0]
-        scene = [*axis.lines, *axis.collections]
-        assert scene
-        assert not any(artist.get_clip_on() for artist in scene)
-    finally:
-        plt.close(figure)
-
-
 def test_two_dimensional_progress_plot_renders_multi_output_histories() -> None:
-    """Each output keeps its own limits: 0.8 and 2.5 on 2s become the sums 0.4 and 1.25."""
-    contours = contours_of(
-        plot_top_down_iteration_progress(
-            multi_output_result(2), interpolation_points=6, isosurface_points=5
-        )
+    """Each map shows the limits of its own output, the coordinate sum or twice that sum."""
+    figures = plot_top_down_iteration_progress(
+        multi_output_result(2, rounds=1), interpolation_points=6
     )
-    for response_level, coordinate_sum in ((0.5, 0.5), (1.5, 1.5), (0.8, 0.4), (2.5, 1.25)):
-        selected = [c for c in contours if np.allclose(tuple(c.levels), [response_level])]
-        assert selected
-        for contour in selected:
-            assert_sum_contour(contour, coordinate_sum)
+    for figure, (scale, limits) in zip(figures, ((1, [0.5, 1.5]), (2, [0.8, 2.5])), strict=True):
+        contours = contours_of([figure])
+        levels = [float(next(iter(contour.levels))) for contour in contours]
+        assert sorted(levels) == limits
+        for contour, level in zip(contours, levels, strict=True):
+            assert_sum_contour(contour, level / scale)
 
 
 def test_three_dimensional_progress_plot_renders_multi_output_histories() -> None:
-    """Each three-dimensional response figure pairs one output's limits, for both outputs."""
+    """Each output has both limit surfaces in the correct style, with no clipping."""
     # One retained snapshot gives one figure per output and keeps the isosurface work small.
     figures = plot_top_down_iteration_progress(
         multi_output_result(3, rounds=1),
@@ -1184,22 +1162,14 @@ def test_three_dimensional_progress_plot_renders_multi_output_histories() -> Non
         lower_boundary_options={"gid": "lower-limit"},
         upper_boundary_options={"gid": "upper-limit"},
     )
-    observed_pairs = set()
-    for figure in figures:
+    for figure, (lower_sum, upper_sum) in zip(figures, ((0.5, 1.5), (0.4, 1.25)), strict=True):
+        axis = figure.axes[0]
+        assert not any(artist.get_clip_on() for artist in [*axis.lines, *axis.collections])
+        assert all(np.isfinite(surface.get_facecolor()).all() for surface in surfaces_of([figure]))
         lower = surfaces_of([figure], "lower-limit")
         upper = surfaces_of([figure], "upper-limit")
-        assert lower and upper
-        for lower_sum, upper_sum in ((0.5, 1.5), (0.4, 1.25)):
-            try:
-                assert_surface_projects_to_polygon(lower, sum_plane_corners(lower_sum))
-                assert_surface_projects_to_polygon(upper, sum_plane_corners(upper_sum))
-            except AssertionError:
-                continue
-            observed_pairs.add((lower_sum, upper_sum))
-            break
-        else:
-            pytest.fail("a response figure lost its paired analytic boundaries")
-    assert {(0.5, 1.5), (0.4, 1.25)} <= observed_pairs
+        assert_surface_projects_to_polygon(lower, sum_plane_corners(lower_sum))
+        assert_surface_projects_to_polygon(upper, sum_plane_corners(upper_sum))
 
 
 def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None:
@@ -1495,20 +1465,20 @@ def test_progress_plot_applies_figure_options_and_prediction_batches() -> None:
         )
 
 
-def test_cross_validation_residual_panels_show_prediction_minus_observation() -> None:
-    """Residual panels plot predicted minus observed, and ``max_columns=1`` keeps one column."""
+def test_cross_validation_residuals_stay_readable_in_a_tall_column() -> None:
+    """Each residual panel shows prediction minus observation and stays at least 0.7 inch high."""
     x = np.linspace(-1.0, 1.0, 12)[:, None]
-    # A line fitted to these curves leaves nonzero held-out errors. Positive outputs keep the
-    # logarithmic error metrics defined.
-    y = np.column_stack((x[:, 0] ** 2, x[:, 0] ** 3 + 2.0))
+    # Four comparison rows with residuals exceed the usual figure height cap.
+    # A line fitted to these positive curves leaves nonzero held-out errors.
+    y = np.column_stack([x[:, 0] ** power + 2.0 for power in range(2, 6)])
     validation = cross_validate(
         LinearSurrogate, x, y, data_validation_partition=3, rng=np.random.default_rng(0)
     )
     figure = plot_cross_validation_predictions(validation, show_residuals=True, max_columns=1)
     try:
         # With max_columns=1, each comparison panel is followed by its residual panel.
-        assert len(figure.axes) == 4
-        for index in range(2):
+        assert len(figure.axes) == 2 * y.shape[1]
+        for index in range(y.shape[1]):
             residual_axis = figure.axes[2 * index + 1]
             (points,) = residual_axis.collections
             truth = np.asarray(validation.true_measures)[:, index]
@@ -1521,18 +1491,6 @@ def test_cross_validation_residual_panels_show_prediction_minus_observation() ->
         figure.canvas.draw()
         lefts = {round(axis.get_position().x0, 6) for axis in figure.axes}
         assert len(lefts) == 1
-    finally:
-        plt.close(figure)
-
-
-def test_cross_validation_grid_keeps_readable_panels_when_rows_exceed_the_height_cap() -> None:
-    """Six measures in per-fold rows with residuals keep panels at least 0.7 inch high."""
-    x = np.linspace(-1.0, 1.0, 9)[:, None]
-    y = np.column_stack([(index + 1.0) * x[:, 0] + 7.0 for index in range(6)])
-    result = cross_validate(LinearSurrogate, x, y, data_validation_partition=3, rng=0)
-    figure = plot_cross_validation_predictions(result, panels="per-fold", show_residuals=True)
-    try:
-        figure.canvas.draw()
         heights = [axis.get_position().height * figure.get_figheight() for axis in figure.axes]
         assert min(heights) >= 0.7
     finally:
@@ -1549,6 +1507,10 @@ def affine_cross_validation() -> CrossValidationResult:
 def test_per_fold_panels_show_each_fold_with_its_metrics() -> None:
     """Each per-fold panel shows only its fold's held-out rows and that fold's metrics."""
     result = affine_cross_validation()
+    # A NaN coefficient of determination in fold 2 must show only in the second title.
+    first, second, third = result.fold_metrics
+    second = replace(second, r_squared=np.array([np.nan]))
+    result = replace(result, fold_metrics=(first, second, third))
     figure = plot_cross_validation_predictions(
         result, panels="per-fold", scatter_options={"gid": "held-out"}
     )
@@ -1563,16 +1525,9 @@ def test_per_fold_panels_show_each_fold_with_its_metrics() -> None:
         )
         assert_allclose(np.asanyarray(points.get_offsets()), expected, atol=1e-12)
         assert axis.get_title().startswith(f"fold {fold + 1}:")
+        assert ("unavailable" in axis.get_title()) == (fold == 1)
         assert axis.get_xlim() == figure.axes[0].get_xlim()
         assert axis.get_ylim() == figure.axes[0].get_ylim()
-    # A NaN coefficient of determination in fold 2 must show only in the second title.
-    second = replace(result.fold_metrics[1], r_squared=np.array([np.nan]))
-    changed = replace(result, fold_metrics=(result.fold_metrics[0], second, result.fold_metrics[2]))
-    titles = [
-        axis.get_title()
-        for axis in plot_cross_validation_predictions(changed, panels="per-fold").axes
-    ]
-    assert ["unavailable" in title for title in titles] == [False, True, False]
 
 
 def test_per_fold_panels_reject_missing_fold_metrics() -> None:
@@ -1580,9 +1535,14 @@ def test_per_fold_panels_reject_missing_fold_metrics() -> None:
     result = replace(affine_cross_validation(), fold_metrics=())
     with pytest.raises(ValueError, match="one record per fold"):
         plot_cross_validation_predictions(result, panels="per-fold")
-    # Without metric titles, the same result draws one panel per fold.
-    figure = plot_cross_validation_predictions(result, panels="per-fold", show_metrics=False)
+    # Without metric titles, the three folds wrap after the second column.
+    figure = plot_cross_validation_predictions(
+        result, panels="per-fold", show_metrics=False, max_columns=2
+    )
     assert [axis.get_title() for axis in figure.axes] == ["fold 1", "fold 2", "fold 3"]
+    first, second, third = figure.axes
+    assert first.get_position().y0 == pytest.approx(second.get_position().y0)
+    assert third.get_position().y1 < first.get_position().y0
     # Layout names follow the choice-name rule, so the near miss "perfold" names no layout.
     with pytest.raises(ValueError, match="panels must be one of 'pooled', 'per-fold'"):
         plot_cross_validation_predictions(result, panels="perfold")  # type: ignore[arg-type]
@@ -1864,22 +1824,6 @@ def test_measure_variable_matrix_plots_each_measure_against_each_variable() -> N
         plot_data_scatter_full(designs, measures, pairs="diagonal")
 
 
-def test_progress_map_without_violations_leaves_the_figure_corner_blank() -> None:
-    """A progress map without violations draws no stray marker in the figure corner."""
-    (figure,) = plot_top_down_iteration_progress(single_iteration_result(2), interpolation_points=5)
-    try:
-        figure.canvas.draw()
-        # The fixture keeps no measures, so no violation cross shows. An unclipped empty
-        # scatter would draw one marker at the figure corner.
-        assert isinstance(figure.canvas, FigureCanvasAgg)
-        buffer_rgba: Callable[[], memoryview] = figure.canvas.buffer_rgba
-        pixels = np.asarray(buffer_rgba())[-12:, :12, :3]
-        background = np.round(255 * np.asarray(to_rgb(figure.get_facecolor())))
-        assert np.all(pixels == background)
-    finally:
-        plt.close(figure)
-
-
 class SphereClassifier:
     """Score designs by 0.5 minus their squared distance from the origin (accepted inside)."""
 
@@ -1950,13 +1894,15 @@ def test_classifier_slices_locate_the_boundary_at_each_slice_height() -> None:
         plt.close(figure)
 
 
-def test_classifier_slices_put_at_most_max_columns_panels_in_a_row() -> None:
-    """Four classifier slices with ``max_columns=2`` fill two rows of two panels."""
-    corners = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)], float)
-    labels = corners.sum(axis=1) > 1.5
+def test_classifier_slices_wrap_and_label_a_boundary_absent_from_the_first_slice() -> None:
+    """Four slices wrap at two columns and share a legend even when the first slice is uniform."""
+    corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
+    samples = np.vstack((np.zeros((1, 3)), corners))
+    labels = np.r_[True, np.zeros(8, dtype=bool)]
+    # The first slice lies at x3 = -0.75, outside the sphere of radius 0.71.
     figure = plot_classifier_slices(
-        PlanarClassifier(),
-        corners,
+        SphereClassifier(),
+        samples,
         labels,
         slices=4,
         resolution=11,
@@ -1971,21 +1917,6 @@ def test_classifier_slices_put_at_most_max_columns_panels_in_a_row() -> None:
             assert spec is not None
             rows.append(spec.rowspan.start)
         assert sorted(rows) == [0, 0, 1, 1]
-    finally:
-        plt.close(figure)
-
-
-def test_classifier_slices_legend_lists_the_boundary_when_the_first_slice_has_none() -> None:
-    """The slice legend names the boundary and regions although the first slice is uniform."""
-    corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
-    samples = np.vstack((np.zeros((1, 3)), corners))
-    labels = np.r_[True, np.zeros(8, dtype=bool)]
-    # With six slabs on [-1, 1], the first slice lies at x3 = -0.83, outside the sphere of
-    # radius 0.71, so it has no boundary. The legend collects entries from all panels.
-    figure = plot_classifier_slices(
-        SphereClassifier(), samples, labels, slices=6, resolution=21, support_vectors=[]
-    )
-    try:
         labels_shown = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
         assert any(text.startswith("decision boundary") for text in labels_shown)
         assert any(text.startswith("predicted rejected") for text in labels_shown)

@@ -116,11 +116,18 @@ def test_study_runs_every_case_and_validates_every_region() -> None:
     assert all(plt.fignum_exists(figure.number) for figure in study.figures)
 
 
-def test_study_runs_do_not_depend_on_the_worker_count() -> None:
-    """Two worker processes give the measures and validations of the serial study."""
-    serial = run(**_SMALL_STUDY, results_folder=None, show_figures=False)
+def test_study_runs_without_figures_do_not_depend_on_the_worker_count() -> None:
+    """Without a run folder, both worker counts give the same data and leave no figures."""
+    open_before = plt.get_fignums()
+    # Case figures need a run folder, even when requested.
+    settings: ContinuousAreaSettings = {**_SMALL_STUDY, "case_figures": True}
+    serial = run(**settings, results_folder=None, show_figures=False)
+    assert serial.figures == ()
+    assert plt.get_fignums() == open_before
     # Each run builds its evaluator, options, and generators from its own seed.
-    pooled = run(**_SMALL_STUDY, results_folder=None, show_figures=False, workers=2)
+    pooled = run(**settings, results_folder=None, show_figures=False, workers=2)
+    assert pooled.figures == ()
+    assert plt.get_fignums() == open_before
     assert len(pooled.runs) == len(serial.runs)
     for left, right in zip(serial.runs, pooled.runs, strict=True):
         assert (left.divisions, left.samples, left.seed) == (
@@ -136,21 +143,6 @@ def test_study_runs_do_not_depend_on_the_worker_count() -> None:
             np.testing.assert_array_equal(
                 first.validation.design_samples, second.validation.design_samples
             )
-
-
-def test_study_that_keeps_no_figure_plots_none() -> None:
-    """A study without a run folder, a window, or kept figures leaves no pyplot figure."""
-    open_before = plt.get_fignums()
-    study = run(
-        **_SMALL_STUDY,
-        # The figures of each run need a run folder, so case_figures=True plots none either.
-        case_figures=True,
-        results_folder=None,
-        show_figures=False,
-        keep_figures=False,
-    )
-    assert study.figures == ()
-    assert plt.get_fignums() == open_before
 
 
 def test_recorded_study_writes_its_summary_table_results_file_and_figures(tmp_path: Path) -> None:

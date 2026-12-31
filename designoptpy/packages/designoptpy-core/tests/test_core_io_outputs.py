@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from designoptpy.core.io import staged_output_files
+from designoptpy.core.io import outputs, rename_staged, staged_output_files
 
 
 def test_success_commits_existing_and_new_output_bytes(tmp_path: Path) -> None:
@@ -95,7 +95,9 @@ def test_overlapping_destinations_are_rejected(tmp_path: Path) -> None:
     assert destination.read_bytes() == b"old"
 
 
-def test_recovery_failure_retains_prior_bytes_and_original_error(tmp_path: Path) -> None:
+def test_recovery_failure_retains_prior_bytes_and_original_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A failed restoration keeps a recovery copy of the prior bytes and the commit error."""
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
@@ -110,6 +112,14 @@ def test_recovery_failure_retains_prior_bytes_and_original_error(tmp_path: Path)
             raise OSError("fixture_commit_failure")
         source.replace(destination)
 
+    def restore(source: Path, destination: Path) -> None:
+        """Skip retry delays only for the directory that permanently blocks recovery."""
+        if destination == first:
+            rename_staged(source, destination, wait=lambda _: None)
+        else:
+            rename_staged(source, destination)
+
+    monkeypatch.setattr(outputs, "rename_staged", restore)
     with (
         pytest.raises(BaseExceptionGroup) as caught,
         staged_output_files((first, second), replace_output=block_recovery) as staged,

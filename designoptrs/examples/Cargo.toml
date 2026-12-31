@@ -12,6 +12,8 @@ publish = false
 
 [package.metadata.qualification]
 binary_runtime = "headless"
+# This lesson also links the native X-Ray window when the GUI feature is active.
+release_binary = "data_to_model_to_solution_space"
 # A plain run of a lesson saves a run folder below RESULTS and opens its figures. The behavior group
 # opts out explicitly: every executed binary receives these arguments first, so it writes no file.
 binary_default_arguments = ["--no-save"]

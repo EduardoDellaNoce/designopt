@@ -36,6 +36,12 @@ class QualificationSkips:
         """Start with no skip and no executed test."""
         self.skipped: list[str] = []
         self.executed: set[str] = set()
+        self._selected: set[str] = set()
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_node_collection_finished(self, ids: list[str]) -> None:
+        """Record the selected tests on the controller, which has no local collection."""
+        self._selected.update(ids)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         """Record a skip in any phase, and the test of each call-phase report.
@@ -81,7 +87,8 @@ class QualificationSkips:
             if session.exitstatus in {pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED}:
                 session.exitstatus = pytest.ExitCode.TESTS_FAILED
             print("Qualification prerequisites unavailable (skipped): " + ", ".join(self.skipped))
-        missing = {item.nodeid for item in session.items} - self.executed
+        self._selected.update(item.nodeid for item in session.items)
+        missing = self._selected - self.executed
         if session.exitstatus == pytest.ExitCode.OK and (missing or not self.executed):
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
             print(
@@ -113,5 +120,8 @@ def pytest_configure(config: pytest.Config) -> None:
     config : pytest.Config
         Active pytest configuration.
     """
+    # Each worker collects all tests but runs only its share. The controller sees all reports.
+    if hasattr(config, "workerinput"):
+        return
     if config.getoption("--fail-on-skips") or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1":
         config.pluginmanager.register(QualificationSkips())

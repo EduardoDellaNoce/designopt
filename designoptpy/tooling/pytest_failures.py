@@ -104,7 +104,7 @@ def pytest_configure(config: pytest.Config) -> None:
         Active pytest configuration.
     """
     output = config.getoption("--designoptpy-failures-file")
-    if output is not None:
+    if output is not None and not hasattr(config, "workerinput"):
         # The same rule as the strict policy in ``tooling.pytest_policy``.
         strict = bool(config.getoption("--fail-on-skips", default=False)) or (
             os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1"

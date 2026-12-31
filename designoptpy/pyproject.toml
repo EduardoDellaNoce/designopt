@@ -37,6 +37,7 @@ dev = [
     "packaging>=24,<27",
     "pip-audit>=2.9,<3",
     "pytest-cov>=5,<7",
+    "pytest-xdist>=3.9,<4",
     "ruff>=0.6,<1",
 ]
 

@@ -68,10 +68,13 @@ def _booth(designs: np.ndarray) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def small_study(tmp_path_factory: pytest.TempPathFactory) -> SurrogateStudyResult:
-    """Run the small study once into a temporary results folder, with case figures on."""
+    """Save the study summaries once. The two-method fixture checks snapshot exports."""
     folder = tmp_path_factory.mktemp("surrogate-study")
     return run_surrogate_sweep(
-        _SMALL, results_folder=folder, show_figures=False, keep_figures=False
+        replace(_SMALL, case_figures=False),
+        results_folder=folder,
+        show_figures=False,
+        keep_figures=False,
     )
 
 
@@ -394,11 +397,7 @@ def test_results_folder_holds_the_run_record(small_study: SurrogateStudyResult) 
         np.testing.assert_array_equal(saved.error_rates, kept.error_rates)
     for name in ("Booth-run-1.png", "Booth-run-1-results.png"):
         assert (folder / name).is_file()
-    # Four methods with three retained models each give twelve snapshot figures.
-    snapshots = sorted(path.name for path in folder.glob("Booth-run-1-*-n*.png"))
-    assert snapshots == sorted(
-        f"Booth-run-1-{method}-n{count}.png" for method in SURROGATE_METHODS for count in (4, 5, 6)
-    )
+    assert not any(folder.glob("Booth-run-1-*-n*.png"))
 
 
 # Figure fixtures. The figures never read the models, so the records hold stub objects.
@@ -575,7 +574,7 @@ def test_comparison_curves_use_observed_counts(request: pytest.FixtureRequest) -
 
 def test_results_and_snapshots_mark_recorded_rows_and_errors(tmp_path: Path) -> None:
     """Results and snapshot markers sit at the rows and errors of the right model, on output 2."""
-    record = _line_record()
+    record = _line_record(second_method=True)
     plot_benchmarking_surrogate(record, output_index=1, save_folder=tmp_path, case_figures=True)
     results = _figure("fixture, run 1: results")
     # Output 2 is 10 + x**2 with the lower limit 10.01. The last model has 3 rows: 0.2 is good
@@ -596,8 +595,12 @@ def test_results_and_snapshots_mark_recorded_rows_and_errors(tmp_path: Path) -> 
     for axes in results.axes:
         (curve,) = [line for line in axes.get_lines() if line.get_label() == "reference response"]
         np.testing.assert_allclose(curve.get_ydata(), 10 + np.asarray(curve.get_xdata()) ** 2)
-    for name in ("fixture-run-1-random-n2.png", "fixture-run-1-random-n3.png"):
-        assert (tmp_path / name).is_file()
+    # Both methods end at three samples. Their snapshots must not overwrite each other.
+    assert {path.name for path in tmp_path.glob("fixture-run-1-*-n*.png")} == {
+        f"fixture-run-1-{method.name}-n{count}.png"
+        for method in record.methods
+        for count in method.sample_counts
+    }
     # The first snapshot uses 2 rows and mask column 1: a false positive at 0.3 (10.09) and the
     # false negative 0.1.
     first = plot_surrogate_snapshot(record, "random", 0, output_index=1)
