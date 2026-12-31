@@ -794,8 +794,8 @@ macro_rules! say {
 impl RunOutput {
     /// Save a still SVG and replay every recorded frame in the run index.
     ///
-    /// The stem identifies the figure. The initial zero-based frame sets both the
-    /// still and the slider position. Static output renders only that frame.
+    /// The stem identifies the figure. The zero-based index selects the still image.
+    /// Replay starts at the first frame. Static output renders only the still.
     /// A run without a folder skips rendering.
     ///
     /// # Errors
@@ -826,7 +826,6 @@ impl RunOutput {
             return self.write_svg(&still, &render(initial)?);
         }
         let options = designopt_plotting::animation::AnimationOptions {
-            initial_frame: Some(initial),
             title: stem.replace('_', " "),
             ..Default::default()
         };

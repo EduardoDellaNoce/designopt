@@ -5,7 +5,7 @@
 //! `NAME/frame_0000.svg`, `NAME/frame_0001.svg`, ... (zero-based, at least four digits) and a
 //! manifest [`FRAME_MANIFEST_FILE`] into a staging folder, and then replaces an earlier `NAME`
 //! folder as one set. [`crate::output::write_gallery_index`] shows such a folder as one figure with
-//! a slider and a play button. With the Cargo feature `gif-export`, `GifWriter` and `write_gif`
+//! a slider and playback buttons. With the Cargo feature `gif-export`, `GifWriter` and `write_gif`
 //! render the same frames to pixels and write one animated GIF file. No video is written.
 //!
 //! A view computes its layout from the whole data record, not from the shown frame, so every
@@ -43,7 +43,7 @@ pub struct AnimationOptions {
     /// Playback rate of the index slider in frames per second, finite and positive. Default: 5.0.
     pub frames_per_second: f64,
     /// Zero-based frame shown first; it must be one of the written frames. Default: `None` (the
-    /// last written frame).
+    /// first written frame).
     pub initial_frame: Option<usize>,
     /// Zero-based frames to write, nonempty and without duplicates. The written frames are the
     /// frames of the slider. The writer renders and lists them in ascending frame order, so the
@@ -120,7 +120,7 @@ impl AnimationOptions {
         };
         frames.sort_unstable();
         let position = match self.initial_frame {
-            None => frames.len() - 1,
+            None => 0,
             Some(k) if k >= frame_count => {
                 return Err(invalid(&format!(
                     "initial_frame {k} is outside the {frame_count} frames"

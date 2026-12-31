@@ -49,7 +49,7 @@ fn frame_sequence_writes_numbered_frames_and_a_manifest() {
     expected.sort();
     assert_eq!(names(&folder), expected);
     assert_eq!(sequence.frames, (0..12).collect::<Vec<_>>());
-    assert_eq!(sequence.initial_position, 11);
+    assert_eq!(sequence.initial_position, 0);
     assert_eq!(sequence.plotted, (1..=12).sum::<usize>());
     assert!(sequence.files[3].ends_with("frame_0003.svg"));
     let manifest: serde_json::Value =
@@ -59,7 +59,7 @@ fn frame_sequence_writes_numbered_frames_and_a_manifest() {
     assert_eq!(manifest["frame_count"], 12);
     assert_eq!(manifest["frames_per_second"], 5.0);
     assert_eq!(manifest["slider_label"], "frame");
-    assert_eq!(manifest["initial_position"], 11);
+    assert_eq!(manifest["initial_position"], 0);
     assert_eq!(manifest["frames"][11]["frame"], 11);
     assert_eq!(manifest["frames"][11]["file"], "frame_0011.svg");
     let frame = fs::read_to_string(folder.join("frame_0004.svg")).unwrap();
@@ -77,6 +77,7 @@ fn frame_sequence_writes_selected_frames_in_ascending_order() {
         "selected",
         12,
         &AnimationOptions {
+            initial_frame: Some(7),
             selected_frames: Some(vec![5, 0, 7]),
             ..AnimationOptions::default()
         },
@@ -221,10 +222,13 @@ fn gallery_index_plays_a_frame_sequence_with_a_slider() {
     assert_eq!(page.matches("<input type=\"range\"").count(), 1);
     assert!(page.contains("max=\"12\""));
     assert!(page.contains("<img src=\"summary.svg\""));
-    assert!(page.contains("<img src=\"history/frame_0011.svg\""));
+    assert!(page.contains("<img src=\"history/frame_0000.svg\""));
     assert!(!page.contains("<img src=\"history/frame_0005.svg\""));
     assert!(page.contains("History &lt;progress&gt;"));
-    assert!(page.contains("frame 12 of 12"));
+    assert!(page.contains("frame 1 of 12"));
+    for action in ["Previous frame", "Play", "Next frame"] {
+        assert!(page.contains(action));
+    }
     assert!(page.contains("<script>") && !page.contains("<script src"));
 }
 

@@ -190,7 +190,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             sequence = write_frame_sequence(folder, "history", plots, selected_frames=[0, 2], slider_label="record")
             self.assertEqual(sequence["frames"], [0, 2])
-            self.assertEqual(sequence["initial_position"], 1)
+            self.assertEqual(sequence["initial_position"], 0)
             self.assertEqual(sequence["plotted"], plots[0].plotted + plots[2].plotted)
             self.assertTrue(all(Path(path).is_file() for path in sequence["files"]))
             manifest = json.loads((Path(sequence["folder"]) / "frames.json").read_text(encoding="utf-8"))

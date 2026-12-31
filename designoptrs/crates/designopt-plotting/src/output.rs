@@ -183,7 +183,8 @@ impl Section {
 /// sequence of [`crate::animation::write_frame_sequence`]. The page shows it as one figure: its
 /// heading (the manifest title, or the relative folder path), the image of the initial frame, a
 /// range slider labeled with the slider label, the text "{label} {p} of {n}" (one-based position),
-/// and a play button that advances at the frame rate of the manifest and stops at the last frame.
+/// and buttons to step backward, play or pause, and step forward. Manual changes pause playback.
+/// Play advances at the manifest frame rate and stops at the last frame. Replay starts again.
 /// The slider also moves with the arrow keys. An inline script drives the slider; the page loads
 /// no external resource. A `<noscript>` note says that the frames are the SVG files of the folder.
 /// The frames of a sequence folder are not listed again, and its subfolders are not searched.
@@ -231,8 +232,7 @@ h2 {{ border-bottom:1px solid var(--line); padding-bottom:4px; margin-top:32px; 
 figure {{ margin:0 0 24px; border:1px solid var(--line); border-radius:8px; padding:8px; }}\n\
 figure img {{ display:block; max-width:100%; height:auto; }}\n\
 figcaption {{ color:var(--muted); font-size:13px; margin-top:4px; overflow-wrap:anywhere; }}\n\
-.controls {{ display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:8px; }}\n\
-.controls input {{ width:min(480px, 60vw); }}\n\
+{CONTROL_STYLE}\n\
 .muted {{ color:var(--muted); }}\n\
 </style></head><body><main>\n<h1>{title}</h1>\n\
 <p class=\"muted\">{svg_count} SVG file(s), {gif_count} GIF file(s), and {sequences} frame sequence(s) below this folder. Select a figure to open its file.</p>\n"
@@ -281,6 +281,34 @@ figcaption {{ color:var(--muted); font-size:13px; margin-top:4px; overflow-wrap:
     Ok(Some(path))
 }
 
+const CONTROL_STYLE: &str = r"
+.controls { display:grid; grid-template-columns:auto minmax(80px,1fr) auto; gap:16px; align-items:center;
+  margin:12px 4px 4px; font-variant-numeric:tabular-nums; }
+.transport { display:flex; gap:6px; }
+.transport button { display:grid; place-items:center; width:40px; height:40px; border-radius:8px;
+  background:var(--bg); color:var(--fg); border:1px solid var(--muted);
+  cursor:pointer; font:600 15px system-ui, sans-serif; }
+.transport .play { background:var(--accent); color:var(--bg); border-color:transparent; }
+.transport button:disabled { opacity:0.48; border-color:var(--muted); cursor:default; }
+.transport button:enabled:hover { box-shadow:0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.transport button:active:enabled { transform:translateY(1px); }
+.controls :focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+.controls input { appearance:none; width:100%; min-width:0; height:40px; margin:0; cursor:pointer;
+  background:linear-gradient(to right, var(--accent) var(--progress), var(--rail) var(--progress))
+    center / calc(100% - 18px) 6px no-repeat; --rail:#8290a4; }
+.controls input::-webkit-slider-thumb { appearance:none; background:var(--accent); width:18px; height:18px;
+  border:2px solid var(--bg); border-radius:50%; }
+.controls input::-moz-range-thumb { background:var(--accent); width:14px; height:14px;
+  border:2px solid var(--bg); border-radius:50%; }
+@media (forced-colors:active) { .controls input { appearance:auto; } }
+.controls output { overflow-wrap:anywhere; font-size:16px; max-width:32vw; min-width:min(32vw, var(--count-width)); }
+@media (max-width:480px) {
+  .controls { grid-template-columns:auto minmax(0,1fr); gap:4px 12px; }
+  .controls output { max-width:none; min-width:0; text-align:right; font-size:15px; }
+  .controls input { grid-column:1 / -1; grid-row:2; }
+}
+";
+
 /// Append the section heading and the slider figure of one frame sequence to `page`.
 fn write_sequence(
     page: &mut String,
@@ -320,8 +348,15 @@ fn write_sequence(
         page,
         "<figure class=\"sequence\" data-files=\"{}\" data-fps=\"{}\" data-label=\"{label}\">\
 <a href=\"{initial}\"><img src=\"{initial}\" alt=\"{heading}\"></a>\
-<div class=\"controls\"><button type=\"button\">Play</button>\
-<label>{label} <input type=\"range\" min=\"1\" max=\"{count}\" step=\"1\" value=\"{position}\"></label>\
+<div class=\"controls\">\
+<div class=\"transport\">\
+<button type=\"button\" class=\"previous\" aria-label=\"Previous frame\" title=\"Previous frame\">\
+<svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"currentColor\"><path d=\"M2 2h2v14H2zM16 2v14L5 9z\"/></svg></button>\
+<button type=\"button\" class=\"play\" aria-label=\"Play\" title=\"Play\">\
+<svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"currentColor\"><path d=\"M3 1v16l13-8z\"/></svg></button>\
+<button type=\"button\" class=\"next\" aria-label=\"Next frame\" title=\"Next frame\">\
+<svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"currentColor\"><path d=\"M14 2h2v14h-2zM2 2v14l11-7z\"/></svg></button></div>\
+<input type=\"range\" aria-label=\"{label}\" min=\"1\" max=\"{count}\" step=\"1\" value=\"{position}\">\
 <output>{label} {position} of {count}</output></div>\
 <noscript><p class=\"muted\">The slider needs JavaScript. The frames are the SVG files of <a href=\"{folder_link}\">{folder_shown}</a>.</p></noscript>\
 <figcaption><a href=\"{folder_link}\">{folder_shown}</a>: {count} of {} frames, {} frames per second</figcaption></figure>",
@@ -339,29 +374,52 @@ document.querySelectorAll("figure.sequence").forEach(function (figure) {
   var files = figure.dataset.files.split(" ");
   var image = figure.querySelector("img"), link = figure.querySelector("a");
   var range = figure.querySelector("input"), text = figure.querySelector("output");
-  var button = figure.querySelector("button");
+  var previous = figure.querySelector(".previous"), button = figure.querySelector(".play");
+  var next = figure.querySelector(".next");
   var label = figure.dataset.label, delay = 1000 / Number(figure.dataset.fps), timer = null;
   function show(position) {
+    previous.disabled = position === 1;
+    next.disabled = position === files.length;
     range.value = String(position);
+    var progress = (position - 1) / Math.max(1, files.length - 1);
+    range.style.setProperty("--progress", (100 * progress) + "%");
     image.src = files[position - 1];
     link.href = files[position - 1];
     text.textContent = label + " " + position + " of " + files.length;
+    updatePlayButton();
+  }
+  function updatePlayButton() {
+    var action = timer !== null ? "Pause" : next.disabled && files.length > 1 ? "Replay" : "Play";
+    if (button.title === action) { return; }
+    button.title = action;
+    button.setAttribute("aria-label", action);
+    var icons = {
+      Play: "M3 1v16l13-8z",
+      Pause: "M3 2h4v14H3zM11 2h4v14h-4z",
+      Replay: "M16 1v7H9l2.8-2.8a4.8 4.8 0 1 0 1.8 5h2.5a7.2 7.2 0 1 1-2.6-6.7z"
+    };
+    button.querySelector("path").setAttribute("d", icons[action]);
   }
   function stop() {
     if (timer !== null) { clearInterval(timer); timer = null; }
-    button.textContent = "Play";
+    updatePlayButton();
   }
+  button.disabled = range.disabled = files.length === 1;
+  // Reserve space for the largest count so the track stays still during playback.
+  text.style.setProperty("--count-width", (label.length + 2 * String(files.length).length + 3) + "ch");
+  show(Number(range.defaultValue));
+  previous.addEventListener("click", function () { stop(); show(Number(range.value) - 1); });
+  next.addEventListener("click", function () { stop(); show(Number(range.value) + 1); });
+  range.addEventListener("pointerdown", stop);
   range.addEventListener("input", function () { stop(); show(Number(range.value)); });
   button.addEventListener("click", function () {
     if (timer !== null) { stop(); return; }
     if (Number(range.value) >= files.length) { show(1); }
-    button.textContent = "Pause";
     timer = setInterval(function () {
-      var next = Number(range.value) + 1;
-      if (next > files.length) { stop(); return; }
-      show(next);
-      if (next === files.length) { stop(); }
+      show(Number(range.value) + 1);
+      if (next.disabled) { stop(); }
     }, delay);
+    updatePlayButton();
   });
 });
 </script>

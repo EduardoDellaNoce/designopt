@@ -87,7 +87,7 @@ fn optimization_replay_respects_output_options() {
             let manifest: serde_json::Value =
                 serde_json::from_slice(&fs::read(folder.join("path/frames.json")).unwrap())
                     .unwrap();
-            assert_eq!(manifest["initial_position"], 1);
+            assert_eq!(manifest["initial_position"], 0);
             let first = fs::read_to_string(folder.join("path/frame_0000.svg")).unwrap();
             assert!(first.contains("@font-face"));
         }

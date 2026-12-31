@@ -287,8 +287,7 @@ fn selected_pair_frames_form_a_frame_sequence() -> Result<()> {
     write_gallery_index(&scratch.0, "Stage frames")?.expect("index page");
     let page = fs::read_to_string(scratch.0.join("index.html")).unwrap();
     assert_eq!(page.matches("<input type=\"range\"").count(), 1);
-    // The index page shows the last frame first.
-    assert!(page.contains(&format!("<img src=\"{name}/frame_0003.svg\"")));
+    assert!(page.contains(&format!("<img src=\"{name}/frame_0000.svg\"")));
     #[cfg(feature = "gif-export")]
     {
         use designopt_plotting::animation::{GifOptions, write_gif};
