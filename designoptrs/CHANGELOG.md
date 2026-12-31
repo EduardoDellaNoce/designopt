@@ -4,6 +4,15 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added `designopt-mdo` for coupled analysis and four monolithic formulations in Rust.
+- Implicit disciplines support local equation solves and full state derivatives. Native monolithic records now use format 2.
+- Added twelve distributed variants with separate local and system solver settings, work limits and numerical archives.
+- Native subproblem drivers can verify stationary numerical stops or retry with a derivative-free solver.
+- Both penalty methods can give each discipline a bounded local copy of its incoming targets.
+- The Sellar lesson compares architecture decisions, feasibility and work with two requirement assignments.
+- The feedback lesson saves native runs and plots agreement and feasible cost against discipline work.
+- The cooled conductor lesson uses a tight feedback tolerance to compare units and derivative sources.
+
 - The Rust example guide now starts with language and task choices. The algorithm tiers have their own index.
 - Python, Julia and C++ have runnable lessons with independent checks. Python also covers tables, archives, plots and Box X-Ray.
 
