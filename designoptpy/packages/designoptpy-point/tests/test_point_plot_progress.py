@@ -773,6 +773,34 @@ def _gradient_arrow_parts(axis: Axes) -> tuple[FancyArrowPatch, FancyArrowPatch]
     return shafts[0], heads[0]
 
 
+def test_gradient_progress_layout_identifies_the_local_panel() -> None:
+    """The path label points to the left panel by default and the upper panel when stacked."""
+    result = sparse_gradient_result()
+    side_by_side = plot_point_gradient_progress(result, show_contour=False, animate=False)
+    local, path = side_by_side.axes
+    assert local.get_position().x1 < path.get_position().x0
+    assert any("left panel" in text.get_text() for text in path.texts)
+
+    stacked = plot_point_gradient_progress(
+        result, layout="vertical", show_contour=False, animate=False
+    )
+    local, path = stacked.axes
+    assert local.get_position().y0 > path.get_position().y1
+    assert any("upper panel" in text.get_text() for text in path.texts)
+
+    with pytest.raises(ValueError, match="layout"):
+        plot_point_gradient_progress(result, layout="diagonal")
+
+
+def test_gradient_progress_keeps_the_third_axis_label_inside_the_figure() -> None:
+    """The right edge of a static side-by-side figure must not clip the third axis label."""
+    plot = plot_point_gradient_progress(gradient_trace_result(3), animate=False)
+    plot.figure.canvas.draw()
+    path = plot.axes[1]
+    assert isinstance(path, Axes3D)
+    assert path.zaxis.label.get_window_extent().x1 <= plot.figure.bbox.x1
+
+
 def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
     """Sparse gradient arrows start at the recorded step origin (0.5, 0.25)."""
     plotted = plot_point_gradient_progress(

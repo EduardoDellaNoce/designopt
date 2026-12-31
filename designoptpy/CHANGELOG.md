@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `plot_point_gradient_progress` now shows the local step and the path side by side by default.
+  Use `layout="vertical"` to stack the panels.
+
 - Reduced analyses reject direct response functions that cannot verify bounded private states.
 
 - The Sellar study gives each method a larger row budget and uses separate local and system solver settings.
@@ -304,9 +307,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   have the full print width; their panels share 6.4 inches. A projection panel under 2.5
   inches gets four tick intervals, and a series of three or more columns breaks its panel
   titles into two lines. The tutorial 9 component figure is a 6.4 by 3.2 inch figure.
-- The point progress, gradient, population, and multiobjective views have the full print width
-  (6.4 inches) instead of 8.6 to 9.6 inches. The gradient progress view stacks the local view
-  above the whole design space, and the constrained progress view is square. The objective
+- The point progress, gradient norm, population, and multiobjective views have the full print width
+  (6.4 inches) instead of 8.6 to 9.6 inches. The constrained progress view is square. The objective
   progress of three or more variables and the scalarized-objective view grow in height, up to
   sqrt(2) times the width.
 - A run name in a batch figure has at least a 4.5:1 contrast on white: periwinkle `#8888EE`

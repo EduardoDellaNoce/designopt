@@ -43,7 +43,7 @@ Each method starts at the same place on the same bowl. Predict the second move b
 | [Quasi-Newton](tier_02_gradient_methods/quasi_newton.py) | What can two gradients tell us about the curvature between them? Review [the strong Wolfe test](line_searches/more_thuente.py). |
 
 The Newton and quasi-Newton figures follow the complete run in the Rosenbrock valley.
-In `directions.png`, the upper panel shows the last step. The lower panel shows the path.
+In `directions.png`, the left panel shows the last step. The right panel shows the path.
 In `gradient_norm.png`, compare the gradient at each step start with the accepted step length.
 
 Companion exercises. Compare [two curvature updates](tier_02_gradient_methods/quasi_newton_updates.py)

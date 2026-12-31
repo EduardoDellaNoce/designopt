@@ -31,9 +31,10 @@ result = solve(problem, "differential-evolution", options=DifferentialEvolutionO
 plot_population_progress(result, stage="differential_evolution", animate=True).save("evolution.gif")
 ```
 
-Gradient methods show their gradients, search directions, and accepted steps in the same way:
+For gradient methods, the left panel shows the gradient, search direction, and accepted step.
+The right panel shows where that step fits along the search path.
 
-![Quasi-Newton search on the Rosenbrock valley](designoptpy/media/quasi_newton.gif)
+![Quasi-Newton search with a close-up of each step beside the full path through the Rosenbrock valley](designoptpy/media/quasi_newton.gif)
 
 ## Solution spaces instead of one optimum
 
