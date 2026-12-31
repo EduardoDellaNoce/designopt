@@ -3,8 +3,8 @@
 
 """Optimization problems: objective, bounds, constraints, integer variables, and work limit.
 
-Designs are rows. A batch of n designs in d variables is an (n, d) array. Every callback
-receives such a batch and returns one output row per design, so a model can evaluate many
+Designs are rows. A batch of n designs in d variables is an (n, d) array. Objective and residual
+callbacks receive such a batch and return one output row per design, so a model can evaluate many
 designs in one call (a vectorized callback). A callback is a function or callable object that a
 solver calls.
 
@@ -26,6 +26,7 @@ A scalar given for a per-column or per-variable value applies to every column or
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import Any, Literal, Protocol, cast
 
@@ -894,18 +895,33 @@ class NonlinearConstraints:
         because the source of each group would then be unclear.
     tolerance : float
         Residual tolerance of every column, finite and at least 0.
+    inequality_jacobian, equality_jacobian : callable | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Optional derivatives for the corresponding separate callbacks. Each takes one
+        design vector of shape (n_variables,) and returns a finite real matrix of shape
+        (n_residuals, n_variables). Row i is the gradient of nonlinear residual i.
+    combined_jacobian : callable | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Derivative of ``combined``. Takes one design vector and returns both matrices
+        in inequality, equality order. An absent group has shape (0, n_variables).
+        :func:`~designoptpy.point.scipy_minimize` documents which methods use these derivatives.
 
     Raises
     ------
+    TypeError
+        A supplied Jacobian is not callable.
     ValueError
-        ``tolerance`` is negative or not finite, or ``combined`` is mixed with a separate
-        callback.
+        ``tolerance`` is negative or not finite, ``combined`` is mixed with a separate
+        callback, or a Jacobian has no matching residual callback.
     """
 
     inequality: ConstraintFunction | None = None
     equality: ConstraintFunction | None = None
     combined: CombinedConstraintFunction | None = None
     tolerance: float = DEFAULT_CONSTRAINT_TOLERANCE
+    inequality_jacobian: Callable[[FloatArray], ArrayLike] | None = None
+    equality_jacobian: Callable[[FloatArray], ArrayLike] | None = None
+    combined_jacobian: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -914,10 +930,21 @@ class NonlinearConstraints:
             raise ValueError("constraint tolerance must be finite and nonnegative.")
         if self.combined is not None and (self.inequality is not None or self.equality is not None):
             raise ValueError("combined constraints cannot be mixed with separate callbacks.")
+        for group, callback, jacobian in (
+            ("inequality", self.inequality, self.inequality_jacobian),
+            ("equality", self.equality, self.equality_jacobian),
+            ("combined", self.combined, self.combined_jacobian),
+        ):
+            if jacobian is None:
+                continue
+            if not callable(jacobian):
+                raise TypeError(f"{group}_jacobian must be callable.")
+            if callback is None:
+                raise ValueError(f"{group}_jacobian requires the {group} residual callback.")
 
     @property
     def callback_count(self) -> int:
-        """Number of callbacks that run for each evaluated row: 0, 1, or 2.
+        """Number of residual callbacks that run for each evaluated row: 0, 1, or 2.
 
         A combined callback counts once.
         """

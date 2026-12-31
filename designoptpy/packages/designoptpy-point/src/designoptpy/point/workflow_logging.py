@@ -37,7 +37,7 @@ Examples
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -304,7 +304,7 @@ class ConstraintLog(ImmutableArrayRecord):
 
 
 class ConstraintLogger:
-    """Wrap each nonlinear constraint callback with a recorder, with the same callback layout.
+    """Record each nonlinear residual callback and preserve the callback layout.
 
     The module docstring explains why the layout stays and states the counting rule. Each recorder
     runs its user callback once per call and retains the design rows and the returned residuals.
@@ -314,8 +314,8 @@ class ConstraintLogger:
     constraints : NonlinearConstraints
         User constraint callbacks and their tolerance.
     logged_constraints : NonlinearConstraints
-        The same callback layout and tolerance, with each user callback replaced by its recorder.
-        Pass this source to a solver to log its calls.
+        The same callback layout and tolerance, with each residual callback replaced by its
+        recorder. Jacobian callbacks pass through unchanged.
     history_limit : int | None
         Nonnegative maximum of retained calls; None retains every call.
     """
@@ -349,11 +349,11 @@ class ConstraintLogger:
             history_limit = validate_integer(history_limit, "history_limit", minimum=0)
         self.constraints = constraints
         self.history_limit = history_limit
-        self.logged_constraints = NonlinearConstraints(
+        self.logged_constraints = replace(
+            constraints,
             inequality=None if constraints.inequality is None else self._log_inequality,
             equality=None if constraints.equality is None else self._log_equality,
             combined=None if constraints.combined is None else self._log_combined,
-            tolerance=constraints.tolerance,
         )
         self._number_of_calls = 0
         self._number_of_evaluations = 0
