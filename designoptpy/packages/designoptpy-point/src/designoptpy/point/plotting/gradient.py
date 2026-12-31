@@ -51,6 +51,7 @@ from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import (
     ExactDecimalFormatter,
     ItemCount,
@@ -59,6 +60,7 @@ from designoptpy.core.plotting.figures import (
 )
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    GOLDEN_RATIO,
     GOOD_COLOR,
     ISO_RATIO,
     NEUTRAL_COLOR,
@@ -965,6 +967,7 @@ def plot_point_gradient_progress(
     result: OptimizationResult,
     *,
     optimization_method: str = "Conjugate gradient",
+    layout: str = "horizontal",
     design_variable_names: tuple[str, ...] | None = None,
     arrow_scale: float | None = None,
     show_contour: bool = True,
@@ -982,14 +985,14 @@ def plot_point_gradient_progress(
 ) -> PlotResult | AnimationController:
     """Plot the recorded gradients, search directions, and accepted designs of a local run.
 
-    The upper panel is a local view of one step. It shows the gradient (purple arrow, named by the
+    The first panel is a local view of one step. It shows the gradient (purple arrow, named by the
     gradient symbol) and the search direction (blue arrow, named ``d``) at the step start (open
     circle), and the step end (dark circle). Its limits follow the step and its arrows, with equal
     scaling of all coordinates (a cubic box for three variables). With a contour, grey marks the
-    space outside the bounds, where the field ends. The lower panel shows the design path through
+    space outside the bounds, where the field ends. The second panel shows the design path through
     the shown step, from the start (open circle) to the final design (open diamond), and marks the
     step end (dark circle). For two variables, a dashed box at its true size marks the window of
-    the local view, and a leader names it "local view (upper panel)". A window narrower than
+    the local view, and a leader identifies the corresponding panel. A window narrower than
     :data:`WINDOW_MIN_DRAWN` of the span is not drawn; a vertical leader then points to its
     center. Both panels of three variables use an orthographic projection, so the arrows keep
     their relative lengths on the screen. A static figure shows the last retained step; an
@@ -1002,6 +1005,9 @@ def plot_point_gradient_progress(
         records with gradients and search directions.
     optimization_method : str
         Method name in the figure title. No solver runs.
+    layout : {"horizontal", "vertical"}, default="horizontal"
+        Horizontal places the local step to the left of the path. Vertical places it above
+        the path and gives each legend the full figure width.
     design_variable_names : tuple[str, ...] | None
         One axis label per design variable, or None for ``$x_{1}$``, ``$x_{2}$``, and so on.
     arrow_scale : float | None
@@ -1054,11 +1060,11 @@ def plot_point_gradient_progress(
     Raises
     ------
     TypeError
-        A landscape option has the wrong type.
+        The layout is not a string or a landscape option has the wrong type.
     ValueError
-        The history has no gradient record or lacks gradients or search directions, the problem
-        does not have two or three variables, ``arrow_scale`` is not finite, or the landscape is
-        invalid or larger than ``max_landscape_evaluations`` (see :func:`objective_landscape`).
+        The layout is unknown, the history lacks gradient records, gradients or search directions,
+        the problem does not have two or three variables, or ``arrow_scale`` is not finite.
+        An invalid landscape or one above ``max_landscape_evaluations`` also raises this error.
 
     Notes
     -----
@@ -1069,6 +1075,7 @@ def plot_point_gradient_progress(
     if animate is None:
         animate = plot_options is None or animation_options is not None
 
+    layout = parse_choice(layout, ("horizontal", "vertical"), name="layout")
     landscape = _landscape_settings(
         contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
     )
@@ -1109,11 +1116,14 @@ def plot_point_gradient_progress(
         }
 
     with _figure_context(True):
-        # The local view stacks above the whole design space. Each panel then has the full print
-        # width for its legend, whose notes are long.
-        figure = plt.figure(figsize=figure_size("iso_portrait"))
-        iteration_axis = figure.add_subplot(211, projection=projection)
-        progress_axis = figure.add_subplot(212, projection=projection)
+        horizontal = layout == "horizontal"
+        rows, columns = (1, 2) if horizontal else (2, 1)
+        # Side-by-side legends need room for vector norms in scientific notation.
+        ratio = ISO_RATIO if dimension == 3 else GOLDEN_RATIO
+        size = (9.6, 9.6 / ratio) if horizontal else figure_size("iso_portrait")
+        figure = plt.figure(figsize=size)
+        iteration_axis = figure.add_subplot(rows, columns, 1, projection=projection)
+        progress_axis = figure.add_subplot(rows, columns, 2, projection=projection)
         axes = (iteration_axis, progress_axis)
         if show_contour and dimension == 2:
             _check_landscape_budget(landscape, 1)
@@ -1143,10 +1153,13 @@ def plot_point_gradient_progress(
                 limit_setters.append(axis.set_zlim)
                 # An orthographic projection keeps the relative lengths of the arrows on the
                 # screen, as the note "as long as the step" states. The local view has equal
-                # spans on all three axes, so a cubic box keeps its directions true. The zoom
-                # keeps the tick labels inside the figure.
+                # spans on all three axes, so a cubic box keeps its directions true. Side-by-side
+                # panels need more room at the right edge for the third axis label.
                 axis.set_proj_type("ortho")
-                axis.set_box_aspect((1.0, 1.0, 1.0) if axis is iteration_axis else None, zoom=0.88)
+                axis.set_box_aspect(
+                    (1.0, 1.0, 1.0) if axis is iteration_axis else None,
+                    zoom=0.78 if horizontal else 0.88,
+                )
                 # Few ticks keep the labels of the three axes apart; the local view has the
                 # longest tick labels, so it takes three ticks per axis.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
@@ -1327,7 +1340,7 @@ def plot_point_gradient_progress(
             progress_axis.add_patch(local_window)
             # A short leader names the window beside it, clear of the markers inside it.
             window_name = progress_axis.annotate(
-                "local view (upper panel)",
+                "local view (left panel)" if horizontal else "local view (upper panel)",
                 xy=(0.0, 0.0),
                 xytext=(0.0, 0.0),
                 textcoords="offset points",
@@ -1475,7 +1488,7 @@ def plot_point_gradient_progress(
                         )
                     )
             # The detail panel zooms to this step, so short late steps and their arrows stay
-            # visible; the lower panel keeps the whole design space.
+            # visible; the path panel keeps the whole design space.
             corners = np.vstack(
                 (
                     previous,

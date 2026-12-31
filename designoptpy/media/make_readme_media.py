@@ -84,8 +84,10 @@ def quasi_newton_gif() -> None:
     controller = plot_point_gradient_progress(
         result,
         optimization_method="Quasi-Newton (BFGS)",
+        layout="horizontal",
         animate=True,
-        animation_options=AnimationOptions(frames_per_second=3.0),
+        # Keep the landscape GIF below the README media limit of 2 MB.
+        animation_options=AnimationOptions(frames_per_second=3.0, dpi=144),
     )
     save_gif(controller, MEDIA / "quasi_newton.gif")
 
